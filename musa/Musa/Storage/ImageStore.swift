@@ -76,7 +76,9 @@ struct RemoteImage<Placeholder: View>: View {
     let url: URL?
     @ViewBuilder let placeholder: Placeholder
 
-    @Environment(NetworkMonitor.self) private var network
+    /// Optional, so the view also works where the monitor isn't in the
+    /// environment, such as a context menu preview.
+    @Environment(NetworkMonitor.self) private var network: NetworkMonitor?
     @State private var image: UIImage?
 
     init(url: URL?, @ViewBuilder placeholder: () -> Placeholder) {
@@ -93,7 +95,7 @@ struct RemoteImage<Placeholder: View>: View {
                 placeholder
             }
         }
-        .task(id: LoadKey(url: url, isOnline: network.kind != .offline)) {
+        .task(id: LoadKey(url: url, isOnline: network?.kind != .offline)) {
             guard let url else {
                 image = nil
                 return

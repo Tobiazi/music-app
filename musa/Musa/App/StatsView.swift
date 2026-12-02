@@ -203,9 +203,8 @@ struct StatsView: View {
     @State private var breakdown: [BreakdownItem] = []
     @State private var isLoading = false
     @State private var error: String?
-    /// Goes from 0 to 1 after each load. Bars, lines and cells are drawn at
-    /// this share of their value, so they grow in.
-    @State private var reveal: Double = 0
+    /// Goes up after each load, so every section animates again.
+    @State private var loadToken = 0
 
     var body: some View {
         ScrollView {
@@ -230,13 +229,15 @@ struct StatsView: View {
                         .padding(.horizontal, 20)
                 }
 
-                if let summary { summaryTiles(summary) }
+                if let summary {
+                    Reveal(token: loadToken) { progress in summaryTiles(summary, progress: progress) }
+                }
 
                 if !timeline.isEmpty {
-                    card("Listening time", detail: timelineDetail) { timelineChart }
+                    card("Listening time", detail: timelineDetail) { progress in timelineChart(progress) }
                 }
                 if !heatmap.isEmpty {
-                    card("When you listen", detail: peakText) { HeatmapGrid(cells: heatmap, reveal: reveal) }
+                    card("When you listen", detail: peakText) { progress in HeatmapGrid(cells: heatmap, reveal: progress) }
                 }
                 if !topArtists.isEmpty {
                     Carousel(title: "Top artists") {
@@ -250,10 +251,12 @@ struct StatsView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 if !topTracks.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        sectionTitle("Top tracks")
-                        ForEach(Array(topTracks.prefix(10).enumerated()), id: \.element.id) { index, track in
-                            rankedRow(rank: index + 1, item: track) { Task { await play(trackID: track.id) } }
+                    Reveal(token: loadToken) { progress in
+                        VStack(alignment: .leading, spacing: 0) {
+                            sectionTitle("Top tracks")
+                            ForEach(Array(topTracks.prefix(10).enumerated()), id: \.element.id) { index, track in
+                                rankedRow(rank: index + 1, item: track, progress: progress) { Task { await play(trackID: track.id) } }
+                            }
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
@@ -280,9 +283,9 @@ struct StatsView: View {
                     }
                 }
                 if discovery.contains(where: { $0.newTracks > 0 }) {
-                    card("New to you", detail: discoveryDetail) { discoveryChart }
+                    card("New to you", detail: discoveryDetail) { progress in discoveryChart(progress) }
                 }
-                card("How you listen", detail: nil) {
+                card("How you listen", detail: nil) { progress in
                     Picker("Breakdown", selection: $breakdownField) {
                         ForEach(BreakdownField.allCases) { Text($0.title).tag($0) }
                     }
@@ -290,21 +293,23 @@ struct StatsView: View {
                     if breakdown.isEmpty {
                         Text("No plays in this period.").font(.footnote).foregroundStyle(.secondary)
                     } else {
-                        breakdownChart
+                        breakdownChart(progress)
                     }
                 }
                 if !skipped.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        sectionTitle("Most skipped")
-                        ForEach(skipped) { item in
-                            skipRow(item)
+                    Reveal(token: loadToken) { progress in
+                        VStack(alignment: .leading, spacing: 0) {
+                            sectionTitle("Most skipped")
+                            ForEach(skipped) { item in
+                                skipRow(item, progress: progress)
+                            }
                         }
                     }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 if skipPositions.contains(where: { $0.skips > 0 }) {
-                    card("Where skips happen", detail: "Share of skips by how far into the track they came, in percent of its length") {
-                        skipPositionChart
+                    card("Where skips happen", detail: "Share of skips by how far into the track they came, in percent of its length") { progress in
+                        skipPositionChart(progress)
                     }
                 }
 
@@ -332,26 +337,26 @@ struct StatsView: View {
 
     // MARK: - Summary
 
-    private func summaryTiles(_ summary: Summary) -> some View {
+    private func summaryTiles(_ summary: Summary, progress reveal: Double) -> some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
         let previous = summary.previous
         return LazyVGrid(columns: columns, spacing: 10) {
-            tile("Listens", Double(summary.listens), format: "%.0f", change: change(Double(summary.listens), previous.map { Double($0.listens) }))
-            tile("Hours", summary.minutes / 60, format: "%.1f", change: change(summary.minutes, previous?.minutes))
-            tile("Per day", summary.minutesPerDay, format: "%.0f min", change: change(summary.minutesPerDay, previous?.minutesPerDay))
-            tile("Tracks", Double(summary.tracks), format: "%.0f", change: change(Double(summary.tracks), previous.map { Double($0.tracks) }))
-            tile("Artists", Double(summary.artists), format: "%.0f", change: change(Double(summary.artists), previous.map { Double($0.artists) }))
-            tile("Albums", Double(summary.albums), format: "%.0f", change: change(Double(summary.albums), previous.map { Double($0.albums) }))
-            tile("Active days", Double(summary.activeDays), format: "%.0f", change: nil)
-            tile("Skip rate", (summary.skipRate ?? 0) * 100, format: "%.0f %%", change: summary.skips > 0 ? "\(summary.skips) skips" : nil)
-            tile("Streak", Double(streaks?.currentDays ?? 0), format: "%.0f d", change: streaks.map { "Best \($0.longestDays) d" })
+            tile("Listens", Double(summary.listens), progress: reveal, format: "%.0f", change: change(Double(summary.listens), previous.map { Double($0.listens) }))
+            tile("Hours", summary.minutes / 60, progress: reveal, format: "%.1f", change: change(summary.minutes, previous?.minutes))
+            tile("Per day", summary.minutesPerDay, progress: reveal, format: "%.0f min", change: change(summary.minutesPerDay, previous?.minutesPerDay))
+            tile("Tracks", Double(summary.tracks), progress: reveal, format: "%.0f", change: change(Double(summary.tracks), previous.map { Double($0.tracks) }))
+            tile("Artists", Double(summary.artists), progress: reveal, format: "%.0f", change: change(Double(summary.artists), previous.map { Double($0.artists) }))
+            tile("Albums", Double(summary.albums), progress: reveal, format: "%.0f", change: change(Double(summary.albums), previous.map { Double($0.albums) }))
+            tile("Active days", Double(summary.activeDays), progress: reveal, format: "%.0f", change: nil)
+            tile("Skip rate", (summary.skipRate ?? 0) * 100, progress: reveal, format: "%.0f %%", change: summary.skips > 0 ? "\(summary.skips) skips" : nil)
+            tile("Streak", Double(streaks?.currentDays ?? 0), progress: reveal, format: "%.0f d", change: streaks.map { "Best \($0.longestDays) d" })
         }
         .padding(.horizontal, 20)
     }
 
     /// A number tile. The number rolls up from zero after each load.
-    private func tile(_ title: String, _ value: Double, format: String, change: String?) -> some View {
-        let shown = value * reveal
+    private func tile(_ title: String, _ value: Double, progress: Double, format: String, change: String?) -> some View {
+        let shown = value * progress
         return VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             Text(String(format: format, shown))
@@ -380,7 +385,7 @@ struct StatsView: View {
         return "Most on \(label), \(hours(best.minutes))"
     }
 
-    private var timelineChart: some View {
+    private func timelineChart(_ reveal: Double) -> some View {
         Chart(timeline) { point in
             BarMark(
                 x: .value("Date", StatsDate.parse(point.t) ?? .now, unit: calendarUnit(bucket)),
@@ -416,7 +421,7 @@ struct StatsView: View {
         return "\(tracks) tracks, \(artists) artists and \(albums) albums heard for the first time. Bars are tracks, the line is artists."
     }
 
-    private var discoveryChart: some View {
+    private func discoveryChart(_ reveal: Double) -> some View {
         Chart(discovery) { point in
             BarMark(
                 x: .value("Date", StatsDate.parse(point.t) ?? .now, unit: calendarUnit(discoveryBucket)),
@@ -435,7 +440,7 @@ struct StatsView: View {
         .frame(height: 160)
     }
 
-    private var breakdownChart: some View {
+    private func breakdownChart(_ reveal: Double) -> some View {
         HStack(spacing: 16) {
             Chart(breakdown) { item in
                 SectorMark(angle: .value("Listens", item.listens), innerRadius: .ratio(0.6), angularInset: 2)
@@ -462,7 +467,7 @@ struct StatsView: View {
         }
     }
 
-    private var skipPositionChart: some View {
+    private func skipPositionChart(_ reveal: Double) -> some View {
         Chart(skipPositions) { item in
             BarMark(
                 x: .value("Position", "\(item.fromPct)"),
@@ -487,7 +492,7 @@ struct StatsView: View {
 
     // MARK: - Lists
 
-    private func rankedRow(rank: Int, item: TopItem, action: @escaping () -> Void) -> some View {
+    private func rankedRow(rank: Int, item: TopItem, progress reveal: Double, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Text("\(rank)")
@@ -560,7 +565,7 @@ struct StatsView: View {
         return "\(counts) · \(artists.joined(separator: ", "))"
     }
 
-    private func skipRow(_ item: SkipItem) -> some View {
+    private func skipRow(_ item: SkipItem, progress reveal: Double) -> some View {
         Button {
             Task { await play(trackID: item.id) }
         } label: {
@@ -596,20 +601,29 @@ struct StatsView: View {
         Text(text).font(.title2.bold()).padding(.horizontal, 20).padding(.bottom, 6)
     }
 
-    private func card<Content: View>(_ title: String, detail: String?, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                if let detail {
-                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+    /// A chart card. Its content gets a progress from 0 to 1 that runs when
+    /// the card scrolls into view.
+    private func card<Content: View>(_ title: String, detail: String?, @ViewBuilder content: @escaping (Double) -> Content) -> some View {
+        Reveal(token: loadToken) { progress in
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.headline)
+                    if let detail {
+                        Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
+                content(progress)
             }
-            content()
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
         .padding(.horizontal, 20)
+        .scrollTransition(.interactive, axis: .vertical) { content, phase in
+            content
+                .opacity(phase.isIdentity ? 1 : 0.55)
+                .scaleEffect(phase.isIdentity ? 1 : 0.97)
+        }
         .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
@@ -672,8 +686,6 @@ struct StatsView: View {
         let loadedPositions = await positionsResponse?.items ?? []
         let discoveryData = await discoveryResponse
 
-        // Everything drops to zero, then grows to its new value.
-        reveal = 0
         withAnimation(.smooth(duration: 0.35)) {
             summary = loadedSummary
             streaks = loadedStreaks
@@ -690,11 +702,9 @@ struct StatsView: View {
             discovery = discoveryData?.items ?? []
             discoveryBucket = discoveryData?.bucket ?? "day"
         }
-        // One frame at zero first, so the growth has a start to animate from.
-        try? await Task.sleep(for: .milliseconds(50))
-        withAnimation(.spring(duration: 1.1, bounce: 0.15)) {
-            reveal = 1
-        }
+        // Every section on screen plays its animation again; the others play
+        // theirs when scrolled to.
+        loadToken += 1
     }
 
     private func loadBreakdown() async {
@@ -713,6 +723,41 @@ struct StatsView: View {
     private func play(trackID: String) async {
         guard let track = try? await catalog.track(id: trackID) else { return }
         player.play([track], context: PlayContext(kind: .queue, id: nil, name: "Stats"), startAt: 0)
+    }
+}
+
+/// Gives its content a progress from 0 to 1 that animates when the content
+/// scrolls into view, and again after each load while it's on screen.
+private struct Reveal<Content: View>: View {
+    let token: Int
+    @ViewBuilder let content: (Double) -> Content
+
+    @State private var progress = 0.0
+    @State private var isVisible = false
+    @State private var playedToken: Int?
+
+    var body: some View {
+        content(progress)
+            .onScrollVisibilityChange(threshold: 0.25) { visible in
+                isVisible = visible
+                if visible { play() }
+            }
+            .onChange(of: token) { _, _ in
+                progress = 0
+                playedToken = nil
+                guard isVisible else { return }
+                Task {
+                    // A frame at zero first, so the growth has a start.
+                    try? await Task.sleep(for: .milliseconds(60))
+                    play()
+                }
+            }
+    }
+
+    private func play() {
+        guard playedToken != token else { return }
+        playedToken = token
+        withAnimation(.smooth(duration: 1.0)) { progress = 1 }
     }
 }
 

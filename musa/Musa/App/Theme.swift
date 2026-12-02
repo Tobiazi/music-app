@@ -99,11 +99,33 @@ extension View {
 // MARK: - Colours from cover art
 
 /// The average colour of each cover, used to tint backgrounds and tiles.
+/// Colours are kept on the phone, so Home's tiles have them at once on the
+/// next launch. A new colour comes from the cover ImageStore already has,
+/// not from a second download.
 @MainActor
 @Observable
 final class ArtworkColors {
     private var colors: [URL: UIColor] = [:]
     @ObservationIgnored private var loading: Set<URL> = []
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    private static let cacheKey = "artwork-colours"
+    private static let limit = 1500
+
+    /// Red, green and blue from 0 to 1, keyed by the cover URL.
+    private struct Saved: Codable {
+        var colors: [String: [Double]]
+    }
+
+    init() {
+        if let saved = DiskCache.load(Saved.self, key: Self.cacheKey) {
+            for (key, rgb) in saved.colors where rgb.count == 3 {
+                if let url = URL(string: key) {
+                    colors[url] = UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+                }
+            }
+        }
+    }
 
     func color(for url: URL?) -> UIColor? {
         guard let url else { return nil }
@@ -114,9 +136,36 @@ final class ArtworkColors {
         guard let url, colors[url] == nil, !loading.contains(url) else { return }
         loading.insert(url)
         defer { loading.remove(url) }
-        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return }
-        let average = await Task.detached(priority: .utility) { ArtworkColors.averageColor(of: data) }.value
-        if let average { colors[url] = average }
+        guard let image = await ImageStore.shared.image(for: url) else { return }
+        let average = await Task.detached(priority: .utility) { ArtworkColors.averageColor(of: image) }.value
+        if let average {
+            colors[url] = average
+            scheduleSave()
+        }
+    }
+
+    /// Saves a second after the last new colour, so a screen of tiles saves once.
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            var saved: [String: [Double]] = [:]
+            for (url, color) in self.colors.prefix(Self.limit) {
+                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+                color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+                saved[url.absoluteString] = [Double(red), Double(green), Double(blue)]
+            }
+            DiskCache.save(Saved(colors: saved), key: Self.cacheKey)
+        }
+    }
+
+    nonisolated static func averageColor(of image: UIImage) -> UIColor? {
+        if let cgImage = image.cgImage {
+            return averageColor(of: CIImage(cgImage: cgImage))
+        }
+        guard let data = image.pngData() else { return nil }
+        return averageColor(of: data)
     }
 
     /// A page background: dark and muted in dark mode, pale in light mode.
@@ -137,6 +186,10 @@ final class ArtworkColors {
 
     nonisolated static func averageColor(of data: Data) -> UIColor? {
         guard let image = CIImage(data: data) else { return nil }
+        return averageColor(of: image)
+    }
+
+    nonisolated static func averageColor(of image: CIImage) -> UIColor? {
         let extent = CIVector(cgRect: image.extent)
         guard let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: image, kCIInputExtentKey: extent]),
               let output = filter.outputImage

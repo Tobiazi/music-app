@@ -65,6 +65,8 @@ final class AppNavigation {
     var visibleRoots: Set<AppTab> = []
     /// True while Search shows results, whose rows have their own swipe.
     var searchLocksPaging = false
+    /// Goes up when Search should focus its field and bring up the keyboard.
+    var searchFocusRequest = 0
 
     /// A short message at the top of the screen, such as "Added to Road trip".
     private(set) var toast: String?
@@ -89,7 +91,17 @@ final class AppNavigation {
         }
     }
 
-    /// Tapping the selected tab again goes back to its first screen.
+    /// Tapping the selected tab again goes back to its first screen. On
+    /// Search's first screen, it brings up the keyboard instead.
+    func reselect(_ tab: AppTab) {
+        if tab == .search, searchPath.isEmpty {
+            searchFocusRequest += 1
+        } else {
+            popToRoot(tab)
+        }
+    }
+
+    /// Goes back to a tab's first screen.
     func popToRoot(_ tab: AppTab) {
         switch tab {
         case .stats: statsPath = []

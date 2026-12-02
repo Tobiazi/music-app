@@ -20,6 +20,7 @@ struct SearchView: View {
     @State private var filter: Filter = .all
     @State private var isSearching = false
     @State private var error: String?
+    @FocusState private var searchFieldIsFocused: Bool
 
     enum Filter: String, CaseIterable, Identifiable {
         case all, tracks, artists, albums, playlists
@@ -76,7 +77,12 @@ struct SearchView: View {
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tracks, albums, artists")
+        .searchFocused($searchFieldIsFocused)
         .autocorrectionDisabled()
+        // A second tap on the Search tab brings up the keyboard.
+        .onChange(of: navigation.searchFocusRequest) { _, _ in
+            searchFieldIsFocused = true
+        }
         .onSubmit(of: .search) { submit(trimmedQuery) }
         .task(id: trimmedQuery) {
             await loadHits(trimmedQuery, debounce: true)
@@ -84,16 +90,12 @@ struct SearchView: View {
         .onChange(of: trimmedQuery.isEmpty, initial: true) { _, isEmpty in
             navigation.searchLocksPaging = !isEmpty
         }
-        // Opening a result keeps the search in the history.
-        .onChange(of: navigation.searchPath.count) { old, new in
-            if new > old, !trimmedQuery.isEmpty { history.add(trimmedQuery) }
-        }
     }
 
     // MARK: - Pieces
 
     @ViewBuilder private var historyRows: some View {
-        if history.queries.isEmpty {
+        if history.entries.isEmpty {
             ContentUnavailableView(
                 "Search Tidal",
                 systemImage: "magnifyingglass",
@@ -103,19 +105,18 @@ struct SearchView: View {
             .listRowBackground(Color.clear)
         } else {
             Section {
-                ForEach(history.queries, id: \.self) { past in
+                ForEach(history.entries) { entry in
                     HStack(spacing: 12) {
                         Button {
-                            query = past
-                            submit(past)
+                            openEntry(entry)
                         } label: {
-                            Label(past, systemImage: "clock.arrow.circlepath")
+                            entryLabel(entry)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         Button {
-                            withAnimation { history.remove(past) }
+                            withAnimation { history.remove(entry) }
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.footnote.weight(.semibold))
@@ -124,7 +125,7 @@ struct SearchView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(past) from recent searches")
+                        .accessibilityLabel("Remove from recent searches")
                     }
                 }
             } header: {
@@ -135,6 +136,69 @@ struct SearchView: View {
                         .font(.footnote.weight(.semibold))
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func entryLabel(_ entry: SearchHistoryEntry) -> some View {
+        switch entry {
+        case let .query(text):
+            Label(text, systemImage: "clock.arrow.circlepath")
+        case let .track(track):
+            resultLabel(.track(track))
+        case let .album(album):
+            resultLabel(.album(album))
+        case let .artist(artist):
+            resultLabel(.artist(artist))
+        case let .playlist(playlist):
+            resultLabel(.playlist(playlist))
+        }
+    }
+
+    private func openEntry(_ entry: SearchHistoryEntry) {
+        switch entry {
+        case let .query(text):
+            query = text
+            submit(text)
+        case let .track(track): open(.track(track), tracks: [track])
+        case let .album(album): open(.album(album), tracks: [])
+        case let .artist(artist): open(.artist(artist), tracks: [])
+        case let .playlist(playlist): open(.playlist(playlist), tracks: [])
+        }
+    }
+
+    /// Plays a track or opens a page, and keeps the result in the history in
+    /// place of the text that found it.
+    private func open(_ hit: SearchHit, tracks: [Track]) {
+        history.add(hit, foundWith: trimmedQuery)
+        switch hit {
+        case let .track(track):
+            let index = tracks.firstIndex { $0.id == track.id } ?? 0
+            player.play(tracks.isEmpty ? [track] : tracks, context: context, startAt: index)
+        case let .album(album): navigation.open(.album(album.ref))
+        case let .artist(artist): navigation.open(.artist(artist.ref))
+        case let .playlist(playlist): navigation.open(.playlist(playlist))
+        }
+    }
+
+    /// An album, artist, playlist or track as a row with its kind.
+    private func resultLabel(_ hit: SearchHit) -> ResultRow {
+        switch hit {
+        case let .track(track):
+            ResultRow(imageURL: track.coverURL(width: 160), title: track.displayTitle, subtitle: "Track · \(track.artistNames)")
+        case let .album(album):
+            ResultRow(
+                imageURL: album.cover?.url(width: 160),
+                title: album.title,
+                subtitle: [albumKind(album), album.artistNames, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+            )
+        case let .artist(artist):
+            ResultRow(imageURL: artist.picture?.url(width: 160), title: artist.name, subtitle: "Artist", circle: true)
+        case let .playlist(playlist):
+            ResultRow(
+                imageURL: playlist.cover?.url(width: 160),
+                title: playlist.name,
+                subtitle: playlist.numberOfItems > 0 ? "Playlist · \(playlist.numberOfItems) tracks" : "Playlist"
+            )
         }
     }
 
@@ -177,30 +241,24 @@ struct SearchView: View {
                     if case let .track(track) = hit { return track }
                     return nil
                 }
-                let index = tracks.firstIndex { $0.id == track.id } ?? 0
-                history.add(trimmedQuery)
-                player.play(tracks, context: context, startAt: index)
+                open(.track(track), tracks: tracks)
             }
-        case let .album(album):
-            NavigationLink(value: Route.album(album.ref)) {
-                ResultRow(
-                    imageURL: album.cover?.url(width: 160),
-                    title: album.title,
-                    subtitle: [albumKind(album), album.artistNames, album.year].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                )
+        case .album, .artist, .playlist:
+            // A button rather than a NavigationLink, so the result goes into
+            // the history as it opens.
+            Button {
+                open(hit, tracks: [])
+            } label: {
+                HStack {
+                    resultLabel(hit)
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
             }
-        case let .artist(artist):
-            NavigationLink(value: Route.artist(artist.ref)) {
-                ResultRow(imageURL: artist.picture?.url(width: 160), title: artist.name, subtitle: "Artist", circle: true)
-            }
-        case let .playlist(playlist):
-            NavigationLink(value: Route.playlist(playlist)) {
-                ResultRow(
-                    imageURL: playlist.cover?.url(width: 160),
-                    title: playlist.name,
-                    subtitle: playlist.numberOfItems > 0 ? "Playlist · \(playlist.numberOfItems) tracks" : "Playlist"
-                )
-            }
+            .buttonStyle(.plain)
         }
     }
 

@@ -135,7 +135,11 @@ struct TrackRow: View {
             }
         }
         .opacity(track.isStreamable ? 1 : 0.4)
-        .contextMenu { TrackMenuItems(track: track, context: context) }
+        .contextMenu {
+            TrackMenuItems(track: track, context: context)
+        } preview: {
+            TrackPreview(track: track)
+        }
         // Swipe right to add to the queue, as in other music apps. A UIKit pan
         // that only starts on a mostly rightward drag, so vertical swipes go
         // straight to the scroll view, and starting it cancels the row's tap.
@@ -152,6 +156,37 @@ struct TrackRow: View {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { swipeOffset = 0 }
         })
         .sensoryFeedback(.success, trigger: queuedCount)
+    }
+}
+
+/// The card a long press on a track lifts up. The row itself has no
+/// background, so lifting it looked like loose text.
+private struct TrackPreview: View {
+    let track: Track
+
+    var body: some View {
+        HStack(spacing: 14) {
+            ArtworkView(url: track.coverURL(width: 320), size: 72)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.displayTitle)
+                    .font(.headline)
+                    .lineLimit(2)
+                Text(track.artistNames)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if let album = track.album {
+                    Text(album.title)
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(width: 320)
+        .background(Color(.secondarySystemBackground))
     }
 }
 

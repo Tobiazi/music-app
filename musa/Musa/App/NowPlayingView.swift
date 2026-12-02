@@ -10,6 +10,8 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showsQueue = false
     @State private var showsLyrics = false
+    @State private var showsSyncControls = false
+    @State private var syncHaptic = 0
 
     var body: some View {
         Group {
@@ -55,7 +57,7 @@ struct NowPlayingView: View {
 
             if showsLyrics {
                 // The lyrics fill the space down to the title, with no gap.
-                LyricsPanel()
+                LyricsPanel(showsSyncControls: showsSyncControls)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.top, 12)
                     .padding(.bottom, 8)
@@ -137,17 +139,37 @@ struct NowPlayingView: View {
                 QualityBadge()
                 SleepBadge()
                 Spacer()
-                Button {
-                    withAnimation(.snappy) { showsLyrics.toggle() }
-                } label: {
-                    Image(systemName: "quote.bubble.fill")
-                        .font(.body.weight(.semibold))
-                        .foregroundStyle(showsLyrics ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        .frame(width: 40, height: 40)
-                        .contentShape(Circle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(showsLyrics ? "Hide lyrics" : "Show lyrics")
+                // Tap shows or hides the lyrics. A long press shows them with
+                // the sync buttons, or hides the sync buttons again.
+                Image(systemName: "quote.bubble.fill")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(showsLyrics ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .frame(width: 40, height: 40)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        withAnimation(.snappy) {
+                            showsLyrics.toggle()
+                            if !showsLyrics { showsSyncControls = false }
+                        }
+                    }
+                    .onLongPressGesture(minimumDuration: 0.4) {
+                        withAnimation(.snappy) {
+                            showsSyncControls = !(showsLyrics && showsSyncControls)
+                            showsLyrics = true
+                        }
+                        syncHaptic += 1
+                    }
+                    .sensoryFeedback(.impact(weight: .medium), trigger: syncHaptic)
+                    .accessibilityElement()
+                    .accessibilityLabel(showsLyrics ? "Hide lyrics" : "Show lyrics")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { withAnimation(.snappy) { showsLyrics.toggle() } }
+                    .accessibilityAction(named: showsSyncControls ? "Hide sync buttons" : "Show sync buttons") {
+                        withAnimation(.snappy) {
+                            showsSyncControls.toggle()
+                            showsLyrics = true
+                        }
+                    }
                 RoutePicker()
                     .frame(width: 32, height: 32)
             }
@@ -178,6 +200,9 @@ struct NowPlayingView: View {
 
 /// Synced lyrics that follow the song, with buttons to shift them when they're off.
 private struct LyricsPanel: View {
+    /// The sync buttons show after a long press on the lyrics button.
+    let showsSyncControls: Bool
+
     @Environment(LyricsController.self) private var lyrics
     @Environment(MusaPlayer.self) private var player
 
@@ -193,7 +218,10 @@ private struct LyricsPanel: View {
             case .loaded:
                 if let found = lyrics.lyrics, found.isSynced {
                     synced(found)
-                    offsetControls
+                    if showsSyncControls {
+                        offsetControls
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 } else {
                     ScrollView {
                         Text(lyrics.lyrics?.text ?? "")
@@ -202,7 +230,7 @@ private struct LyricsPanel: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                if let provider = lyrics.lyrics?.provider {
+                if showsSyncControls || lyrics.lyrics?.isSynced != true, let provider = lyrics.lyrics?.provider {
                     Text("Lyrics from \(provider.capitalized)")
                         .font(.caption2)
                         .foregroundStyle(.tertiary)

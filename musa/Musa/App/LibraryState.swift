@@ -83,39 +83,89 @@ final class LibraryState {
     }
 }
 
-/// Recent searches, newest first, stored on the phone.
+/// One entry in the recent searches: typed text, or a result that was opened.
+enum SearchHistoryEntry: Codable, Hashable, Identifiable {
+    case query(String)
+    case track(Track)
+    case album(Album)
+    case artist(Artist)
+    case playlist(Playlist)
+
+    init(_ hit: SearchHit) {
+        switch hit {
+        case let .track(track): self = .track(track)
+        case let .album(album): self = .album(album)
+        case let .artist(artist): self = .artist(artist)
+        case let .playlist(playlist): self = .playlist(playlist)
+        }
+    }
+
+    var id: String {
+        switch self {
+        case let .query(text): "query-\(text.lowercased())"
+        case let .track(track): "track-\(track.id)"
+        case let .album(album): "album-\(album.id)"
+        case let .artist(artist): "artist-\(artist.id)"
+        case let .playlist(playlist): "playlist-\(playlist.id)"
+        }
+    }
+}
+
+/// Recent searches, newest first, stored on the phone. Opening a result
+/// keeps the result instead of the text that found it.
 @MainActor
 @Observable
 final class SearchHistory {
-    private(set) var queries: [String]
+    private(set) var entries: [SearchHistoryEntry]
 
-    private static let key = "search.history"
+    private static let key = "search.history.entries"
+    /// Where 0.6 and earlier kept typed searches as plain strings.
+    private static let oldKey = "search.history"
     private static let limit = 30
 
     init() {
-        queries = UserDefaults.standard.stringArray(forKey: Self.key) ?? []
+        let defaults = UserDefaults.standard
+        if let data = defaults.data(forKey: Self.key),
+           let stored = try? JSONDecoder().decode([SearchHistoryEntry].self, from: data) {
+            entries = stored
+        } else {
+            entries = (defaults.stringArray(forKey: Self.oldKey) ?? []).map(SearchHistoryEntry.query)
+        }
     }
 
     func add(_ query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        queries.removeAll { $0.caseInsensitiveCompare(trimmed) == .orderedSame }
-        queries.insert(trimmed, at: 0)
-        if queries.count > Self.limit { queries.removeLast(queries.count - Self.limit) }
+        add(.query(trimmed))
+    }
+
+    /// Keeps an opened result and drops the text that found it.
+    func add(_ hit: SearchHit, foundWith query: String) {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        entries.removeAll { $0.id == SearchHistoryEntry.query(trimmed).id }
+        add(SearchHistoryEntry(hit))
+    }
+
+    private func add(_ entry: SearchHistoryEntry) {
+        entries.removeAll { $0.id == entry.id }
+        entries.insert(entry, at: 0)
+        if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
         save()
     }
 
-    func remove(_ query: String) {
-        queries.removeAll { $0 == query }
+    func remove(_ entry: SearchHistoryEntry) {
+        entries.removeAll { $0.id == entry.id }
         save()
     }
 
     func clear() {
-        queries = []
+        entries = []
         save()
     }
 
     private func save() {
-        UserDefaults.standard.set(queries, forKey: Self.key)
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: Self.key)
+        }
     }
 }

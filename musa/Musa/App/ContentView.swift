@@ -68,13 +68,16 @@ private struct MainView: View {
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .opacity(keyboardIsShown ? 0 : 1)
             .allowsHitTesting(!keyboardIsShown)
-            .animation(.easeOut(duration: 0.2), value: keyboardIsShown)
         }
+        // The dock goes at once when the keyboard starts to rise, so it never
+        // seems to ride up with it, and fades back once the keyboard is gone.
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            keyboardIsShown = true
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { keyboardIsShown = true }
         }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            keyboardIsShown = false
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) { keyboardIsShown = false }
         }
         .overlay(alignment: .top) { ToastView() }
         .onChange(of: scrolledTab) { _, new in
@@ -188,7 +191,7 @@ private struct MusaTabBar: View {
                     let slid = tab != self.tab(at: value.startLocation.x)
                     withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { pressed = nil }
                     if tab == navigation.tab {
-                        if !slid { navigation.popToRoot(tab) }
+                        if !slid { navigation.reselect(tab) }
                     } else {
                         open(tab)
                     }
