@@ -1,7 +1,10 @@
 name: musa-stats tests
 
+# Branch pushes only: GitHub ignores path filters on tag pushes, so a
+# Musa version tag would otherwise run these tests too.
 on:
   push:
+    branches: ["**"]
     paths:
       - "musa-stats/**"
       - ".github/workflows/stats-tests.yml"
