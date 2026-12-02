@@ -65,6 +65,13 @@ struct TrackRow: View {
     let action: () -> Void
 
     @Environment(MusaPlayer.self) private var player
+    @Environment(AppNavigation.self) private var navigation
+    @State private var swipeOffset: CGFloat = 0
+    @State private var swipeAxis: Axis?
+    @State private var queuedCount = 0
+
+    /// How far a row slides right before letting go adds it to the queue.
+    private let queueThreshold: CGFloat = 72
 
     var body: some View {
         let isCurrent = player.current?.track.id == track.id
@@ -114,8 +121,41 @@ struct TrackRow: View {
             .accessibilityLabel("More for \(track.title)")
         }
         .padding(.vertical, 4)
+        .offset(x: swipeOffset)
+        .background(alignment: .leading) {
+            if swipeOffset > 0 {
+                Image(systemName: "text.line.last.and.arrowtriangle.forward")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(swipeOffset >= queueThreshold ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .scaleEffect(swipeOffset >= queueThreshold ? 1.15 : 0.9)
+                    .animation(.spring(response: 0.2), value: swipeOffset >= queueThreshold)
+                    .padding(.leading, 4)
+            }
+        }
         .opacity(track.isStreamable ? 1 : 0.4)
         .contextMenu { TrackMenuItems(track: track, context: context) }
+        // Swipe right to add to the queue, as in other music apps. Only a mostly
+        // sideways drag counts, so scrolling the list still works.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 16)
+                .onChanged { value in
+                    if swipeAxis == nil {
+                        swipeAxis = abs(value.translation.width) > abs(value.translation.height) * 1.5 ? .horizontal : .vertical
+                    }
+                    guard swipeAxis == .horizontal, track.isStreamable else { return }
+                    swipeOffset = min(max(value.translation.width, 0), 110)
+                }
+                .onEnded { _ in
+                    if swipeAxis == .horizontal, swipeOffset >= queueThreshold {
+                        player.addToQueue([track], context: context)
+                        queuedCount += 1
+                        navigation.showToast("Added \(track.title) to the queue")
+                    }
+                    swipeAxis = nil
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { swipeOffset = 0 }
+                }
+        )
+        .sensoryFeedback(.success, trigger: queuedCount)
     }
 }
 
@@ -150,8 +190,26 @@ struct TrackMenuItems: View {
 
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
+    @Environment(LibraryState.self) private var library
 
     var body: some View {
+        Button {
+            Task {
+                if let message = await library.toggleLike(track) { navigation.showToast(message) }
+            }
+        } label: {
+            if library.isLiked(track.id) {
+                Label("Remove from Liked tracks", systemImage: "heart.slash")
+            } else {
+                Label("Like", systemImage: "heart")
+            }
+        }
+        Button {
+            navigation.addToPlaylist = AddToPlaylistRequest(tracks: [track], title: track.title)
+        } label: {
+            Label("Add to playlist", systemImage: "text.badge.plus")
+        }
+        Divider()
         Button {
             player.playNext([track], context: context)
         } label: {
@@ -174,6 +232,11 @@ struct TrackMenuItems: View {
                 navigation.open(.artist(artist))
             } label: {
                 Label("Go to \(artist.name)", systemImage: "music.mic")
+            }
+        }
+        if let url = URL(string: "https://tidal.com/track/\(track.id)") {
+            ShareLink(item: url) {
+                Label("Share", systemImage: "square.and.arrow.up")
             }
         }
     }

@@ -1,0 +1,227 @@
+import SwiftUI
+
+/// Picks one of the user's playlists, or makes a new one, and adds the tracks to it.
+struct AddToPlaylistView: View {
+    let request: AddToPlaylistRequest
+
+    @Environment(LibraryState.self) private var library
+    @Environment(AppNavigation.self) private var navigation
+    @Environment(\.dismiss) private var dismiss
+    @State private var showsNewPlaylist = false
+    @State private var newName = ""
+    @State private var isWorking = false
+    @State private var error: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button {
+                        newName = ""
+                        showsNewPlaylist = true
+                    } label: {
+                        Label("New playlist", systemImage: "plus")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(.tint)
+                    }
+                }
+                Section("Your playlists") {
+                    ForEach(library.ownPlaylists) { playlist in
+                        Button {
+                            Task { await add(to: playlist) }
+                        } label: {
+                            PlaylistRow(playlist: playlist)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if library.ownPlaylists.isEmpty {
+                        Text("You have no playlists yet.").foregroundStyle(.secondary)
+                    }
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                }
+            }
+            .disabled(isWorking)
+            .overlay { if isWorking { ProgressView() } }
+            .navigationTitle(request.tracks.count == 1 ? "Add to playlist" : "Add \(request.tracks.count) tracks")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+            .alert("New playlist", isPresented: $showsNewPlaylist) {
+                TextField("Name", text: $newName)
+                Button("Create") {
+                    Task { await createAndAdd() }
+                }
+                .disabled(newName.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Musa makes the playlist in your Tidal account and adds \(request.title) to it.")
+            }
+            .task { await library.refreshPlaylists() }
+        }
+    }
+
+    private func add(to playlist: Playlist) async {
+        isWorking = true
+        error = nil
+        do {
+            try await library.add(request.tracks, to: playlist)
+            navigation.showToast("Added to \(playlist.name)")
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        isWorking = false
+    }
+
+    private func createAndAdd() async {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        isWorking = true
+        error = nil
+        do {
+            let playlist = try await library.createPlaylist(name: name, isPublic: false)
+            try await library.add(request.tracks, to: playlist)
+            navigation.showToast("Made \(playlist.name) and added the tracks")
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
+        isWorking = false
+    }
+}
+
+/// Renames a playlist and removes or reorders its tracks. Each change goes
+/// to Tidal right away.
+struct EditPlaylistView: View {
+    let playlist: Playlist
+
+    @Environment(TidalCatalog.self) private var catalog
+    @Environment(\.dismiss) private var dismiss
+    @State private var name: String
+    @State private var description: String
+    @State private var items: [PlaylistItem] = []
+    @State private var isLoading = true
+    @State private var isSaving = false
+    @State private var error: String?
+
+    init(playlist: Playlist) {
+        self.playlist = playlist
+        _name = State(initialValue: playlist.name)
+        _description = State(initialValue: playlist.description ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Details") {
+                    TextField("Name", text: $name)
+                    TextField("Description", text: $description, axis: .vertical)
+                        .lineLimit(1...4)
+                }
+                Section {
+                    ForEach(items) { item in
+                        HStack(spacing: 12) {
+                            ArtworkView(url: item.track.coverURL(width: 160), size: 40)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.track.displayTitle).lineLimit(1)
+                                Text(item.track.artistNames)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                    .onDelete { offsets in Task { await remove(at: offsets) } }
+                    .onMove { source, destination in Task { await move(from: source, to: destination) } }
+                    if isLoading { ProgressView().frame(maxWidth: .infinity) }
+                } header: {
+                    Text("\(items.count) tracks")
+                } footer: {
+                    Text("Drag the handles to reorder. Swipe left or tap the red button to remove.")
+                }
+                if let error {
+                    Section { Text(error).foregroundStyle(.red).font(.footnote) }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .disabled(isSaving)
+            .navigationTitle("Edit playlist")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { Task { await saveDetails() } }
+                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || !detailsChanged)
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private var detailsChanged: Bool {
+        name != playlist.name || description != (playlist.description ?? "")
+    }
+
+    private func load() async {
+        isLoading = true
+        var all: [PlaylistItem] = []
+        var cursor: String?
+        do {
+            for _ in 0..<100 {
+                let page = try await catalog.playlistItems(id: playlist.id, cursor: cursor)
+                all += page.items
+                items = all
+                guard let next = page.nextCursor else { break }
+                cursor = next
+            }
+        } catch {
+            self.error = error.localizedDescription
+        }
+        isLoading = false
+    }
+
+    private func remove(at offsets: IndexSet) async {
+        let removed = offsets.map { items[$0] }
+        items.remove(atOffsets: offsets)
+        do {
+            try await catalog.removeItems(removed, fromPlaylist: playlist.id)
+        } catch {
+            self.error = "Tidal didn't remove that: \(error.localizedDescription)"
+            await load()
+        }
+    }
+
+    private func move(from source: IndexSet, to destination: Int) async {
+        guard let from = source.first else { return }
+        let moved = items[from]
+        items.move(fromOffsets: source, toOffset: destination)
+        guard let newIndex = items.firstIndex(of: moved) else { return }
+        let before = newIndex + 1 < items.count ? items[newIndex + 1] : nil
+        do {
+            try await catalog.moveItem(moved, before: before, inPlaylist: playlist.id)
+        } catch {
+            self.error = "Tidal didn't move that: \(error.localizedDescription)"
+            await load()
+        }
+    }
+
+    private func saveDetails() async {
+        isSaving = true
+        do {
+            try await catalog.renamePlaylist(id: playlist.id, name: name.trimmingCharacters(in: .whitespaces), description: description)
+            error = nil
+        } catch {
+            self.error = "Tidal didn't save the details: \(error.localizedDescription)"
+        }
+        isSaving = false
+    }
+}

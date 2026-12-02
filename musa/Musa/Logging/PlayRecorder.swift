@@ -1,0 +1,262 @@
+import Foundation
+import Observation
+
+/// One play in the upload format of musa-stats (see musa-stats/API.md).
+struct PlayUpload: Codable, Identifiable {
+    struct Context: Codable {
+        let type: String
+        let id: String?
+        let name: String?
+    }
+
+    struct Event: Codable {
+        let t: Double
+        let type: String
+        var to: Double?
+    }
+
+    struct AlbumSnapshot: Codable {
+        let id: String
+        let title: String
+        let image: String?
+    }
+
+    struct ArtistSnapshot: Codable {
+        let id: String
+        let name: String
+    }
+
+    /// Track metadata with Tidal's v2 attribute names.
+    struct TrackSnapshot: Codable {
+        let id: String
+        let title: String
+        let version: String?
+        let isrc: String?
+        let durationMs: Int
+        let explicit: Bool
+        let trackNumber: Int?
+        let volumeNumber: Int?
+        let mediaTags: [String]
+        let album: AlbumSnapshot?
+        let artists: [ArtistSnapshot]
+
+        enum CodingKeys: String, CodingKey {
+            case id, title, version, isrc, explicit, trackNumber, volumeNumber, mediaTags, album, artists
+            case durationMs = "duration_ms"
+        }
+    }
+
+    let id: String
+    let startedAt: Double
+    let endedAt: Double
+    let msPlayed: Int
+    let durationMs: Int
+    let trackID: String
+    let isrc: String?
+    let endReason: String
+    let source: String
+    let device: String
+    let quality: String?
+    let startPositionMs: Int
+    let pausedMs: Int
+    let shuffle: Bool
+    let repeatMode: String
+    let outputRoute: String
+    let network: String
+    let reportedToTidal: Bool
+    let context: Context
+    let events: [Event]
+    let track: TrackSnapshot
+
+    enum CodingKeys: String, CodingKey {
+        case id, source, device, quality, shuffle, network, context, events, track, isrc
+        case startedAt = "started_at"
+        case endedAt = "ended_at"
+        case msPlayed = "ms_played"
+        case durationMs = "duration_ms"
+        case trackID = "track_id"
+        case endReason = "end_reason"
+        case startPositionMs = "start_position_ms"
+        case pausedMs = "paused_ms"
+        case repeatMode = "repeat_mode"
+        case outputRoute = "output_route"
+        case reportedToTidal = "reported_to_tidal"
+    }
+}
+
+/// Turns the player's events into plays, keeps them in a file on the phone
+/// and uploads them to musa-stats in batches. Playback never waits for it.
+@MainActor
+@Observable
+final class PlayRecorder {
+    private(set) var pendingCount = 0
+    private(set) var isUploading = false
+    private(set) var lastResult: String?
+    private(set) var lastUpload: Date?
+
+    @ObservationIgnored private let settings: AppSettings
+    @ObservationIgnored private let connection: StatsConnection
+    @ObservationIgnored private var pending: [PlayUpload] = []
+    @ObservationIgnored private var open: [UUID: OpenPlay] = [:]
+    @ObservationIgnored private var listenTask: Task<Void, Never>?
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    @ObservationIgnored private var timerTask: Task<Void, Never>?
+
+    private struct OpenPlay {
+        let start: PlaybackStart
+        let reported: Bool
+        var events: [PlayUpload.Event] = []
+    }
+
+    private static let fileURL: URL = {
+        let folder = URL.applicationSupportDirectory.appending(path: "Musa", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appending(path: "pending-plays.json")
+    }()
+
+    init(events: PlaybackEventHub, settings: AppSettings, connection: StatsConnection) {
+        self.settings = settings
+        self.connection = connection
+        if let data = try? Data(contentsOf: Self.fileURL),
+           let stored = try? JSONDecoder().decode([PlayUpload].self, from: data) {
+            pending = stored
+            pendingCount = stored.count
+        }
+        let stream = events.stream()
+        listenTask = Task { [weak self] in
+            for await event in stream {
+                self?.handle(event)
+            }
+        }
+        // Retries every 5 minutes while plays wait, for example after a trip away from home.
+        timerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(300))
+                if let self, self.pendingCount > 0 { await self.upload() }
+            }
+        }
+    }
+
+    private func handle(_ event: PlaybackEvent) {
+        switch event {
+        case let .started(start):
+            open[start.playID] = OpenPlay(start: start, reported: settings.shouldReport(start.track))
+        case let .paused(id, position, _):
+            open[id]?.events.append(.init(t: position, type: "pause"))
+        case let .resumed(id, position, _):
+            open[id]?.events.append(.init(t: position, type: "play"))
+        case let .seeked(id, from, to, _, _):
+            open[id]?.events.append(.init(t: from, type: "seek", to: to))
+        case .bufferingStarted, .bufferingEnded:
+            break
+        case let .ended(end):
+            guard let play = open.removeValue(forKey: end.playID) else { return }
+            // A track that never made a sound, such as one skipped while loading, isn't a play.
+            guard end.firstAudioAt != nil else { return }
+            pending.append(makeUpload(play, end))
+            save()
+            scheduleFlush()
+        }
+    }
+
+    private func makeUpload(_ play: OpenPlay, _ end: PlaybackEnd) -> PlayUpload {
+        let start = play.start
+        let track = start.track
+        return PlayUpload(
+            id: start.playID.uuidString,
+            startedAt: start.startedAt.timeIntervalSince1970,
+            endedAt: end.endedAt.timeIntervalSince1970,
+            msPlayed: Int((end.listenedSeconds * 1000).rounded()),
+            durationMs: Int((track.duration * 1000).rounded()),
+            trackID: track.id,
+            isrc: track.isrc,
+            endReason: end.reason.rawValue,
+            source: "ios",
+            device: Self.deviceName,
+            quality: start.stream.map { Self.quality(for: $0.formats) },
+            startPositionMs: Int((start.startPosition * 1000).rounded()),
+            pausedMs: Int((end.pausedSeconds * 1000).rounded()),
+            shuffle: start.shuffle,
+            repeatMode: start.repeatMode.rawValue,
+            outputRoute: start.outputRoute.name,
+            network: start.network == .wifi || start.network == .cellular ? start.network.rawValue : (start.network == .offline ? "offline" : "other"),
+            reportedToTidal: play.reported,
+            context: .init(type: start.context.kind.rawValue, id: start.context.id, name: start.context.name),
+            events: play.events,
+            track: .init(
+                id: track.id,
+                title: track.title,
+                version: track.version,
+                isrc: track.isrc,
+                durationMs: Int((track.duration * 1000).rounded()),
+                explicit: track.explicit,
+                trackNumber: track.trackNumber,
+                volumeNumber: track.volumeNumber,
+                mediaTags: track.mediaTags,
+                album: track.album.map { .init(id: $0.id, title: $0.title, image: $0.cover?.url(width: 640)?.absoluteString) },
+                artists: track.artists.map { .init(id: $0.id, name: $0.name) }
+            )
+        )
+    }
+
+    // MARK: - Uploading
+
+    func flush() {
+        flushTask?.cancel()
+        flushTask = Task { [weak self] in await self?.upload() }
+    }
+
+    private func scheduleFlush() {
+        flushTask?.cancel()
+        flushTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            await self?.upload()
+        }
+    }
+
+    private func upload() async {
+        guard !isUploading, !pending.isEmpty else { return }
+        isUploading = true
+        defer { isUploading = false }
+        do {
+            while !pending.isEmpty {
+                let batch = Array(pending.prefix(500))
+                let body = try JSONEncoder().encode(["plays": batch])
+                let data = try await connection.data("api/plays", method: "POST", body: body)
+                let stored = Set((try? JSONDecoder().decode([String: [String]].self, from: data))?["stored"] ?? [])
+                guard !stored.isEmpty else { break }
+                pending.removeAll { stored.contains($0.id) }
+                save()
+            }
+            lastResult = "Sent. Nothing is waiting."
+            lastUpload = Date()
+        } catch {
+            lastResult = error.localizedDescription
+        }
+    }
+
+    private func save() {
+        pendingCount = pending.count
+        if let data = try? JSONEncoder().encode(pending) {
+            try? data.write(to: Self.fileURL, options: .atomic)
+        }
+    }
+
+    private static func quality(for formats: [String]) -> String {
+        if formats.contains("FLAC_HIRES") { return "HI_RES_LOSSLESS" }
+        if formats.contains("FLAC") { return "LOSSLESS" }
+        if formats.contains("AACLC") { return "HIGH" }
+        return "LOW"
+    }
+
+    /// The model identifier, such as "iPhone14,5", since iOS hides the device's name.
+    private static let deviceName: String = {
+        var info = utsname()
+        uname(&info)
+        let machine = withUnsafeBytes(of: &info.machine) { buffer in
+            String(decoding: buffer.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return machine.isEmpty ? "iPhone" : machine
+    }()
+}

@@ -12,33 +12,99 @@ enum Route: Hashable {
     case playlists
 }
 
-enum AppTab: Hashable {
-    case home, search, library, settings
+/// The tabs, in the order of the tab bar. The app opens on Home.
+enum AppTab: String, CaseIterable, Identifiable, Hashable {
+    case stats, library, home, search, settings
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .stats: "Stats"
+        case .library: "Library"
+        case .home: "Home"
+        case .search: "Search"
+        case .settings: "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .stats: "chart.bar.xaxis"
+        case .library: "books.vertical.fill"
+        case .home: "house.fill"
+        case .search: "magnifyingglass"
+        case .settings: "gearshape.fill"
+        }
+    }
 }
 
-/// The selected tab, each tab's navigation path and the Now Playing sheet.
+/// Tracks to add to a playlist, shown in the Add to playlist sheet.
+struct AddToPlaylistRequest: Identifiable {
+    let id = UUID()
+    let tracks: [Track]
+    let title: String
+}
+
+/// The selected tab, each tab's navigation path, the sheets and short messages.
 @MainActor
 @Observable
 final class AppNavigation {
     var tab: AppTab = .home
+    var statsPath: [Route] = []
+    var libraryPath: [Route] = []
     var homePath: [Route] = []
     var searchPath: [Route] = []
-    var libraryPath: [Route] = []
     var showsNowPlaying = false
+    var addToPlaylist: AddToPlaylistRequest?
 
-    /// Opens a detail screen in the current tab, or in Library when Settings is open.
+    /// Tabs whose first screen is showing. Swiping between tabs only works there,
+    /// so it doesn't fight the back swipe or the rows' swipe actions.
+    var visibleRoots: Set<AppTab> = []
+    /// True while Search shows results, whose rows have their own swipe.
+    var searchLocksPaging = false
+
+    /// A short message at the top of the screen, such as "Added to Road trip".
+    private(set) var toast: String?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
+
+    var canSwipeTabs: Bool {
+        visibleRoots.contains(tab) && !(tab == .search && searchLocksPaging)
+    }
+
+    /// Opens a detail screen in the current tab. Settings has no detail
+    /// screens, so it opens in Library.
     func open(_ route: Route) {
         showsNowPlaying = false
         switch tab {
-        case .home:
-            homePath.append(route)
-        case .search:
-            searchPath.append(route)
-        case .library:
-            libraryPath.append(route)
+        case .stats: statsPath.append(route)
+        case .library: libraryPath.append(route)
+        case .home: homePath.append(route)
+        case .search: searchPath.append(route)
         case .settings:
             tab = .library
             libraryPath.append(route)
+        }
+    }
+
+    /// Tapping the selected tab again goes back to its first screen.
+    func popToRoot(_ tab: AppTab) {
+        switch tab {
+        case .stats: statsPath = []
+        case .library: libraryPath = []
+        case .home: homePath = []
+        case .search: searchPath = []
+        case .settings: break
+        }
+    }
+
+    func showToast(_ text: String) {
+        toast = text
+        toastTask?.cancel()
+        toastTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2.5))
+            guard !Task.isCancelled else { return }
+            self?.toast = nil
         }
     }
 }
@@ -57,5 +123,22 @@ extension View {
             case .playlists: PlaylistsView()
             }
         }
+    }
+
+    /// Marks a tab's first screen, so swiping between tabs stops while a
+    /// detail screen is pushed on top of it.
+    func tabRoot(_ tab: AppTab) -> some View {
+        modifier(TabRootModifier(tab: tab))
+    }
+}
+
+private struct TabRootModifier: ViewModifier {
+    let tab: AppTab
+    @Environment(AppNavigation.self) private var navigation
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { navigation.visibleRoots.insert(tab) }
+            .onDisappear { navigation.visibleRoots.remove(tab) }
     }
 }

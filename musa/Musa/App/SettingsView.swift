@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(NetworkMonitor.self) private var network
     @Environment(TidalAuth.self) private var auth
+    @Environment(PlayRecorder.self) private var recorder
 
     var body: some View {
         List {
@@ -37,6 +38,14 @@ struct SettingsView: View {
                         color: .orange,
                         detail: settings.reportPlays ? "On" : "Off"
                     )
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    StatsServerSettingsView()
+                } label: {
+                    SettingsRow(title: "Stats server", systemImage: "chart.bar.xaxis", color: .green, detail: recorder.pendingCount > 0 ? "\(recorder.pendingCount) waiting" : nil)
                 }
             }
 
@@ -215,6 +224,14 @@ private struct PlaybackSettingsView: View {
                 LabeledContent("Network", value: networkText)
                 LabeledContent("Quality used", value: settings.quality(cellular: network.usesCellularQuality).title)
             }
+
+            Section {
+                Toggle("Lyrics on the lock screen", isOn: $settings.lyricsOnLockScreen)
+            } header: {
+                Text("Lyrics")
+            } footer: {
+                Text("The lock screen and Control Center show the current lyric line under the title, in place of the artist names, when the track has synced lyrics.")
+            }
         }
         .navigationTitle("Playback")
     }
@@ -256,6 +273,73 @@ private struct ReportingSettingsView: View {
             }
         }
         .navigationTitle("Tidal reporting")
+    }
+}
+
+// MARK: - Stats server
+
+private struct StatsServerSettingsView: View {
+    @Environment(StatsConnection.self) private var connection
+    @Environment(PlayRecorder.self) private var recorder
+    @State private var testResult: String?
+    @State private var isTesting = false
+
+    var body: some View {
+        @Bindable var connection = connection
+        Form {
+            Section {
+                TextField("Home address", text: $connection.homeAddress)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                TextField("Tailscale address", text: $connection.remoteAddress)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("Addresses")
+            } footer: {
+                Text("Musa tries the home address first, then the Tailscale address.")
+            }
+
+            Section {
+                SecureField("Token", text: $connection.token)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button(isTesting ? "Testing" : "Test connection") {
+                    Task {
+                        isTesting = true
+                        testResult = await connection.test()
+                        isTesting = false
+                    }
+                }
+                .disabled(isTesting)
+                if let testResult {
+                    Text(testResult).font(.footnote).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Token")
+            } footer: {
+                Text("The token is in token.txt next to server.py on the macbook. Musa needs it to send plays. Reading stats needs no token.")
+            }
+
+            Section {
+                LabeledContent("Waiting to send", value: "\(recorder.pendingCount)")
+                if let last = recorder.lastUpload {
+                    LabeledContent("Last sent", value: last.formatted(date: .abbreviated, time: .shortened))
+                }
+                if let result = recorder.lastResult {
+                    Text(result).font(.footnote).foregroundStyle(.secondary)
+                }
+                Button(recorder.isUploading ? "Sending" : "Send now") { recorder.flush() }
+                    .disabled(recorder.pendingCount == 0 || recorder.isUploading)
+            } header: {
+                Text("Plays")
+            } footer: {
+                Text("Musa keeps every play on the phone until the server confirms it, so nothing is lost while the server can't be reached.")
+            }
+        }
+        .navigationTitle("Stats server")
     }
 }
 

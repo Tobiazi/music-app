@@ -10,6 +10,11 @@ struct MusaApp: App {
     @State private var navigation = AppNavigation()
     @State private var recents: RecentContexts
     @State private var artworkColors = ArtworkColors()
+    @State private var library: LibraryState
+    @State private var searchHistory = SearchHistory()
+    @State private var lyrics: LyricsController
+    @State private var statsConnection: StatsConnection
+    @State private var recorder: PlayRecorder
     @State private var catalog: TidalCatalog
     @Environment(\.scenePhase) private var scenePhase
 
@@ -23,8 +28,14 @@ struct MusaApp: App {
         _network = State(initialValue: network)
         _player = State(initialValue: player)
         _reporter = State(initialValue: TidalPlayReporter(auth: auth, settings: settings, events: player.events))
-        _catalog = State(initialValue: TidalCatalog(auth: auth))
+        let catalog = TidalCatalog(auth: auth)
+        let statsConnection = StatsConnection()
+        _catalog = State(initialValue: catalog)
         _recents = State(initialValue: RecentContexts(events: player.events))
+        _library = State(initialValue: LibraryState(catalog: catalog))
+        _lyrics = State(initialValue: LyricsController(player: player, catalog: catalog, settings: settings))
+        _statsConnection = State(initialValue: statsConnection)
+        _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection))
     }
 
     var body: some Scene {
@@ -39,9 +50,17 @@ struct MusaApp: App {
                 .environment(catalog)
                 .environment(recents)
                 .environment(artworkColors)
+                .environment(library)
+                .environment(searchHistory)
+                .environment(lyrics)
+                .environment(statsConnection)
+                .environment(recorder)
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { reporter.flush() }
+            if phase == .active {
+                reporter.flush()
+                recorder.flush()
+            }
         }
     }
 }

@@ -20,11 +20,16 @@ struct DetailPage<Header: View, Rows: View>: View {
     @Environment(ArtworkColors.self) private var colors
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
+    @State private var topInset: CGFloat = 0
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
+                // The scroll view keeps the safe area, so the pull-to-refresh
+                // spinner shows below the notch. The hero reaches up into the
+                // safe area by itself.
                 heroView
+                    .padding(.top, -topInset)
                 VStack(spacing: 14) {
                     header
                 }
@@ -38,7 +43,11 @@ struct DetailPage<Header: View, Rows: View>: View {
             }
             .padding(.bottom, 32)
         }
-        .ignoresSafeArea(edges: .top)
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            proxy.safeAreaInsets.top
+        } action: { inset in
+            topInset = inset
+        }
         .background {
             BackdropGradient(color: backdrop)
                 .animation(.easeInOut(duration: 0.5), value: backdrop)
@@ -201,6 +210,14 @@ struct AlbumView: View {
                 player.play(tracks, context: context, startAt: nil, shuffle: true)
             } menuItems: {
                 QueueMenuItems(tracks: tracks, context: context)
+                Button {
+                    navigation.addToPlaylist = AddToPlaylistRequest(tracks: tracks, title: album?.title ?? summary.title)
+                } label: {
+                    Label("Add to playlist", systemImage: "text.badge.plus")
+                }
+                if let url = URL(string: "https://tidal.com/album/\(summary.id)") {
+                    ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
             }
             .padding(.top, 4)
         } rows: {
@@ -440,8 +457,13 @@ struct PlaylistView: View {
 
     @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
+    @Environment(LibraryState.self) private var library
+    @Environment(AppNavigation.self) private var navigation
+    @Environment(\.dismiss) private var dismiss
     @State private var playlist: Playlist?
     @State private var loader: PagedLoader<Track>
+    @State private var showsEditor = false
+    @State private var confirmsDelete = false
 
     init(summary: Playlist) {
         self.summary = summary
@@ -478,6 +500,30 @@ struct PlaylistView: View {
                 Task { await playAll(shuffle: true) }
             } menuItems: {
                 QueueMenuItems(tracks: loader.items, context: context)
+                Button {
+                    Task {
+                        await loader.loadAll(catalog)
+                        navigation.addToPlaylist = AddToPlaylistRequest(tracks: loader.items, title: shown.name)
+                    }
+                } label: {
+                    Label("Add to playlist", systemImage: "text.badge.plus")
+                }
+                if let url = URL(string: "https://tidal.com/playlist/\(summary.id)") {
+                    ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
+                }
+                if library.isOwn(summary.id) {
+                    Divider()
+                    Button {
+                        showsEditor = true
+                    } label: {
+                        Label("Edit", systemImage: "pencil")
+                    }
+                    Button(role: .destructive) {
+                        confirmsDelete = true
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
             }
             .padding(.top, 4)
         } rows: {
@@ -495,7 +541,33 @@ struct PlaylistView: View {
             await loader.loadFirst(catalog)
             if playlist == nil { playlist = try? await catalog.playlist(id: summary.id) }
         }
-        .refreshable { await loader.reload(catalog) }
+        .refreshable { await reload() }
+        .sheet(isPresented: $showsEditor, onDismiss: { Task { await reload() } }) {
+            EditPlaylistView(playlist: shown)
+                .musaTheme()
+        }
+        .confirmationDialog("Delete \(shown.name)?", isPresented: $confirmsDelete, titleVisibility: .visible) {
+            Button("Delete playlist", role: .destructive) {
+                Task { await delete() }
+            }
+        } message: {
+            Text("This deletes the playlist from your Tidal account.")
+        }
+    }
+
+    private func reload() async {
+        await loader.reload(catalog)
+        if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
+    }
+
+    private func delete() async {
+        do {
+            try await library.deletePlaylist(id: summary.id)
+            navigation.showToast("Deleted \(shown.name)")
+            dismiss()
+        } catch {
+            navigation.showToast("Tidal didn't delete it: \(error.localizedDescription)")
+        }
     }
 
     private func playAll(shuffle: Bool) async {

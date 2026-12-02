@@ -68,6 +68,11 @@ final class AppSettings {
         didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
     }
 
+    /// Shows the current lyric line on the lock screen instead of the artist names.
+    var lyricsOnLockScreen: Bool {
+        didSet { defaults.set(lyricsOnLockScreen, forKey: Keys.lyricsOnLockScreen) }
+    }
+
     /// Artists with an override, keyed by Tidal artist id. Artists that follow
     /// the overall switch aren't stored.
     private(set) var artistOverrides: [String: StoredOverride] {
@@ -90,6 +95,7 @@ final class AppSettings {
         static let theme = "appearance.theme"
         static let appearance = "appearance.mode"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
+        static let lyricsOnLockScreen = "lyrics.lockScreen"
     }
 
     init() {
@@ -101,6 +107,7 @@ final class AppSettings {
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
+        lyricsOnLockScreen = defaults.object(forKey: Keys.lyricsOnLockScreen) as? Bool ?? true
         if let data = defaults.data(forKey: Keys.artistOverrides),
            let stored = try? JSONDecoder().decode([String: StoredOverride].self, from: data) {
             artistOverrides = stored

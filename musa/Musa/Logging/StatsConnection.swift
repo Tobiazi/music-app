@@ -1,0 +1,110 @@
+import Foundation
+import Observation
+
+enum StatsError: LocalizedError {
+    case notConfigured
+    case noToken
+    case http(Int, String)
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured: "No musa-stats address is set. Add one in Settings, Stats server."
+        case .noToken: "No musa-stats token is set. Add it in Settings, Stats server."
+        case let .http(status, body): "musa-stats answered \(status): \(body.prefix(200))"
+        }
+    }
+}
+
+/// How Musa reaches musa-stats: the home address first, then the Tailscale
+/// address. The address that answered last is tried first next time.
+@MainActor
+@Observable
+final class StatsConnection {
+    var homeAddress: String {
+        didSet { UserDefaults.standard.set(homeAddress, forKey: Keys.home) }
+    }
+
+    var remoteAddress: String {
+        didSet { UserDefaults.standard.set(remoteAddress, forKey: Keys.remote) }
+    }
+
+    /// The upload token from token.txt on the server. Stored in the Keychain.
+    var token: String {
+        didSet { Keychain.save(Data(token.utf8), account: Keys.token) }
+    }
+
+    private(set) var activeBase: URL?
+
+    private enum Keys {
+        static let home = "stats.homeAddress"
+        static let remote = "stats.remoteAddress"
+        static let token = "stats-token"
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        homeAddress = defaults.string(forKey: Keys.home) ?? "http://192.168.1.72:5007"
+        remoteAddress = defaults.string(forKey: Keys.remote) ?? "http://100.77.136.80:5007"
+        token = Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+
+    /// The stats web page, at the address that answered last.
+    var pageURL: URL? { activeBase ?? URL(string: homeAddress) }
+
+    private var candidates: [URL] {
+        var list: [URL] = []
+        for url in [activeBase, URL(string: homeAddress), URL(string: remoteAddress)].compactMap({ $0 }) where !list.contains(url) {
+            list.append(url)
+        }
+        return list
+    }
+
+    /// Sends a request to the first address that answers. An HTTP error from a
+    /// reachable server is final; only unreachable addresses fall through.
+    func data(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> Data {
+        let bases = candidates
+        guard !bases.isEmpty else { throw StatsError.notConfigured }
+        if method != "GET", token.isEmpty { throw StatsError.noToken }
+        var lastError: Error = StatsError.notConfigured
+        for base in bases {
+            guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else { continue }
+            if !query.isEmpty { components.queryItems = query }
+            guard let url = components.url else { continue }
+            var request = URLRequest(url: url, timeoutInterval: base == activeBase ? 8 : 4)
+            request.httpMethod = method
+            if method != "GET" {
+                request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.httpBody = body
+            }
+            let data: Data
+            let response: URLResponse
+            do {
+                (data, response) = try await URLSession.shared.data(for: request)
+            } catch {
+                lastError = error
+                continue
+            }
+            activeBase = base
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(status) else {
+                throw StatsError.http(status, String(decoding: data, as: UTF8.self))
+            }
+            return data
+        }
+        throw lastError
+    }
+
+    /// Checks both the address and the token, for the Settings page.
+    func test() async -> String {
+        do {
+            _ = try await data("health")
+            guard !token.isEmpty else { return "Reached \(activeBase?.absoluteString ?? "the server"), but no token is set." }
+            let body = try JSONSerialization.data(withJSONObject: ["plays": [Any]()])
+            _ = try await data("api/plays", method: "POST", body: body)
+            return "Connected to \(activeBase?.absoluteString ?? "the server"). The token works."
+        } catch {
+            return error.localizedDescription
+        }
+    }
+}

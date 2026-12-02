@@ -5,6 +5,7 @@ struct HomeView: View {
     @Environment(TidalCatalog.self) private var catalog
     @Environment(RecentContexts.self) private var recents
     @Environment(MusaPlayer.self) private var player
+    @Environment(LibraryState.self) private var library
 
     @State private var dailyMixes: [Playlist] = []
     @State private var madeForYou: [Playlist] = []
@@ -113,12 +114,14 @@ struct HomeView: View {
     }
 
     private var greeting: String {
-        switch Calendar.current.component(.hour, from: Date()) {
+        let time = switch Calendar.current.component(.hour, from: Date()) {
         case 5..<12: "Good morning"
         case 12..<18: "Good afternoon"
         case 18..<23: "Good evening"
         default: "Good night"
         }
+        guard let name = library.displayName, !name.isEmpty else { return time }
+        return "\(time), \(name)"
     }
 
     private func load() async {

@@ -1,13 +1,15 @@
 import AVKit
 import SwiftUI
 
-/// The full player: the cover over a blurred copy of itself, then the
-/// title, scrubber and controls. Always dark, so it reads well on any cover.
+/// The full player: the cover (or the lyrics) over a blurred copy of itself,
+/// then the title, scrubber and controls near the bottom. Always dark.
 struct NowPlayingView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
+    @Environment(LibraryState.self) private var library
     @Environment(\.dismiss) private var dismiss
     @State private var showsQueue = false
+    @State private var showsLyrics = false
 
     var body: some View {
         Group {
@@ -33,46 +35,54 @@ struct NowPlayingView: View {
 
     private func content(_ entry: QueueEntry) -> some View {
         let track = entry.track
-        return VStack(spacing: 20) {
-            HStack {
+        return VStack(spacing: 0) {
+            HStack(alignment: .center) {
                 GlassIconButton(systemImage: "chevron.down", label: "Close") { dismiss() }
-                Spacer()
-                VStack(spacing: 1) {
-                    Text("Playing from")
+                Spacer(minLength: 12)
+                VStack(spacing: 2) {
+                    Text(playingFrom(entry.context))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Text(entry.context.name ?? "Queue")
                         .font(.caption.weight(.semibold))
-                        .lineLimit(1)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer()
+                Spacer(minLength: 12)
                 GlassIconButton(systemImage: "list.bullet", label: "Queue") { showsQueue = true }
             }
 
-            Spacer(minLength: 0)
+            Group {
+                if showsLyrics {
+                    LyricsPanel()
+                } else {
+                    ArtworkView(url: track.coverURL(width: 1080))
+                        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                        .scaleEffect(player.isPlaying ? 1 : 0.9)
+                        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
+                }
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 22)
 
-            ArtworkView(url: track.coverURL(width: 1080))
-                .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-                .scaleEffect(player.isPlaying ? 1 : 0.88)
-                .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
+            Spacer(minLength: 12)
 
-            Spacer(minLength: 0)
-
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .center, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(track.displayTitle)
                         .font(.title2.bold())
                         .lineLimit(1)
-                    Menu {
-                        ForEach(track.artists) { artist in
-                            Button("Go to \(artist.name)") { navigation.open(.artist(artist)) }
-                        }
+                    Button {
+                        if let artist = track.artists.first { navigation.open(.artist(artist)) }
                     } label: {
                         Text(track.artistNames)
                             .font(.body.weight(.medium))
                             .foregroundStyle(.tint)
                             .lineLimit(1)
                     }
+                    .buttonStyle(.plain)
                     // An empty line stands in for a missing album, so the controls don't move.
                     Group {
                         if let album = track.album {
@@ -87,12 +97,27 @@ struct NowPlayingView: View {
                     .lineLimit(1)
                 }
                 Spacer(minLength: 0)
+                Button {
+                    Task {
+                        if let message = await library.toggleLike(track) { navigation.showToast(message) }
+                    }
+                } label: {
+                    Image(systemName: library.isLiked(track.id) ? "heart.fill" : "heart")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(library.isLiked(track.id) ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                        .contentTransition(.symbolEffect(.replace))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .accessibilityLabel(library.isLiked(track.id) ? "Remove from Liked tracks" : "Like")
                 Menu {
                     TrackMenuItems(track: track, context: entry.context)
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.body.weight(.semibold))
-                        .frame(width: 40, height: 40)
+                        .frame(width: 44, height: 44)
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -101,26 +126,155 @@ struct NowPlayingView: View {
             }
 
             Scrubber()
+                .padding(.top, 14)
 
             Controls()
+                .padding(.top, 6)
 
             HStack(spacing: 10) {
                 QualityBadge()
                 SleepBadge()
                 Spacer()
-                Text(player.outputRoute.name)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                Button {
+                    withAnimation(.snappy) { showsLyrics.toggle() }
+                } label: {
+                    Image(systemName: "quote.bubble.fill")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(showsLyrics ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        .frame(width: 40, height: 40)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(showsLyrics ? "Hide lyrics" : "Show lyrics")
                 RoutePicker()
                     .frame(width: 32, height: 32)
             }
+            .padding(.top, 12)
 
             StatusLine()
+                .padding(.top, 4)
         }
-        .padding(.horizontal, 24)
-        .padding(.top, 16)
-        .padding(.bottom, 12)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+    }
+
+    private func playingFrom(_ context: PlayContext) -> String {
+        switch context.kind {
+        case .album: "Playing from album"
+        case .playlist: "Playing from playlist"
+        case .artist: "Playing from artist"
+        case .search: "Playing from search"
+        case .favorites: "Playing from Liked tracks"
+        case .queue: "Playing from queue"
+        }
+    }
+}
+
+/// Synced lyrics that follow the song, with buttons to shift them when they're off.
+private struct LyricsPanel: View {
+    @Environment(LyricsController.self) private var lyrics
+    @Environment(MusaPlayer.self) private var player
+
+    var body: some View {
+        VStack(spacing: 10) {
+            switch lyrics.state {
+            case .loading:
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .idle, .none:
+                Text("No lyrics for this track.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .loaded:
+                if let found = lyrics.lyrics, found.isSynced {
+                    synced(found)
+                    offsetControls
+                } else {
+                    ScrollView {
+                        Text(lyrics.lyrics?.text ?? "")
+                            .font(.title3.weight(.semibold))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if let provider = lyrics.lyrics?.provider {
+                    Text("Lyrics from \(provider.capitalized)")
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+
+    private func synced(_ found: Lyrics) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 16) {
+                    ForEach(found.lines) { line in
+                        let isCurrent = line.id == lyrics.currentIndex
+                        Text(line.text.isEmpty ? "♪" : line.text)
+                            .font(.title3.bold())
+                            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.38))
+                            .scaleEffect(isCurrent ? 1.03 : 1, anchor: .leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                            .onTapGesture { player.seek(to: lyrics.position(of: line)) }
+                            .id(line.id)
+                    }
+                }
+                .padding(.vertical, 80)
+                .animation(.easeInOut(duration: 0.25), value: lyrics.currentIndex)
+            }
+            .scrollIndicators(.hidden)
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.12),
+                        .init(color: .black, location: 0.88),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .onChange(of: lyrics.currentIndex) { _, index in
+                guard let index else { return }
+                withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(index, anchor: .center) }
+            }
+            .onAppear {
+                if let index = lyrics.currentIndex { proxy.scrollTo(index, anchor: .center) }
+            }
+        }
+    }
+
+    /// Shifts the lyrics in half-second steps. The value is kept per track.
+    private var offsetControls: some View {
+        HStack(spacing: 10) {
+            Button {
+                lyrics.adjustOffset(by: -0.5)
+            } label: {
+                Label("Later", systemImage: "minus").font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            Button {
+                lyrics.resetOffset()
+            } label: {
+                Text(lyrics.offset == 0 ? "In sync" : String(format: "%+.1f s", lyrics.offset))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(lyrics.offset == 0 ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
+                    .frame(minWidth: 70)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Resets the lyrics offset")
+            Button {
+                lyrics.adjustOffset(by: 0.5)
+            } label: {
+                Label("Earlier", systemImage: "plus").font(.caption.weight(.semibold)).padding(.horizontal, 10).padding(.vertical, 6)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .capsule)
+        }
     }
 }
 
@@ -153,33 +307,62 @@ private struct NowPlayingBackground: View {
     }
 }
 
-/// Elapsed time slider. Seeks when the finger lifts.
+/// The time bar. Like the lock screen's, it can be grabbed anywhere and
+/// moves relative to where the finger started. Seeks when the finger lifts.
 private struct Scrubber: View {
     @Environment(MusaPlayer.self) private var player
+    @State private var dragStart: Double?
     @State private var position: Double?
 
     var body: some View {
+        let duration = max(player.duration, 1)
+        let shown = position ?? min(player.elapsed, duration)
         VStack(spacing: 4) {
-            Slider(
-                value: Binding(
-                    get: { position ?? min(player.elapsed, max(player.duration, 1)) },
-                    set: { position = $0 }
-                ),
-                in: 0...max(player.duration, 1)
-            ) { editing in
-                if !editing, let target = position {
-                    player.seek(to: target)
-                    position = nil
+            GeometryReader { proxy in
+                let width = max(proxy.size.width, 1)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(0.22))
+                    Capsule().fill(Color.white).frame(width: width * CGFloat(shown / duration))
                 }
+                .frame(height: position == nil ? 6 : 12)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            let start = dragStart ?? shown
+                            if dragStart == nil { dragStart = start }
+                            let delta = Double(value.translation.width / width) * duration
+                            position = min(max(start + delta, 0), duration)
+                        }
+                        .onEnded { value in
+                            if abs(value.translation.width) > 2, let target = position {
+                                player.seek(to: target)
+                            }
+                            position = nil
+                            dragStart = nil
+                        }
+                )
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: position == nil)
             }
-            .tint(.white)
+            .frame(height: 30)
             HStack {
-                Text(formatTime(position ?? player.elapsed))
+                Text(formatTime(shown))
                 Spacer()
-                Text("-" + formatTime(max(player.duration - (position ?? player.elapsed), 0)))
+                Text("-" + formatTime(max(duration - shown, 0)))
             }
             .font(.caption.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .foregroundStyle(position == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Position")
+        .accessibilityValue("\(formatTime(shown)) of \(formatTime(duration))")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: player.seek(to: min(player.elapsed + 10, duration))
+            case .decrement: player.seek(to: max(player.elapsed - 10, 0))
+            @unknown default: break
+            }
         }
     }
 }
@@ -295,7 +478,7 @@ private struct StatusLine: View {
             .font(.footnote)
             .foregroundStyle(color)
             .multilineTextAlignment(.center)
-            .lineLimit(2, reservesSpace: true)
+            .lineLimit(1, reservesSpace: true)
     }
 
     private var status: (String?, Color) {
