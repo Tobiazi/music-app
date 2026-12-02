@@ -1,0 +1,210 @@
+import Observation
+import SwiftUI
+
+/// New albums, EPs and singles from the artists the user follows. Tidal has
+/// no feed for this in its open API, so Musa reads the first page of each
+/// followed artist's albums, which Tidal lists newest first.
+@MainActor
+@Observable
+final class UpdatesStore {
+    private(set) var releases: [Album] = []
+    private(set) var isLoading = false
+    private(set) var lastChecked: Date?
+    private(set) var error: String?
+
+    /// Album ids the user has seen on the Updates page. The bell shows a dot
+    /// while a release is missing from it.
+    @ObservationIgnored private var seenIDs: Set<String>
+
+    @ObservationIgnored private let catalog: TidalCatalog
+
+    /// Releases from the last 120 days are shown.
+    private static let window: TimeInterval = 120 * 24 * 3600
+    private static let maxAge: TimeInterval = 6 * 3600
+    private static let cacheKey = "updates"
+    private static let seenKey = "updates.seen"
+
+    private struct Saved: Codable {
+        let releases: [Album]
+        let checked: Date
+    }
+
+    init(catalog: TidalCatalog) {
+        self.catalog = catalog
+        seenIDs = Set(UserDefaults.standard.stringArray(forKey: Self.seenKey) ?? [])
+        if let saved = DiskCache.load(Saved.self, key: Self.cacheKey) {
+            releases = saved.releases
+            lastChecked = saved.checked
+        }
+        unseenCount = releases.filter { !seenIDs.contains($0.id) }.count
+    }
+
+    private(set) var unseenCount = 0
+
+    func isNew(_ album: Album) -> Bool { !seenIDs.contains(album.id) }
+
+    /// Checks again when the last check is older than 6 hours.
+    func refreshIfStale() async {
+        if let lastChecked, Date().timeIntervalSince(lastChecked) < Self.maxAge { return }
+        await refresh()
+    }
+
+    func refresh() async {
+        guard !isLoading else { return }
+        isLoading = true
+        error = nil
+        defer { isLoading = false }
+        do {
+            let artists = try await catalog.allFollowedArtists()
+            let cutoff = Self.dayString(Date().addingTimeInterval(-Self.window))
+            var found: [String: Album] = [:]
+            var failures = 0
+            // Four artists at a time, to stay well under Tidal's rate limit.
+            for chunk in stride(from: 0, to: artists.count, by: 4).map({ Array(artists[$0..<min($0 + 4, artists.count)]) }) {
+                await withTaskGroup(of: [Album]?.self) { group in
+                    for artist in chunk {
+                        group.addTask { @MainActor [catalog] in
+                            try? await catalog.artistAlbums(id: artist.id, cursor: nil).items
+                        }
+                    }
+                    for await albums in group {
+                        guard let albums else {
+                            failures += 1
+                            continue
+                        }
+                        for album in albums where (album.releaseDate ?? "") >= cutoff {
+                            found[album.id] = album
+                        }
+                    }
+                }
+            }
+            if failures == artists.count, !artists.isEmpty {
+                error = "Couldn't reach Tidal. Pull down to try again."
+                return
+            }
+            let firstCheck = lastChecked == nil
+            releases = found.values.sorted { ($0.releaseDate ?? "", $0.title) > ($1.releaseDate ?? "", $1.title) }
+            lastChecked = Date()
+            // On the first check everything counts as seen, so the bell
+            // doesn't start with a pile of old releases.
+            if firstCheck { markAllSeen() }
+            unseenCount = releases.filter { !seenIDs.contains($0.id) }.count
+            DiskCache.save(Saved(releases: releases, checked: lastChecked ?? Date()), key: Self.cacheKey)
+        } catch {
+            if !PagedLoader<Album>.isCancellation(error) { self.error = error.localizedDescription }
+        }
+    }
+
+    func markAllSeen() {
+        seenIDs.formUnion(releases.map(\.id))
+        // Ids of releases that left the window aren't needed anymore.
+        seenIDs.formIntersection(releases.map(\.id))
+        UserDefaults.standard.set(Array(seenIDs), forKey: Self.seenKey)
+        unseenCount = 0
+    }
+
+    /// Clearing the cache forgets the saved list but keeps what was seen.
+    func forgetSaved() {
+        releases = []
+        lastChecked = nil
+        unseenCount = 0
+    }
+
+    static func dayString(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+}
+
+/// The Updates page, opened from the bell at the top of Home.
+struct UpdatesView: View {
+    @Environment(UpdatesStore.self) private var updates
+    @Environment(TidalCatalog.self) private var catalog
+    /// Releases that were new when the page opened keep their dot until it closes.
+    @State private var newOnOpen: Set<String> = []
+
+    var body: some View {
+        List {
+            if updates.releases.isEmpty, !updates.isLoading {
+                ContentUnavailableView(
+                    updates.error == nil ? "No new releases" : "Couldn't check",
+                    systemImage: "bell",
+                    description: Text(updates.error ?? "Nothing from the artists you follow in the last 120 days.")
+                )
+                .listRowBackground(Color.clear)
+            }
+            ForEach(sections, id: \.title) { section in
+                Section(section.title) {
+                    ForEach(section.albums) { album in
+                        NavigationLink(value: Route.album(album.ref)) {
+                            HStack {
+                                AlbumRow(album: album)
+                                Spacer(minLength: 8)
+                                VStack(alignment: .trailing, spacing: 4) {
+                                    if newOnOpen.contains(album.id) {
+                                        Circle().fill(.tint).frame(width: 8, height: 8)
+                                    }
+                                    Text(dateText(album))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let checked = updates.lastChecked {
+                Text("Checked \(checked.formatted(.relative(presentation: .named)))")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .listRowBackground(Color.clear)
+            }
+        }
+        .overlay {
+            if updates.isLoading, updates.releases.isEmpty { ProgressView() }
+        }
+        .navigationTitle("Updates")
+        .refreshable { await updates.refresh() }
+        .task {
+            newOnOpen = Set(updates.releases.filter(updates.isNew).map(\.id))
+            await updates.refreshIfStale()
+            newOnOpen.formUnion(updates.releases.filter(updates.isNew).map(\.id))
+            updates.markAllSeen()
+        }
+    }
+
+    private struct ReleaseSection {
+        let title: String
+        let albums: [Album]
+    }
+
+    private var sections: [ReleaseSection] {
+        let today = UpdatesStore.dayString(Date())
+        let weekAgo = UpdatesStore.dayString(Date().addingTimeInterval(-7 * 24 * 3600))
+        let monthAgo = UpdatesStore.dayString(Date().addingTimeInterval(-30 * 24 * 3600))
+        var upcoming: [Album] = [], week: [Album] = [], month: [Album] = [], earlier: [Album] = []
+        for album in updates.releases {
+            let date = album.releaseDate ?? ""
+            if date > today { upcoming.append(album) }
+            else if date >= weekAgo { week.append(album) }
+            else if date >= monthAgo { month.append(album) }
+            else { earlier.append(album) }
+        }
+        return [
+            ReleaseSection(title: "Coming soon", albums: upcoming.reversed()),
+            ReleaseSection(title: "This week", albums: week),
+            ReleaseSection(title: "This month", albums: month),
+            ReleaseSection(title: "Earlier", albums: earlier),
+        ].filter { !$0.albums.isEmpty }
+    }
+
+    private func dateText(_ album: Album) -> String {
+        guard let raw = album.releaseDate,
+              let date = try? Date(raw, strategy: .iso8601.year().month().day())
+        else { return "" }
+        return date.formatted(.dateTime.day().month(.abbreviated))
+    }
+}

@@ -6,6 +6,7 @@ struct HomeView: View {
     @Environment(RecentContexts.self) private var recents
     @Environment(MusaPlayer.self) private var player
     @Environment(LibraryState.self) private var library
+    @Environment(UpdatesStore.self) private var updates
 
     @State private var dailyMixes: [Playlist] = []
     @State private var madeForYou: [Playlist] = []
@@ -79,8 +80,18 @@ struct HomeView: View {
             .padding(.bottom, 24)
         }
         .navigationTitle(greeting)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.updates) {
+                    Image(systemName: updates.unseenCount > 0 ? "bell.badge" : "bell")
+                        .symbolRenderingMode(updates.unseenCount > 0 ? .multicolor : .monochrome)
+                }
+                .accessibilityLabel(updates.unseenCount > 0 ? "Updates, \(updates.unseenCount) new" : "Updates")
+            }
+        }
         .task {
             if !hasLoaded { await load() }
+            await updates.refreshIfStale()
         }
         .refreshable { await load() }
     }

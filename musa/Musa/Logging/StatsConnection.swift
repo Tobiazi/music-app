@@ -80,7 +80,7 @@ final class StatsConnection {
             guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else { continue }
             if !query.isEmpty { components.queryItems = query }
             guard let url = components.url else { continue }
-            var request = URLRequest(url: url, timeoutInterval: base == activeBase ? 8 : 4)
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: base == activeBase ? 8 : 4)
             request.httpMethod = method
             if method != "GET" {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")

@@ -191,6 +191,7 @@ struct TrackMenuItems: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
+    @Environment(TidalCatalog.self) private var catalog
 
     var body: some View {
         Button {
@@ -219,6 +220,17 @@ struct TrackMenuItems: View {
             player.addToQueue([track], context: context)
         } label: {
             Label("Add to queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+        }
+        Button {
+            Task {
+                do {
+                    navigation.open(.playlist(try await catalog.radio(for: .track, id: track.id)))
+                } catch {
+                    navigation.showToast(error.localizedDescription)
+                }
+            }
+        } label: {
+            Label("Track radio", systemImage: "dot.radiowaves.left.and.right")
         }
         if let album = track.album {
             Button {
@@ -425,6 +437,15 @@ final class PagedLoader<Item> {
 
     init(fetch: @escaping Fetch) {
         self.fetch = fetch
+    }
+
+    /// Shows a saved list while the real one loads. It counts as complete,
+    /// so scrolling doesn't fetch pages after it; `reload` replaces it.
+    func show(cached: [Item]) {
+        guard items.isEmpty else { return }
+        items = cached
+        isComplete = true
+        cursor = nil
     }
 
     /// Loads the first page unless items are already there.

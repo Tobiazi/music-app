@@ -69,6 +69,19 @@ final class TidalCatalog {
         return Page(items: artists, nextCursor: document.nextCursor)
     }
 
+    /// Every followed artist, for the Updates page.
+    func allFollowedArtists() async throws -> [ArtistRef] {
+        var artists: [ArtistRef] = []
+        var cursor: String?
+        for _ in 0..<50 {
+            let document = try await get("userCollectionArtists/me/relationships/items", [("include", "items")], cursor: cursor)
+            artists += document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource)?.ref }
+            guard let next = document.nextCursor else { break }
+            cursor = next
+        }
+        return artists
+    }
+
     /// Playlists in the user's collection. Tidal lists the user's own
     /// playlists here too, next to the favorited ones.
     func collectionPlaylists(cursor: String?) async throws -> Page<Playlist> {
@@ -169,6 +182,24 @@ final class TidalCatalog {
             throw TidalError.unexpected("Unexpected playlist response.")
         }
         return playlist
+    }
+
+    /// The radio mix that Tidal makes from a track or an artist. A mix is a
+    /// playlist that Tidal fills, so it opens on the playlist page.
+    func radio(for kind: RadioSource, id: String) async throws -> Playlist {
+        let document = try await get("\(kind.rawValue)/\(id)", [("include", "radio,radio.coverArt")])
+        guard let root = document.primary.first,
+              let resource = document.related(root, "radio").first,
+              let playlist = document.playlist(resource)
+        else {
+            throw TidalError.unexpected("Tidal has no radio for this \(kind == .track ? "track" : "artist").")
+        }
+        return playlist
+    }
+
+    enum RadioSource: String {
+        case track = "tracks"
+        case artist = "artists"
     }
 
     /// Playlist tracks. Videos in the playlist are skipped.

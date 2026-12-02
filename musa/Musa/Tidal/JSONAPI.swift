@@ -164,7 +164,8 @@ struct JSONAPIDocument {
             cover: artwork(of: resource, "coverArt"),
             numberOfItems: (attributes["numberOfItems"] as? Int) ?? 0,
             duration: TidalAPI.parseISODuration(attributes["duration"] as? String),
-            playlistType: attributes["playlistType"] as? String
+            playlistType: attributes["playlistType"] as? String,
+            lastModifiedAt: attributes["lastModifiedAt"] as? String
         )
     }
 }

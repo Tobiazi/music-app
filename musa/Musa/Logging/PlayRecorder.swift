@@ -108,7 +108,7 @@ final class PlayRecorder {
         var events: [PlayUpload.Event] = []
     }
 
-    private static let fileURL: URL = {
+    static let fileURL: URL = {
         let folder = URL.applicationSupportDirectory.appending(path: "Musa", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appending(path: "pending-plays.json")

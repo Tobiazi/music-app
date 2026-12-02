@@ -85,6 +85,8 @@ struct Playlist: Hashable, Codable, Identifiable {
     let numberOfItems: Int
     let duration: Double
     let playlistType: String?
+    /// Changes whenever the playlist's tracks change. The track cache uses it.
+    var lastModifiedAt: String? = nil
 }
 
 /// One page of a paged list. `nextCursor` is nil on the last page.

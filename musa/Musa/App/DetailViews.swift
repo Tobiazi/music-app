@@ -245,9 +245,16 @@ struct AlbumView: View {
             .padding(20)
         }
         .task {
-            if album == nil { await load() }
+            guard album == nil else { return }
+            if let cached = DiskCache.load(CachedAlbum.self, key: cacheKey) {
+                album = cached.album
+                tracks = cached.tracks
+            }
+            await load()
         }
     }
+
+    private var cacheKey: String { "album-\(summary.id)" }
 
     private func details(_ album: Album) -> String {
         var parts: [String] = []
@@ -263,8 +270,10 @@ struct AlbumView: View {
         return parts.joined(separator: " · ")
     }
 
+    /// Loads from Tidal. A saved track list stays on screen while this runs,
+    /// and stays when Tidal can't be reached.
     private func load() async {
-        isLoading = true
+        isLoading = tracks.isEmpty
         error = nil
         do {
             async let albumDetails = catalog.album(id: summary.id)
@@ -281,8 +290,9 @@ struct AlbumView: View {
             // The track list has no album cover, so use the album's.
             let albumRef = loadedAlbum.ref
             tracks = all.map { $0.withAlbum(albumRef) }
+            DiskCache.save(CachedAlbum(album: loadedAlbum, tracks: tracks), key: cacheKey)
         } catch {
-            if !PagedLoader<Track>.isCancellation(error) { self.error = error.localizedDescription }
+            if !PagedLoader<Track>.isCancellation(error), tracks.isEmpty { self.error = error.localizedDescription }
         }
         isLoading = false
     }
@@ -304,6 +314,7 @@ struct ArtistView: View {
     let summary: ArtistRef
 
     @Environment(TidalCatalog.self) private var catalog
+    @Environment(AppNavigation.self) private var navigation
     @Environment(MusaPlayer.self) private var player
     @Environment(AppSettings.self) private var settings
     @State private var artist: Artist?
@@ -337,6 +348,17 @@ struct ArtistView: View {
                 player.play(topTracks, context: context, startAt: nil, shuffle: true)
             } menuItems: {
                 QueueMenuItems(tracks: topTracks, context: context)
+                Button {
+                    Task {
+                        do {
+                            navigation.open(.playlist(try await catalog.radio(for: .artist, id: summary.id)))
+                        } catch {
+                            navigation.showToast(error.localizedDescription)
+                        }
+                    }
+                } label: {
+                    Label("Artist radio", systemImage: "dot.radiowaves.left.and.right")
+                }
             }
             .padding(.top, 4)
         } rows: {
@@ -379,7 +401,13 @@ struct ArtistView: View {
             .padding(20)
         }
         .task {
-            if artist == nil { await load() }
+            if artist == nil {
+                if let cached = DiskCache.load(CachedArtist.self, key: "artist-\(summary.id)") {
+                    artist = cached.artist
+                    topTracks = cached.topTracks
+                }
+                await load()
+            }
             await albums.loadFirst(catalog)
         }
     }
@@ -423,15 +451,17 @@ struct ArtistView: View {
     }
 
     private func load() async {
-        isLoading = true
+        isLoading = topTracks.isEmpty
         error = nil
         do {
             async let details = catalog.artist(id: summary.id)
             async let tracks = catalog.artistTopTracks(id: summary.id, cursor: nil)
-            artist = try await details
+            let loadedArtist = try await details
+            artist = loadedArtist
             topTracks = try await tracks.items
+            DiskCache.save(CachedArtist(artist: loadedArtist, topTracks: topTracks), key: "artist-\(summary.id)")
         } catch {
-            if !PagedLoader<Track>.isCancellation(error) { self.error = error.localizedDescription }
+            if !PagedLoader<Track>.isCancellation(error), topTracks.isEmpty { self.error = error.localizedDescription }
         }
         isLoading = false
     }
@@ -537,9 +567,9 @@ struct PlaylistView: View {
             }
             .padding(20)
         }
-        .task {
-            await loader.loadFirst(catalog)
-            if playlist == nil { playlist = try? await catalog.playlist(id: summary.id) }
+        .task { await loadWithCache() }
+        .onChange(of: loader.isComplete) { _, complete in
+            if complete { saveCache() }
         }
         .refreshable { await reload() }
         .sheet(isPresented: $showsEditor, onDismiss: { Task { await reload() } }) {
@@ -555,9 +585,38 @@ struct PlaylistView: View {
         }
     }
 
+    private var cacheKey: String { "playlist-\(summary.id)" }
+
+    /// Shows the saved track list at once. Tidal's lastModifiedAt tells
+    /// whether the playlist changed since; only then do the tracks load again.
+    private func loadWithCache() async {
+        guard loader.items.isEmpty else { return }
+        let cached = DiskCache.load(CachedPlaylist.self, key: cacheKey)
+        if let cached {
+            loader.show(cached: cached.tracks)
+            if playlist == nil { playlist = cached.playlist }
+        }
+        let fresh = try? await catalog.playlist(id: summary.id)
+        if let fresh { playlist = fresh }
+        if let cached, cached.isComplete, let fresh,
+           fresh.lastModifiedAt != nil, fresh.lastModifiedAt == cached.playlist.lastModifiedAt {
+            return
+        }
+        if cached == nil || fresh != nil {
+            await loader.reload(catalog)
+            saveCache()
+        }
+    }
+
+    private func saveCache() {
+        guard let playlist, !loader.items.isEmpty else { return }
+        DiskCache.save(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: loader.isComplete), key: cacheKey)
+    }
+
     private func reload() async {
         await loader.reload(catalog)
         if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
+        saveCache()
     }
 
     private func delete() async {

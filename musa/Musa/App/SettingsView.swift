@@ -43,6 +43,11 @@ struct SettingsView: View {
 
             Section {
                 NavigationLink {
+                    StorageView()
+                } label: {
+                    SettingsRow(title: "Storage", systemImage: "internaldrive.fill", color: .indigo, detail: nil)
+                }
+                NavigationLink {
                     StatsServerSettingsView()
                 } label: {
                     SettingsRow(title: "Stats server", systemImage: "chart.bar.xaxis", color: .green, detail: recorder.pendingCount > 0 ? "\(recorder.pendingCount) waiting" : nil)
@@ -223,6 +228,18 @@ private struct PlaybackSettingsView: View {
             Section("Right now") {
                 LabeledContent("Network", value: networkText)
                 LabeledContent("Quality used", value: settings.quality(cellular: network.usesCellularQuality).title)
+            }
+
+            Section {
+                Stepper(value: $settings.crossfadeSeconds, in: 0...12) {
+                    LabeledContent("Crossfade", value: settings.crossfadeSeconds == 0 ? "Off" : "\(settings.crossfadeSeconds) s")
+                }
+                Toggle("Crossfade within albums", isOn: $settings.crossfadeWithinAlbums)
+                    .disabled(settings.crossfadeSeconds == 0)
+            } header: {
+                Text("Between tracks")
+            } footer: {
+                Text("The end of one track plays over the start of the next. Skipping, seeking or pausing stops the fade. With the album switch off, tracks of the same album follow each other without a gap, as the album was made.")
             }
 
             Section {

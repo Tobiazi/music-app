@@ -16,9 +16,11 @@ struct MusaApp: App {
     @State private var statsConnection: StatsConnection
     @State private var recorder: PlayRecorder
     @State private var catalog: TidalCatalog
+    @State private var updates: UpdatesStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        DiskCache.configureImageCache()
         let auth = TidalAuth()
         let settings = AppSettings()
         let network = NetworkMonitor()
@@ -31,6 +33,7 @@ struct MusaApp: App {
         let catalog = TidalCatalog(auth: auth)
         let statsConnection = StatsConnection()
         _catalog = State(initialValue: catalog)
+        _updates = State(initialValue: UpdatesStore(catalog: catalog))
         _recents = State(initialValue: RecentContexts(events: player.events))
         _library = State(initialValue: LibraryState(catalog: catalog))
         _lyrics = State(initialValue: LyricsController(player: player, catalog: catalog, settings: settings))
@@ -55,6 +58,7 @@ struct MusaApp: App {
                 .environment(lyrics)
                 .environment(statsConnection)
                 .environment(recorder)
+                .environment(updates)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

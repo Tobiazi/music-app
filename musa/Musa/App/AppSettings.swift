@@ -73,6 +73,16 @@ final class AppSettings {
         didSet { defaults.set(lyricsOnLockScreen, forKey: Keys.lyricsOnLockScreen) }
     }
 
+    /// Seconds that the end of one track overlaps the start of the next. 0 is off.
+    var crossfadeSeconds: Int {
+        didSet { defaults.set(crossfadeSeconds, forKey: Keys.crossfadeSeconds) }
+    }
+
+    /// Crossfades between tracks of the same album too. Off keeps albums gapless.
+    var crossfadeWithinAlbums: Bool {
+        didSet { defaults.set(crossfadeWithinAlbums, forKey: Keys.crossfadeWithinAlbums) }
+    }
+
     /// Artists with an override, keyed by Tidal artist id. Artists that follow
     /// the overall switch aren't stored.
     private(set) var artistOverrides: [String: StoredOverride] {
@@ -96,6 +106,8 @@ final class AppSettings {
         static let appearance = "appearance.mode"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lyricsOnLockScreen = "lyrics.lockScreen"
+        static let crossfadeSeconds = "playback.crossfadeSeconds"
+        static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
     }
 
     init() {
@@ -108,6 +120,8 @@ final class AppSettings {
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
         lyricsOnLockScreen = defaults.object(forKey: Keys.lyricsOnLockScreen) as? Bool ?? true
+        crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
+        crossfadeWithinAlbums = defaults.bool(forKey: Keys.crossfadeWithinAlbums)
         if let data = defaults.data(forKey: Keys.artistOverrides),
            let stored = try? JSONDecoder().decode([String: StoredOverride].self, from: data) {
             artistOverrides = stored
