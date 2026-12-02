@@ -32,6 +32,7 @@ final class MusaPlayer {
     /// True when playback pauses as soon as the current track ends.
     private(set) var sleepsAtEndOfTrack = false
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
+    @ObservationIgnored private var lockScreenLine: String?
 
     /// Playback events for the play recorder and the Tidal reporter.
     let events = PlaybackEventHub()
@@ -175,6 +176,29 @@ final class MusaPlayer {
         endSession(reason: .skippedPrevious)
         queue.setCurrent(index)
         loadCurrent(at: 0, autoPlay: true)
+    }
+
+    /// Goes to the previous track even late in the current one, for the mini
+    /// player's swipe. The previous button restarts the track after 3 seconds instead.
+    func skipToPrevious() {
+        errorMessage = nil
+        guard let index = queue.previousIndex() else {
+            seek(to: 0)
+            return
+        }
+        endSession(reason: .skippedPrevious)
+        queue.setCurrent(index)
+        loadCurrent(at: 0, autoPlay: true)
+    }
+
+    /// A lyric line that the lock screen shows instead of the artist names.
+    /// Nil shows the artist names again.
+    func setLockScreenLine(_ line: String?) {
+        guard line != lockScreenLine else { return }
+        lockScreenLine = line
+        guard let track = queue.current?.track, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPMediaItemPropertyArtist] = line ?? track.artistNames
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     /// Plays a queue entry right away.
@@ -885,7 +909,7 @@ final class MusaPlayer {
         let track = entry.track
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.displayTitle,
-            MPMediaItemPropertyArtist: track.artistNames,
+            MPMediaItemPropertyArtist: lockScreenLine ?? track.artistNames,
             MPMediaItemPropertyPlaybackDuration: duration,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentPosition(),
             MPNowPlayingInfoPropertyPlaybackRate: player.timeControlStatus == .playing ? 1.0 : 0.0,

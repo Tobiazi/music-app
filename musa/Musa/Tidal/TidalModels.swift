@@ -118,3 +118,59 @@ struct PlayContext: Hashable, Codable {
     static let favorites = PlayContext(kind: .favorites, id: nil, name: "Favorite tracks")
     static let queue = PlayContext(kind: .queue, id: nil, name: "Queue")
 }
+
+/// A track in a playlist. `itemID` identifies this entry, so the same track
+/// can be in a playlist twice.
+struct PlaylistItem: Identifiable, Hashable {
+    let itemID: String
+    let track: Track
+
+    var id: String { itemID }
+}
+
+/// Lyrics from Tidal. `lines` is empty when only unsynced text exists.
+struct Lyrics {
+    struct Line: Identifiable, Hashable {
+        let id: Int
+        let time: Double
+        let text: String
+    }
+
+    let lines: [Line]
+    let text: String?
+    let provider: String?
+
+    var isSynced: Bool { !lines.isEmpty }
+
+    init(lrc: String?, text: String?, provider: String?) {
+        self.text = text
+        self.provider = provider
+        lines = Lyrics.parse(lrc ?? "")
+    }
+
+    /// Reads LRC lines such as "[01:02.35] text". Lines without a time are skipped.
+    static func parse(_ lrc: String) -> [Line] {
+        var lines: [Line] = []
+        for raw in lrc.split(whereSeparator: \.isNewline) {
+            let line = String(raw)
+            guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
+            let stamp = line[line.index(after: line.startIndex)..<close]
+            let parts = stamp.split(separator: ":")
+            guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]) else { continue }
+            let text = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
+            lines.append(Line(id: lines.count, time: minutes * 60 + seconds, text: text))
+        }
+        return lines.sorted { $0.time < $1.time }
+    }
+
+    /// The index of the line that is current at the given time.
+    func lineIndex(at time: Double) -> Int? {
+        guard let first = lines.first, time >= first.time else { return nil }
+        var low = 0, high = lines.count - 1
+        while low < high {
+            let mid = (low + high + 1) / 2
+            if lines[mid].time <= time { low = mid } else { high = mid - 1 }
+        }
+        return low
+    }
+}

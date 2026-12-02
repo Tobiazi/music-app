@@ -93,6 +93,39 @@ enum TidalAPI {
 
     /// GETs a v2 path and returns the JSON object. Retries once when Tidal
     /// answers 429 (rate limited).
+    /// A write request (POST, PATCH or DELETE) with an optional JSON:API body.
+    /// Returns the response JSON, or an empty object for an empty response.
+    @discardableResult
+    static func send(
+        _ method: String,
+        _ path: String,
+        token: String,
+        query: [(String, String)] = [],
+        body: [String: Any]? = nil
+    ) async throws -> [String: Any] {
+        guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else {
+            throw TidalError.unexpected("Bad path \(path)")
+        }
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let url = components.url else { throw TidalError.unexpected("Bad path \(path)") }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
+        if let body {
+            request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
+        if data.isEmpty { return [:] }
+        return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+    }
+
     static func get(_ path: String, token: String, query: [(String, String)]) async throws -> [String: Any] {
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }

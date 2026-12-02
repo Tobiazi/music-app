@@ -180,6 +180,151 @@ final class TidalCatalog {
         return Page(items: tracks, nextCursor: document.nextCursor)
     }
 
+    // MARK: - Account
+
+    /// The user's first name, or the username when there is no first name.
+    func displayName() async throws -> String? {
+        let document = try await get("users/me", [])
+        guard let attributes = document.primary.first?["attributes"] as? [String: Any] else { return nil }
+        let first = (attributes["firstName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return first ?? (attributes["username"] as? String)
+    }
+
+    // MARK: - Liked tracks
+
+    /// Every liked track id, read page by page without track details.
+    func likedTrackIDs() async throws -> Set<String> {
+        var ids = Set<String>()
+        var cursor: String?
+        for _ in 0..<200 {
+            let document = try await get("userCollectionTracks/me/relationships/items", [], cursor: cursor)
+            for resource in document.primary {
+                if let id = resource["id"] as? String { ids.insert(id) }
+            }
+            guard let next = document.nextCursor else { break }
+            cursor = next
+        }
+        return ids
+    }
+
+    func setLiked(_ liked: Bool, trackID: String) async throws {
+        let token = try await auth.validAccessToken()
+        try await TidalAPI.send(
+            liked ? "POST" : "DELETE",
+            "userCollectionTracks/me/relationships/items",
+            token: token,
+            body: ["data": [["id": trackID, "type": "tracks"]]]
+        )
+    }
+
+    // MARK: - Own playlists
+
+    /// The user's own playlists, newest first, with covers.
+    func ownPlaylists() async throws -> [Playlist] {
+        var playlists: [Playlist] = []
+        var cursor: String?
+        for _ in 0..<20 {
+            let document = try await get("playlists", [("filter[owners.id]", "me"), ("include", "coverArt")], cursor: cursor)
+            playlists += document.primary.compactMap { document.playlist($0) }
+            guard let next = document.nextCursor else { break }
+            cursor = next
+        }
+        return playlists
+    }
+
+    func createPlaylist(name: String, description: String?, isPublic: Bool) async throws -> Playlist {
+        let token = try await auth.validAccessToken()
+        var attributes: [String: Any] = ["name": name, "accessType": isPublic ? "PUBLIC" : "UNLISTED"]
+        if let description, !description.isEmpty { attributes["description"] = description }
+        let json = try await TidalAPI.send(
+            "POST", "playlists", token: token,
+            query: [("countryCode", auth.session?.countryCode ?? "US")],
+            body: ["data": ["type": "playlists", "attributes": attributes]]
+        )
+        let document = JSONAPIDocument(json)
+        if let resource = document.primary.first, let playlist = document.playlist(resource) {
+            return playlist
+        }
+        throw TidalError.unexpected("Tidal created the playlist but sent no playlist back.")
+    }
+
+    func renamePlaylist(id: String, name: String, description: String?) async throws {
+        let token = try await auth.validAccessToken()
+        var attributes: [String: Any] = ["name": name]
+        attributes["description"] = description ?? ""
+        try await TidalAPI.send(
+            "PATCH", "playlists/\(id)", token: token,
+            body: ["data": ["id": id, "type": "playlists", "attributes": attributes]]
+        )
+    }
+
+    func deletePlaylist(id: String) async throws {
+        let token = try await auth.validAccessToken()
+        try await TidalAPI.send("DELETE", "playlists/\(id)", token: token)
+    }
+
+    /// Adds tracks to the end of a playlist. Tracks already in it are skipped.
+    func addTracks(_ trackIDs: [String], toPlaylist id: String) async throws {
+        let token = try await auth.validAccessToken()
+        // Tidal takes at most 20 items per request.
+        for start in stride(from: 0, to: trackIDs.count, by: 20) {
+            let chunk = trackIDs[start..<min(start + 20, trackIDs.count)]
+            try await TidalAPI.send(
+                "POST", "playlists/\(id)/relationships/items", token: token,
+                body: [
+                    "data": chunk.map { ["id": $0, "type": "tracks"] },
+                    "meta": ["onDuplicates": "SKIP"],
+                ]
+            )
+        }
+    }
+
+    /// Playlist tracks with the item ids that removing and moving need.
+    func playlistItems(id: String, cursor: String?) async throws -> Page<PlaylistItem> {
+        let document = try await get("playlists/\(id)/relationships/items", [
+            ("include", Include.trackDetails),
+        ], cursor: cursor)
+        let items: [PlaylistItem] = document.primaryResources(ofType: "tracks").compactMap { entry in
+            guard let itemID = entry.meta?["itemId"] as? String, let track = document.track(entry.resource) else { return nil }
+            return PlaylistItem(itemID: itemID, track: track)
+        }
+        return Page(items: items, nextCursor: document.nextCursor)
+    }
+
+    func removeItems(_ items: [PlaylistItem], fromPlaylist id: String) async throws {
+        let token = try await auth.validAccessToken()
+        try await TidalAPI.send(
+            "DELETE", "playlists/\(id)/relationships/items", token: token,
+            body: ["data": items.map { ["id": $0.track.id, "type": "tracks", "meta": ["itemId": $0.itemID]] }]
+        )
+    }
+
+    /// Moves an item in front of another item, or to the end when `before` is nil.
+    func moveItem(_ item: PlaylistItem, before: PlaylistItem?, inPlaylist id: String) async throws {
+        let token = try await auth.validAccessToken()
+        let meta: [String: Any] = before.map { ["positionBefore": $0.itemID] } ?? ["mode": "INCREMENTAL"]
+        try await TidalAPI.send(
+            "PATCH", "playlists/\(id)/relationships/items", token: token,
+            body: [
+                "data": [["id": item.track.id, "type": "tracks", "meta": ["itemId": item.itemID]]],
+                "meta": meta,
+            ]
+        )
+    }
+
+    // MARK: - Lyrics
+
+    /// The track's lyrics, or nil when Tidal has none.
+    func lyrics(trackID: String) async throws -> Lyrics? {
+        let document = try await get("tracks/\(trackID)", [("include", "lyrics")])
+        guard let track = document.primary.first,
+              let lyrics = document.related(track, "lyrics").first,
+              let attributes = lyrics["attributes"] as? [String: Any]
+        else { return nil }
+        let provider = (attributes["provider"] as? [String: Any])?["name"] as? String
+        return Lyrics(lrc: attributes["lrcText"] as? String, text: attributes["text"] as? String, provider: provider)
+    }
+
     // MARK: - Requests
 
     private func get(_ path: String, _ query: [(String, String)], cursor: String? = nil) async throws -> JSONAPIDocument {
