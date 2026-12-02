@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ stat.title }} · Musa</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="view-page">
+  <main>
+    <div id="head"></div>
+    <div id="views"></div>
+  </main>
+  <script id="stat" type="application/json">{{ stat | tojson }}</script>
+  <script src="{{ url_for('static', filename='musa.js') }}"></script>
+  {% for name in scripts %}<script src="{{ url_for('static', filename='views/' + name) }}"></script>
+  {% endfor %}<script>
+  // Standalone page for one endpoint, for clients without a native view.
+  // Query parameters go to the API unchanged, except:
+  //   view=<index or type>  draw only that view
+  //   theme=light|dark      override the system color scheme
+  //   bare=1                leave out the title
+  (async function () {
+    const M = Musa;
+    const stat = JSON.parse(document.getElementById("stat").textContent);
+    const params = new URLSearchParams(location.search);
+    const theme = params.get("theme");
+    if (theme) document.documentElement.dataset.theme = theme;
+    const only = params.get("view");
+    const bare = params.get("bare");
+    for (const k of ["view", "theme", "bare"]) params.delete(k);
+    const path = location.pathname.replace(/^\/views\//, "/api/stats/");
+    const head = document.getElementById("head"), box = document.getElementById("views");
+    const views = stat.views.length ? stat.views : [{ type: "Table" }];
+    const chosen = only == null ? views
+      : views.filter((v, i) => String(i) === only || v.type === only);
+    const ctx = {
+      stat,
+      open: (kind, id) => (location.href = `/views/${kind}/${encodeURIComponent(id)}${location.search}`),
+    };
+    try {
+      const data = await M.getJSON(`${path}?${params}`);
+      if (!bare) {
+        const name = data.item && (data.item.title || data.item.name);
+        head.append(M.h("h1", null, name ? `${name}` : stat.title),
+          M.h("div", { class: "range" }, `${name ? stat.title + " · " : ""}${M.range(data.period)}`));
+      }
+      for (const v of (chosen.length ? chosen : views)) {
+        const el = M.h("div", { class: "view" });
+        box.append(el);
+        M.draw(el, data, v, ctx);
+      }
+    } catch (err) {
+      box.append(M.h("p", { class: "msg error" }, err.message));
+    }
+  })();
+  </script>
+</body>
+</html>
