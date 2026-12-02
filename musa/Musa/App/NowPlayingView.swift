@@ -444,12 +444,25 @@ private struct QualityBadge: View {
 
     var body: some View {
         if let stream = player.stream {
-            Text(stream.formatLabel)
+            Label(stream.formatLabel, systemImage: stream.isDownloaded ? "arrow.down.circle.fill" : "dot.radiowaves.left.and.right")
+                .labelStyle(BadgeLabelStyle(showsIcon: stream.isDownloaded))
                 .font(.caption.bold())
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .glassEffect(.regular, in: .capsule)
                 .accessibilityLabel("Format \(stream.formatLabel), asked for \(stream.requestedQuality.title)")
+        }
+    }
+}
+
+/// The format, with an arrow when the track plays from a download.
+private struct BadgeLabelStyle: LabelStyle {
+    let showsIcon: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            if showsIcon { configuration.icon }
+            configuration.title
         }
     }
 }

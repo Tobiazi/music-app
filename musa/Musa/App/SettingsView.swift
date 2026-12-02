@@ -231,6 +231,17 @@ private struct PlaybackSettingsView: View {
                 Text("Lossless FLAC uses about 450 MB an hour, and hi-res uses more. A change applies from the next track. A metered network, such as a phone hotspot, uses the mobile data setting.")
             }
 
+            Section {
+                Picker("Quality", selection: $settings.downloadQuality) {
+                    ForEach(StreamQuality.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Download on mobile data", isOn: $settings.downloadsOnMobileData)
+            } header: {
+                Text("Downloads")
+            } footer: {
+                Text("A change of quality applies to new downloads. Downloaded tracks play from the phone at the quality they were saved in. Lossless takes about 30 MB for a 4-minute track.")
+            }
+
             Section("Right now") {
                 LabeledContent("Network", value: networkText)
                 LabeledContent("Quality used", value: settings.quality(cellular: network.usesCellularQuality).title)

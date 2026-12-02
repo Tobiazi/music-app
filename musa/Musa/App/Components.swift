@@ -99,6 +99,7 @@ struct TrackRow: View {
                                 .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                         }
                         HStack(spacing: 5) {
+                            DownloadMark(trackID: track.id)
                             if track.explicit { ExplicitBadge() }
                             Text(track.artistNames)
                                 .font(.subheadline)
@@ -191,6 +192,53 @@ struct RightSwipeGesture: UIGestureRecognizerRepresentable {
     }
 }
 
+/// A small arrow for a downloaded track, or a ring while it downloads.
+struct DownloadMark: View {
+    let trackID: String
+    @Environment(DownloadStore.self) private var downloads
+
+    var body: some View {
+        switch downloads.status(of: trackID) {
+        case .downloaded:
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.caption)
+                .foregroundStyle(.tint)
+                .accessibilityLabel("Downloaded")
+        case let .downloading(fraction):
+            ProgressRing(fraction: fraction)
+                .frame(width: 12, height: 12)
+                .accessibilityLabel("Downloading")
+        case .queued:
+            ProgressRing(fraction: 0)
+                .frame(width: 12, height: 12)
+                .accessibilityLabel("Waiting to download")
+        case .failed:
+            Image(systemName: "exclamationmark.circle")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .accessibilityLabel("Download failed")
+        case .none:
+            EmptyView()
+        }
+    }
+}
+
+/// A thin circular progress line.
+struct ProgressRing: View {
+    let fraction: Double
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.secondary.opacity(0.3), lineWidth: 2)
+            Circle()
+                .trim(from: 0, to: max(fraction, 0.02))
+                .stroke(.tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.linear(duration: 0.2), value: fraction)
+        }
+    }
+}
+
 /// A small filled "E" next to explicit tracks.
 struct ExplicitBadge: View {
     var body: some View {
@@ -224,6 +272,7 @@ struct TrackMenuItems: View {
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
     @Environment(TidalCatalog.self) private var catalog
+    @Environment(DownloadStore.self) private var downloads
 
     var body: some View {
         Button {
@@ -252,6 +301,28 @@ struct TrackMenuItems: View {
             player.addToQueue([track], context: context)
         } label: {
             Label("Add to queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+        }
+        switch downloads.status(of: track.id) {
+        case .downloaded:
+            Button(role: .destructive) {
+                downloads.remove(trackID: track.id)
+                navigation.showToast("Removed the download")
+            } label: {
+                Label("Remove download", systemImage: "trash")
+            }
+        case .queued, .downloading:
+            Button {
+                downloads.remove(trackID: track.id)
+            } label: {
+                Label("Stop download", systemImage: "xmark.circle")
+            }
+        case .none, .failed:
+            Button {
+                downloads.download([track])
+                navigation.showToast("Downloading \(track.title)")
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+            }
         }
         Button {
             Task {

@@ -46,6 +46,7 @@ final class MusaPlayer {
     @ObservationIgnored private let auth: TidalAuth
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let network: NetworkMonitor
+    @ObservationIgnored private let downloads: DownloadStore
     @ObservationIgnored private let player = AVQueuePlayer()
     @ObservationIgnored private var prepared: [ObjectIdentifier: PreparedItem] = [:]
     @ObservationIgnored private var session: PlaySession?
@@ -75,10 +76,11 @@ final class MusaPlayer {
     @ObservationIgnored private var tailItemID: ObjectIdentifier?
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
 
-    init(auth: TidalAuth, settings: AppSettings, network: NetworkMonitor) {
+    init(auth: TidalAuth, settings: AppSettings, network: NetworkMonitor, downloads: DownloadStore) {
         self.auth = auth
         self.settings = settings
         self.network = network
+        self.downloads = downloads
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .advance
         configureAudioSession()
@@ -512,7 +514,15 @@ final class MusaPlayer {
         prepareNext()
     }
 
+    /// A downloaded track plays from its file, with no request to Tidal.
     private func fetchStream(for track: Track) async throws -> StreamInfo {
+        if let file = downloads.fileURL(for: track.id) {
+            let formats = downloads.tracks[track.id]?.formats ?? []
+            return StreamInfo(
+                trackID: track.id, url: file, requestedQuality: settings.downloadQuality, formats: formats,
+                presentation: "FULL", previewReason: nil, hasDRM: false, fetchedAt: Date()
+            )
+        }
         let token = try await auth.validAccessToken()
         let quality = settings.quality(cellular: network.usesCellularQuality)
         return try await TidalAPI.stream(id: track.id, quality: quality, token: token)

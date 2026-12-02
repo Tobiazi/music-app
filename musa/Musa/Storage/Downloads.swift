@@ -1,0 +1,407 @@
+import Foundation
+import Observation
+
+/// A track saved on the phone. The file is the stream's fragmented MP4: the
+/// HLS header followed by every audio segment, which AVPlayer plays as is.
+struct DownloadedTrack: Codable, Identifiable {
+    let track: Track
+    let fileName: String
+    let bytes: Int64
+    let formats: [String]
+    let downloadedAt: Date
+    /// Downloaded on its own, not only as part of an album or playlist.
+    var isSingle: Bool
+
+    var id: String { track.id }
+}
+
+/// A downloaded album or playlist and the tracks it had when downloaded.
+struct DownloadedCollection: Codable, Identifiable, Hashable {
+    enum Kind: String, Codable {
+        case album, playlist
+    }
+
+    let kind: Kind
+    let itemID: String
+    let name: String
+    let cover: Artwork?
+    var trackIDs: [String]
+    let addedAt: Date
+
+    var id: String { "\(kind.rawValue)-\(itemID)" }
+}
+
+/// Where a track is in the download queue.
+enum DownloadStatus: Equatable {
+    case none
+    case queued
+    case downloading(Double)
+    case downloaded
+    case failed(String)
+}
+
+/// Saves tracks, albums and playlists for listening without a connection.
+/// Two tracks download at a time. The files are in Application Support, so
+/// iOS doesn't delete them to free space, and they're left out of backups.
+@MainActor
+@Observable
+final class DownloadStore {
+    private(set) var tracks: [String: DownloadedTrack] = [:]
+    private(set) var collections: [DownloadedCollection] = []
+    /// Tracks waiting or downloading, and tracks whose download failed.
+    private(set) var active: [String: DownloadStatus] = [:]
+    /// Why the queue waits, such as mobile data being off for downloads.
+    private(set) var pausedReason: String?
+
+    @ObservationIgnored private let auth: TidalAuth
+    @ObservationIgnored private let settings: AppSettings
+    @ObservationIgnored private let network: NetworkMonitor
+    @ObservationIgnored private var queue: [(track: Track, isSingle: Bool)] = []
+    @ObservationIgnored private var running = 0
+    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+
+    private static let maxRunning = 2
+
+    static let folder: URL = {
+        var folder = URL.applicationSupportDirectory.appending(path: "Musa/Downloads", directoryHint: .isDirectory)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+        return folder
+    }()
+
+    private static var indexURL: URL { folder.appending(path: "index.json") }
+
+    private struct Index: Codable {
+        var tracks: [String: DownloadedTrack]
+        var collections: [DownloadedCollection]
+    }
+
+    init(auth: TidalAuth, settings: AppSettings, network: NetworkMonitor) {
+        self.auth = auth
+        self.settings = settings
+        self.network = network
+        if let data = try? Data(contentsOf: Self.indexURL),
+           let index = try? JSONDecoder().decode(Index.self, from: data) {
+            // A file deleted outside Musa drops out of the index.
+            tracks = index.tracks.filter { FileManager.default.fileExists(atPath: Self.folder.appending(path: $0.value.fileName).path) }
+            collections = index.collections
+        }
+    }
+
+    // MARK: - Reading
+
+    /// The file of a downloaded track, for the player.
+    func fileURL(for trackID: String) -> URL? {
+        guard let downloaded = tracks[trackID] else { return nil }
+        let url = Self.folder.appending(path: downloaded.fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func status(of trackID: String) -> DownloadStatus {
+        if tracks[trackID] != nil { return .downloaded }
+        return active[trackID] ?? .none
+    }
+
+    func collection(_ kind: DownloadedCollection.Kind, id: String) -> DownloadedCollection? {
+        collections.first { $0.kind == kind && $0.itemID == id }
+    }
+
+    /// How many of a collection's tracks are on the phone.
+    func progress(of collection: DownloadedCollection) -> (done: Int, total: Int) {
+        (collection.trackIDs.filter { tracks[$0] != nil }.count, collection.trackIDs.count)
+    }
+
+    var totalBytes: Int64 { tracks.values.reduce(0) { $0 + $1.bytes } }
+
+    var activeCount: Int {
+        active.values.filter { if case .failed = $0 { false } else { true } }.count
+    }
+
+    /// Downloaded tracks, newest first.
+    var downloadedTracks: [DownloadedTrack] {
+        tracks.values.sorted { $0.downloadedAt > $1.downloadedAt }
+    }
+
+    // MARK: - Downloading
+
+    func download(_ tracks: [Track]) {
+        for track in tracks {
+            if self.tracks[track.id] != nil {
+                self.tracks[track.id]?.isSingle = true
+            } else {
+                enqueue(track, isSingle: true)
+            }
+        }
+        save()
+        pump()
+    }
+
+    /// Downloads an album or a playlist. Downloading it again adds tracks
+    /// that were added to it since.
+    func download(_ kind: DownloadedCollection.Kind, id: String, name: String, cover: Artwork?, tracks: [Track]) {
+        let playable = tracks.filter(\.isStreamable)
+        let ids = playable.map(\.id)
+        if let index = collections.firstIndex(where: { $0.kind == kind && $0.itemID == id }) {
+            let dropped = Set(collections[index].trackIDs).subtracting(ids)
+            collections[index].trackIDs = ids
+            // Tracks taken out of a playlist leave the phone too, unless
+            // something else still wants them.
+            let stillWanted = Set(collections.flatMap(\.trackIDs))
+            for trackID in dropped where !stillWanted.contains(trackID) && tracks[trackID]?.isSingle != true {
+                cancel(trackID)
+                deleteFile(of: trackID)
+            }
+        } else {
+            collections.insert(DownloadedCollection(kind: kind, itemID: id, name: name, cover: cover, trackIDs: ids, addedAt: Date()), at: 0)
+        }
+        for track in playable where self.tracks[track.id] == nil {
+            enqueue(track, isSingle: false)
+        }
+        save()
+        pump()
+    }
+
+    /// Tries the failed downloads again.
+    func retryFailed() {
+        let failed = failedTracks
+        failedTracks.removeAll()
+        for (id, track) in failed {
+            active[id] = nil
+            enqueue(track, isSingle: singleRequests.contains(id))
+        }
+        pump()
+    }
+
+    @ObservationIgnored private var failedTracks: [String: Track] = [:]
+    /// Tracks asked for on their own while queued with an album or playlist.
+    @ObservationIgnored private var singleRequests: Set<String> = []
+
+    private func enqueue(_ track: Track, isSingle: Bool) {
+        if isSingle { singleRequests.insert(track.id) }
+        switch active[track.id] {
+        case .queued?, .downloading?: return
+        default: break
+        }
+        failedTracks[track.id] = nil
+        active[track.id] = .queued
+        queue.append((track, isSingle))
+    }
+
+    /// Starts queued downloads while fewer than two run.
+    private func pump() {
+        if !settings.downloadsOnMobileData, network.usesCellularQuality, network.kind != .offline {
+            pausedReason = queue.isEmpty ? nil : "Waiting for Wi-Fi. Downloads on mobile data are off in Settings, Playback."
+            scheduleRetry()
+            return
+        }
+        if network.kind == .offline {
+            pausedReason = queue.isEmpty ? nil : "Waiting for a connection."
+            scheduleRetry()
+            return
+        }
+        pausedReason = nil
+        while running < Self.maxRunning, !queue.isEmpty {
+            let next = queue.removeFirst()
+            guard active[next.track.id] == .queued else { continue }
+            running += 1
+            active[next.track.id] = .downloading(0)
+            tasks[next.track.id] = Task { [weak self] in
+                await self?.run(next.track, isSingle: next.isSingle)
+            }
+        }
+    }
+
+    private func scheduleRetry() {
+        guard retryTask == nil else { return }
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(15))
+            guard let self else { return }
+            self.retryTask = nil
+            if !self.queue.isEmpty { self.pump() }
+        }
+    }
+
+    private func run(_ track: Track, isSingle: Bool) async {
+        defer {
+            running -= 1
+            tasks[track.id] = nil
+            pump()
+        }
+        do {
+            let token = try await auth.validAccessToken()
+            let stream = try await TidalAPI.stream(id: track.id, quality: settings.downloadQuality, token: token, usage: "DOWNLOAD")
+            guard !stream.hasDRM else { throw DownloadError.message("Tidal sent this track with DRM, which Musa can't save.") }
+            guard stream.presentation == "FULL" else { throw DownloadError.message("Tidal sent only a preview of this track.") }
+            let fileName = "\(track.id).mp4"
+            let bytes = try await saveSegments(of: stream.url, to: Self.folder.appending(path: fileName)) { [weak self] fraction in
+                self?.active[track.id] = .downloading(fraction)
+            }
+            guard active[track.id] != nil else {
+                // Cancelled while it downloaded.
+                try? FileManager.default.removeItem(at: Self.folder.appending(path: fileName))
+                return
+            }
+            active[track.id] = nil
+            tracks[track.id] = DownloadedTrack(
+                track: track, fileName: fileName, bytes: bytes, formats: stream.formats,
+                downloadedAt: Date(), isSingle: isSingle || singleRequests.contains(track.id)
+            )
+            singleRequests.remove(track.id)
+            save()
+        } catch {
+            guard active[track.id] != nil, !Task.isCancelled else { return }
+            active[track.id] = .failed(error.localizedDescription)
+            failedTracks[track.id] = track
+        }
+    }
+
+    /// Reads the HLS playlists and writes the header and the segments, in
+    /// order, into one file. Returns the file's size.
+    private func saveSegments(of master: URL, to destination: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> Int64 {
+        let masterText = try await Self.text(at: master)
+        guard let mediaURL = Self.uris(in: masterText, relativeTo: master).first else {
+            throw DownloadError.message("The stream has no media playlist.")
+        }
+        let mediaText = try await Self.text(at: mediaURL)
+        var parts: [URL] = []
+        if let range = mediaText.range(of: #"#EXT-X-MAP:URI="([^"]+)""#, options: .regularExpression) {
+            let tag = String(mediaText[range])
+            if let start = tag.firstIndex(of: "\""), let end = tag.lastIndex(of: "\""), start < end,
+               let url = URL(string: String(tag[tag.index(after: start)..<end]), relativeTo: mediaURL)?.absoluteURL {
+                parts.append(url)
+            }
+        }
+        parts += Self.uris(in: mediaText, relativeTo: mediaURL)
+        guard parts.count > 1 else { throw DownloadError.message("The stream has no segments.") }
+
+        let partial = destination.appendingPathExtension("part")
+        try? FileManager.default.removeItem(at: partial)
+        FileManager.default.createFile(atPath: partial.path, contents: nil)
+        let handle = try FileHandle(forWritingTo: partial)
+        var written: Int64 = 0
+        do {
+            for (index, part) in parts.enumerated() {
+                try Task.checkCancellation()
+                let data = try await Self.data(at: part)
+                try handle.write(contentsOf: data)
+                written += Int64(data.count)
+                progress(Double(index + 1) / Double(parts.count))
+            }
+            try handle.close()
+        } catch {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: partial)
+            throw error
+        }
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: partial, to: destination)
+        return written
+    }
+
+    nonisolated private static func uris(in playlist: String, relativeTo base: URL) -> [URL] {
+        playlist.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+            .compactMap { URL(string: $0, relativeTo: base)?.absoluteURL }
+    }
+
+    nonisolated private static func text(at url: URL) async throws -> String {
+        String(decoding: try await data(at: url), as: UTF8.self)
+    }
+
+    /// Fetches with up to three tries, since a long download meets the odd network hiccup.
+    nonisolated private static func data(at url: URL) async throws -> Data {
+        var attempt = 0
+        while true {
+            attempt += 1
+            do {
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
+                request.httpMethod = "GET"
+                let (data, response) = try await URLSession.shared.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else { throw DownloadError.message("The server answered \(status).") }
+                return data
+            } catch {
+                if attempt >= 3 || error is CancellationError { throw error }
+                try await Task.sleep(for: .seconds(Double(attempt)))
+            }
+        }
+    }
+
+    // MARK: - Removing
+
+    /// Removes a track's download, also from the albums and playlists it came with.
+    func remove(trackID: String) {
+        cancel(trackID)
+        deleteFile(of: trackID)
+        for index in collections.indices {
+            collections[index].trackIDs.removeAll { $0 == trackID }
+        }
+        collections.removeAll { $0.trackIDs.isEmpty }
+        save()
+    }
+
+    /// Removes an album or playlist. Its tracks stay when they were also
+    /// downloaded on their own or with another collection.
+    func remove(collectionID: String) {
+        guard let collection = collections.first(where: { $0.id == collectionID }) else { return }
+        collections.removeAll { $0.id == collectionID }
+        let stillWanted = Set(collections.flatMap(\.trackIDs))
+        for id in collection.trackIDs where !stillWanted.contains(id) && tracks[id]?.isSingle != true {
+            cancel(id)
+            deleteFile(of: id)
+        }
+        save()
+    }
+
+    func removeAll() {
+        for id in Array(tasks.keys) { cancel(id) }
+        queue.removeAll()
+        active.removeAll()
+        failedTracks.removeAll()
+        for id in Array(tracks.keys) { deleteFile(of: id) }
+        collections.removeAll()
+        save()
+    }
+
+    /// Stops the queued and running downloads. Finished files stay.
+    func cancelAll() {
+        for id in Array(active.keys) { cancel(id) }
+        queue.removeAll()
+        failedTracks.removeAll()
+        pausedReason = nil
+    }
+
+    private func cancel(_ trackID: String) {
+        tasks[trackID]?.cancel()
+        active[trackID] = nil
+        queue.removeAll { $0.track.id == trackID }
+        singleRequests.remove(trackID)
+    }
+
+    private func deleteFile(of trackID: String) {
+        if let downloaded = tracks.removeValue(forKey: trackID) {
+            try? FileManager.default.removeItem(at: Self.folder.appending(path: downloaded.fileName))
+        }
+    }
+
+    private func save() {
+        let index = Index(tracks: tracks, collections: collections)
+        if let data = try? JSONEncoder().encode(index) {
+            try? data.write(to: Self.indexURL, options: .atomic)
+        }
+    }
+}
+
+enum DownloadError: LocalizedError {
+    case message(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .message(text): text
+        }
+    }
+}

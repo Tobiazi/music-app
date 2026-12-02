@@ -20,6 +20,8 @@ struct LibraryView: View {
                     shortcut("Albums", systemImage: "square.stack.fill", route: .favoriteAlbums)
                     shortcut("Artists", systemImage: "music.mic", route: .favoriteArtists)
                     shortcut("Playlists", systemImage: "music.note.list", route: .playlists)
+                    shortcut("Downloads", systemImage: "arrow.down.circle.fill", route: .downloads)
+                    shortcut("Updates", systemImage: "bell.fill", route: .updates)
                 }
                 .padding(.horizontal, 20)
 

@@ -11,6 +11,7 @@ enum Route: Hashable {
     case favoriteArtists
     case playlists
     case updates
+    case downloads
 }
 
 /// The tabs, in the order of the tab bar. The app opens on Home, the first tab.
@@ -123,6 +124,7 @@ extension View {
             case .favoriteArtists: FavoriteArtistsView()
             case .playlists: PlaylistsView()
             case .updates: UpdatesView()
+            case .downloads: DownloadsView()
             }
         }
     }

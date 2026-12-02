@@ -55,6 +55,8 @@ private struct MainView: View {
             // system tab bar of other apps sits.
             .padding(.bottom, -10)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+            // The keyboard covers the dock instead of pushing it up.
+            .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .overlay(alignment: .top) { ToastView() }
         .onChange(of: scrolledTab) { _, new in

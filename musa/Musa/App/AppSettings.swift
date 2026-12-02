@@ -88,6 +88,16 @@ final class AppSettings {
         didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
     }
 
+    /// The quality of downloaded tracks.
+    var downloadQuality: StreamQuality {
+        didSet { defaults.set(downloadQuality.rawValue, forKey: Keys.downloadQuality) }
+    }
+
+    /// Off keeps downloads waiting until the phone is on Wi-Fi.
+    var downloadsOnMobileData: Bool {
+        didSet { defaults.set(downloadsOnMobileData, forKey: Keys.downloadsOnMobileData) }
+    }
+
     var lockScreenLyrics: LockScreenLyricsStyle {
         didSet { defaults.set(lockScreenLyrics.rawValue, forKey: Keys.lockScreenLyrics) }
     }
@@ -125,6 +135,8 @@ final class AppSettings {
         static let appearance = "appearance.mode"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
+        static let downloadQuality = "downloads.quality"
+        static let downloadsOnMobileData = "downloads.mobileData"
         static let crossfadeSeconds = "playback.crossfadeSeconds"
         static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
     }
@@ -138,6 +150,8 @@ final class AppSettings {
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
+        downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap { StreamQuality(rawValue: $0) } ?? .lossless
+        downloadsOnMobileData = defaults.bool(forKey: Keys.downloadsOnMobileData)
         // Off until chosen in Settings. The on and off switch of 0.4 is ignored.
         lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)

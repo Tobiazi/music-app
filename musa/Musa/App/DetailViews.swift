@@ -154,6 +154,74 @@ private struct QueueMenuItems: View {
     }
 }
 
+/// Download, update or remove an album or playlist, for its "…" menu.
+private struct CollectionDownloadItems: View {
+    let kind: DownloadedCollection.Kind
+    let id: String
+    let name: String
+    let cover: Artwork?
+    /// Loads every track, for playlists longer than the loaded pages.
+    let allTracks: () async -> [Track]
+
+    @Environment(DownloadStore.self) private var downloads
+    @Environment(AppNavigation.self) private var navigation
+
+    var body: some View {
+        if let collection = downloads.collection(kind, id: id) {
+            Button {
+                Task {
+                    downloads.download(kind, id: id, name: name, cover: cover, tracks: await allTracks())
+                    navigation.showToast("Updating the download of \(name)")
+                }
+            } label: {
+                Label("Update download", systemImage: "arrow.clockwise")
+            }
+            Button(role: .destructive) {
+                downloads.remove(collectionID: collection.id)
+                navigation.showToast("Removed the download of \(name)")
+            } label: {
+                Label("Remove download", systemImage: "trash")
+            }
+        } else {
+            Button {
+                Task {
+                    downloads.download(kind, id: id, name: name, cover: cover, tracks: await allTracks())
+                    navigation.showToast("Downloading \(name)")
+                }
+            } label: {
+                Label("Download", systemImage: "arrow.down.circle")
+            }
+        }
+    }
+}
+
+/// "Downloaded" or "Downloading 3 of 12" under an album's or playlist's details.
+private struct CollectionDownloadStatus: View {
+    let kind: DownloadedCollection.Kind
+    let id: String
+
+    @Environment(DownloadStore.self) private var downloads
+
+    var body: some View {
+        if let collection = downloads.collection(kind, id: id) {
+            let progress = downloads.progress(of: collection)
+            Group {
+                if progress.done >= progress.total {
+                    Label("Downloaded", systemImage: "arrow.down.circle.fill")
+                } else {
+                    HStack(spacing: 6) {
+                        ProgressRing(fraction: Double(progress.done) / Double(max(progress.total, 1)))
+                            .frame(width: 13, height: 13)
+                        Text("Downloading \(progress.done) of \(progress.total)")
+                    }
+                }
+            }
+            .font(.footnote.weight(.semibold))
+            .foregroundStyle(.tint)
+        }
+    }
+}
+
 /// A row of tracks with dividers, inside a detail page.
 private struct TrackRows: View {
     let tracks: [Track]
@@ -215,6 +283,7 @@ struct AlbumView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
+            CollectionDownloadStatus(kind: .album, id: summary.id)
             DetailActions(isDisabled: tracks.isEmpty) {
                 player.play(tracks, context: context, startAt: 0)
             } shuffle: {
@@ -226,6 +295,7 @@ struct AlbumView: View {
                 } label: {
                     Label("Add to playlist", systemImage: "text.badge.plus")
                 }
+                CollectionDownloadItems(kind: .album, id: summary.id, name: album?.title ?? summary.title, cover: cover) { tracks }
                 if let url = URL(string: "https://tidal.com/album/\(summary.id)") {
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
@@ -527,8 +597,12 @@ struct PlaylistView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(LibraryState.self) private var library
     @Environment(AppNavigation.self) private var navigation
+    @Environment(DownloadStore.self) private var downloads
     @Environment(\.dismiss) private var dismiss
     @State private var playlist: Playlist?
+    /// True once the tracks on screen are known to match Tidal, not an
+    /// older saved list. Only then may a downloaded playlist follow them.
+    @State private var tracksAreCurrent = false
     @State private var loader: PagedLoader<Track>
     @State private var showsEditor = false
     @State private var confirmsDelete = false
@@ -562,6 +636,7 @@ struct PlaylistView: View {
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
+            CollectionDownloadStatus(kind: .playlist, id: summary.id)
             DetailActions(isDisabled: loader.items.isEmpty) {
                 Task { await playAll(shuffle: false) }
             } shuffle: {
@@ -575,6 +650,10 @@ struct PlaylistView: View {
                     }
                 } label: {
                     Label("Add to playlist", systemImage: "text.badge.plus")
+                }
+                CollectionDownloadItems(kind: .playlist, id: summary.id, name: shown.name, cover: shown.cover) {
+                    await loader.loadAll(catalog)
+                    return loader.items
                 }
                 if let url = URL(string: "https://tidal.com/playlist/\(summary.id)") {
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
@@ -638,10 +717,12 @@ struct PlaylistView: View {
         if let fresh { playlist = fresh }
         if let cached, cached.isComplete, let fresh,
            fresh.lastModifiedAt != nil, fresh.lastModifiedAt == cached.playlist.lastModifiedAt {
+            tracksAreCurrent = true
             return
         }
         if cached == nil || fresh != nil {
             await loader.reload(catalog)
+            tracksAreCurrent = loader.error == nil
             saveCache()
         }
     }
@@ -649,10 +730,16 @@ struct PlaylistView: View {
     private func saveCache() {
         guard let playlist, !loader.items.isEmpty else { return }
         DiskCache.save(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: loader.isComplete), key: cacheKey)
+        // A downloaded playlist follows changes made in Tidal.
+        if tracksAreCurrent, loader.isComplete, let downloaded = downloads.collection(.playlist, id: summary.id),
+           downloaded.trackIDs != loader.items.filter(\.isStreamable).map(\.id) {
+            downloads.download(.playlist, id: summary.id, name: playlist.name, cover: playlist.cover, tracks: loader.items)
+        }
     }
 
     private func reload() async {
         await loader.reload(catalog)
+        tracksAreCurrent = loader.error == nil
         if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
         saveCache()
     }

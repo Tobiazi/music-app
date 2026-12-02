@@ -95,7 +95,26 @@ struct Page<Item> {
     var nextCursor: String?
 }
 
+/// One result in Tidal's mixed top hits.
+enum SearchHit: Identifiable, Hashable {
+    case track(Track)
+    case album(Album)
+    case artist(Artist)
+    case playlist(Playlist)
+
+    var id: String {
+        switch self {
+        case let .track(track): "track-\(track.id)"
+        case let .album(album): "album-\(album.id)"
+        case let .artist(artist): "artist-\(artist.id)"
+        case let .playlist(playlist): "playlist-\(playlist.id)"
+        }
+    }
+}
+
 struct SearchResults {
+    /// All kinds mixed, most relevant first, as Tidal ranks them.
+    var topHits: [SearchHit] = []
     var tracks: [Track] = []
     var albums: [Album] = []
     var artists: [Artist] = []

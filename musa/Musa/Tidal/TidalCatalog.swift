@@ -18,6 +18,25 @@ final class TidalCatalog {
 
     // MARK: - Search
 
+    /// Tracks, albums, artists and playlists mixed in one list, most relevant
+    /// first. One request, for the list shown while typing.
+    func searchTopHits(_ text: String) async throws -> [SearchHit] {
+        let document = try await get("searchResults", [
+            ("filter[query]", text),
+            ("include", "topHits,topHits.artists,topHits.albums.coverArt,topHits.coverArt,topHits.profileArt"),
+        ])
+        guard let result = document.primary.first else { return [] }
+        return document.related(result, "topHits").compactMap { resource -> SearchHit? in
+            switch resource["type"] as? String {
+            case "tracks": document.track(resource).map(SearchHit.track)
+            case "albums": document.album(resource).map(SearchHit.album)
+            case "artists": document.artist(resource).map(SearchHit.artist)
+            case "playlists": document.playlist(resource).map(SearchHit.playlist)
+            default: nil
+            }
+        }
+    }
+
     func search(_ text: String) async throws -> SearchResults {
         // Two requests, because one would need more than 10 include paths.
         async let tracksAndArtists = get("searchResults", [

@@ -4,6 +4,8 @@ import SwiftUI
 struct StorageView: View {
     @Environment(UpdatesStore.self) private var updates
     @Environment(PlayRecorder.self) private var recorder
+    @Environment(DownloadStore.self) private var downloads
+    @State private var confirmsRemoveDownloads = false
     @State private var covers: Int64 = 0
     @State private var trackLists: Int64 = 0
     @State private var waitingPlays: Int64 = 0
@@ -13,6 +15,7 @@ struct StorageView: View {
         List {
             Section {
                 StorageBar(parts: [
+                    .init(name: "Downloads", bytes: downloads.totalBytes, color: .pink),
                     .init(name: "Covers", bytes: covers, color: .purple),
                     .init(name: "Track lists", bytes: trackLists, color: .blue),
                     .init(name: "Plays waiting", bytes: waitingPlays, color: .green),
@@ -36,8 +39,16 @@ struct StorageView: View {
             }
 
             Section {
-                LabeledContent("Downloads", value: "Coming in 0.6")
-                    .foregroundStyle(.secondary)
+                NavigationLink {
+                    DownloadsView()
+                } label: {
+                    row("Downloads", downloads.totalBytes, color: .pink, detail: "\(downloads.tracks.count) tracks")
+                }
+                if !downloads.tracks.isEmpty {
+                    Button("Remove all downloads", role: .destructive) { confirmsRemoveDownloads = true }
+                }
+            } footer: {
+                Text("Downloads stay until you remove them. iOS doesn't delete them to free space, and clearing the cache leaves them.")
             }
 
             Section {
@@ -47,6 +58,11 @@ struct StorageView: View {
         .navigationTitle("Storage")
         .task { measure() }
         .refreshable { measure() }
+        .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveDownloads, titleVisibility: .visible) {
+            Button("Remove \(format(downloads.totalBytes))", role: .destructive) { downloads.removeAll() }
+        } message: {
+            Text("The tracks stay in Tidal and can be downloaded again.")
+        }
         .confirmationDialog("Clear the cache?", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("Clear \(format(covers + trackLists))", role: .destructive) { clear() }
         } message: {

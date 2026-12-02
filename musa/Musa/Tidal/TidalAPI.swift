@@ -57,7 +57,10 @@ struct StreamInfo {
         return "HIGH"
     }
 
-    var age: TimeInterval { Date().timeIntervalSince(fetchedAt) }
+    /// A downloaded file never expires, so its age is always 0.
+    var age: TimeInterval { url.isFileURL ? 0 : Date().timeIntervalSince(fetchedAt) }
+
+    var isDownloaded: Bool { url.isFileURL }
 }
 
 /// Calls to openapi.tidal.com/v2, the API that Tidal's own SDKs use.
@@ -65,11 +68,12 @@ enum TidalAPI {
     static let base = URL(string: "https://openapi.tidal.com/v2")!
 
     /// Asks for an HLS playlist with HTTPS URLs, which AVPlayer opens directly.
-    static func stream(id: String, quality: StreamQuality, token: String) async throws -> StreamInfo {
+    /// `usage` is PLAYBACK for streaming and DOWNLOAD for saving the file.
+    static func stream(id: String, quality: StreamQuality, token: String, usage: String = "PLAYBACK") async throws -> StreamInfo {
         var query: [(String, String)] = [
             ("manifestType", "HLS"),
             ("uriScheme", "HTTPS"),
-            ("usage", "PLAYBACK"),
+            ("usage", usage),
             ("adaptive", "false"),
         ]
         query += quality.formats.map { ("formats", $0) }

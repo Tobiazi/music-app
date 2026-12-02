@@ -17,6 +17,7 @@ struct MusaApp: App {
     @State private var recorder: PlayRecorder
     @State private var catalog: TidalCatalog
     @State private var updates: UpdatesStore
+    @State private var downloads: DownloadStore
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -24,7 +25,9 @@ struct MusaApp: App {
         let auth = TidalAuth()
         let settings = AppSettings()
         let network = NetworkMonitor()
-        let player = MusaPlayer(auth: auth, settings: settings, network: network)
+        let downloads = DownloadStore(auth: auth, settings: settings, network: network)
+        _downloads = State(initialValue: downloads)
+        let player = MusaPlayer(auth: auth, settings: settings, network: network, downloads: downloads)
         _auth = State(initialValue: auth)
         _settings = State(initialValue: settings)
         _network = State(initialValue: network)
@@ -59,6 +62,7 @@ struct MusaApp: App {
                 .environment(statsConnection)
                 .environment(recorder)
                 .environment(updates)
+                .environment(downloads)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
