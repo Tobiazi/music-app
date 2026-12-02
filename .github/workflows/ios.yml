@@ -10,6 +10,10 @@ on:
       version:
         description: "Version to publish, for example 0.1.0"
         required: true
+      publish:
+        description: "Publish to musa-releases. Turn off for a build-only check."
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ jobs:
           retention-days: 14
 
       - name: Publish to musa-releases
+        if: github.event_name == 'push' || inputs.publish
         env:
           RELEASES_DEPLOY_KEY: ${{ secrets.RELEASES_DEPLOY_KEY }}
         run: musa/scripts/publish.sh

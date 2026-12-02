@@ -1,0 +1,131 @@
+import Foundation
+import Observation
+
+/// The per-artist reporting setting. An artist set to always or never ignores the overall switch.
+enum ArtistReportSetting: String, Codable, CaseIterable, Identifiable {
+    case followOverall
+    case always
+    case never
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .followOverall: "Follow overall setting"
+        case .always: "Always report"
+        case .never: "Never report"
+        }
+    }
+}
+
+/// Where play reports go. The SDK's player uses the first one unless a
+/// feature flag switches it to the second.
+enum ReportEndpoint: String, Codable, CaseIterable, Identifiable {
+    case legacy
+    case eventProducer
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .legacy: "et.tidal.com/api/events"
+        case .eventProducer: "ec.tidal.com/api/event-batch"
+        }
+    }
+}
+
+/// User settings, stored in UserDefaults.
+@MainActor
+@Observable
+final class AppSettings {
+    var wifiQuality: StreamQuality {
+        didSet { defaults.set(wifiQuality.rawValue, forKey: Keys.wifiQuality) }
+    }
+
+    var cellularQuality: StreamQuality {
+        didSet { defaults.set(cellularQuality.rawValue, forKey: Keys.cellularQuality) }
+    }
+
+    /// The overall "Report plays to Tidal" switch.
+    var reportPlays: Bool {
+        didSet { defaults.set(reportPlays, forKey: Keys.reportPlays) }
+    }
+
+    var reportEndpoint: ReportEndpoint {
+        didSet { defaults.set(reportEndpoint.rawValue, forKey: Keys.reportEndpoint) }
+    }
+
+    /// Artists with an override, keyed by Tidal artist id. Artists that follow
+    /// the overall switch aren't stored.
+    private(set) var artistOverrides: [String: StoredOverride] {
+        didSet { saveOverrides() }
+    }
+
+    struct StoredOverride: Codable, Hashable {
+        var name: String
+        var setting: ArtistReportSetting
+    }
+
+    @ObservationIgnored private let defaults = UserDefaults.standard
+
+    private enum Keys {
+        static let wifiQuality = "quality.wifi"
+        static let cellularQuality = "quality.cellular"
+        static let reportPlays = "report.enabled"
+        static let reportEndpoint = "report.endpoint"
+        static let artistOverrides = "report.artistOverrides"
+    }
+
+    init() {
+        let defaults = UserDefaults.standard
+        wifiQuality = defaults.string(forKey: Keys.wifiQuality).flatMap { StreamQuality(rawValue: $0) } ?? .lossless
+        cellularQuality = defaults.string(forKey: Keys.cellularQuality).flatMap { StreamQuality(rawValue: $0) } ?? .high
+        reportPlays = defaults.bool(forKey: Keys.reportPlays)
+        reportEndpoint = defaults.string(forKey: Keys.reportEndpoint).flatMap { ReportEndpoint(rawValue: $0) } ?? .legacy
+        if let data = defaults.data(forKey: Keys.artistOverrides),
+           let stored = try? JSONDecoder().decode([String: StoredOverride].self, from: data) {
+            artistOverrides = stored
+        } else {
+            artistOverrides = [:]
+        }
+    }
+
+    func quality(cellular: Bool) -> StreamQuality {
+        cellular ? cellularQuality : wifiQuality
+    }
+
+    // MARK: - Reporting to Tidal
+
+    func reportSetting(for artistID: String) -> ArtistReportSetting {
+        artistOverrides[artistID]?.setting ?? .followOverall
+    }
+
+    func setReportSetting(_ setting: ArtistReportSetting, for artist: ArtistRef) {
+        if setting == .followOverall {
+            artistOverrides[artist.id] = nil
+        } else {
+            artistOverrides[artist.id] = StoredOverride(name: artist.name, setting: setting)
+        }
+    }
+
+    func removeOverride(artistID: String) {
+        artistOverrides[artistID] = nil
+    }
+
+    /// Decides whether a play of this track is reported to Tidal. The first
+    /// listed artist's setting decides. Without an override, the overall switch decides.
+    func shouldReport(_ track: Track) -> Bool {
+        guard let artist = track.artists.first else { return reportPlays }
+        switch reportSetting(for: artist.id) {
+        case .always: return true
+        case .never: return false
+        case .followOverall: return reportPlays
+        }
+    }
+
+    private func saveOverrides() {
+        if let data = try? JSONEncoder().encode(artistOverrides) {
+            defaults.set(data, forKey: Keys.artistOverrides)
+        }
+    }
+}
