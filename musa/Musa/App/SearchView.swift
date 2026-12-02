@@ -50,6 +50,14 @@ struct SearchView: View {
             if trimmedQuery.isEmpty {
                 historyRows
             } else {
+                if isSubmitted {
+                    // A row of the list rather than a bar pinned over it, which
+                    // left a dark strip between the filters and the results.
+                    filterBar
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                }
                 let shown = shownHits
                 ForEach(shown) { hit in
                     hitRow(hit, in: shown)
@@ -64,9 +72,6 @@ struct SearchView: View {
             }
         }
         .listStyle(.plain)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            if isSubmitted { filterBar }
-        }
         .animation(.snappy, value: isSubmitted)
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.inline)
@@ -158,10 +163,10 @@ struct SearchView: View {
                 }
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 8)
+            .padding(.vertical, 6)
         }
         .scrollIndicators(.hidden)
-        .transition(.move(edge: .top).combined(with: .opacity))
+        .transition(.opacity)
     }
 
     @ViewBuilder private func hitRow(_ hit: SearchHit, in shown: [SearchHit]) -> some View {

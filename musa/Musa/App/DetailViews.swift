@@ -87,13 +87,7 @@ struct DetailPage<Header: View, Rows: View>: View {
             .overlay {
                 switch hero {
                 case let .image(url):
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
-                        } else {
-                            Color.clear
-                        }
-                    }
+                    RemoteImage(url: url) { Color.clear }
                 case let .symbol(name):
                     ZStack {
                         Rectangle().fill(.tint)

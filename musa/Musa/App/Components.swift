@@ -31,17 +31,13 @@ struct ArtworkView: View {
     var circle = false
 
     var body: some View {
-        let image = AsyncImage(url: url) { phase in
-            if let image = phase.image {
-                image.resizable().scaledToFill()
-            } else {
-                Rectangle()
-                    .fill(.quaternary)
-                    .overlay {
-                        Image(systemName: circle ? "music.mic" : "music.note")
-                            .foregroundStyle(.secondary)
-                    }
-            }
+        let image = RemoteImage(url: url) {
+            Rectangle()
+                .fill(.quaternary)
+                .overlay {
+                    Image(systemName: circle ? "music.mic" : "music.note")
+                        .foregroundStyle(.secondary)
+                }
         }
         Group {
             if let size {

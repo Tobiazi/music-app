@@ -181,6 +181,16 @@ private struct AppearanceSettingsView: View {
             } footer: {
                 Text("Album, playlist and artist pages and the Home tiles take their background colour from the cover. Now Playing is always dark.")
             }
+
+            Section {
+                Picker("Changing tabs", selection: $settings.tabHaptics) {
+                    ForEach(TabHaptics.allCases) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Haptics")
+            } footer: {
+                Text("Once taps when the tab changes. Twice taps when your finger reaches the other tab or swipes onto the other page, and again when the page settles.")
+            }
         }
         .navigationTitle("Appearance")
     }

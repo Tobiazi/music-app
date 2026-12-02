@@ -54,6 +54,26 @@ enum LockScreenLyricsStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// The haptic tap when changing tabs.
+enum TabHaptics: String, CaseIterable, Identifiable {
+    case off
+    /// One tap when the tab changes.
+    case once
+    /// A tap when the finger reaches the other tab or swipes onto the other
+    /// page, and another when the page settles.
+    case twice
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .once: "Once"
+        case .twice: "Twice"
+        }
+    }
+}
+
 /// User settings, stored in UserDefaults.
 @MainActor
 @Observable
@@ -86,6 +106,10 @@ final class AppSettings {
     /// Tints detail pages and Home tiles with colours from the cover art.
     var tintsFromArtwork: Bool {
         didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
+    }
+
+    var tabHaptics: TabHaptics {
+        didSet { defaults.set(tabHaptics.rawValue, forKey: Keys.tabHaptics) }
     }
 
     /// The quality of downloaded tracks.
@@ -136,6 +160,7 @@ final class AppSettings {
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let downloadQuality = "downloads.quality"
+        static let tabHaptics = "haptics.tabs"
         static let downloadsOnMobileData = "downloads.mobileData"
         static let crossfadeSeconds = "playback.crossfadeSeconds"
         static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
@@ -150,6 +175,7 @@ final class AppSettings {
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
+        tabHaptics = defaults.string(forKey: Keys.tabHaptics).flatMap(TabHaptics.init) ?? .once
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap { StreamQuality(rawValue: $0) } ?? .lossless
         downloadsOnMobileData = defaults.bool(forKey: Keys.downloadsOnMobileData)
         // Off until chosen in Settings. The on and off switch of 0.4 is ignored.

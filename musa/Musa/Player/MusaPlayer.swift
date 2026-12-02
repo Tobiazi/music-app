@@ -1085,8 +1085,7 @@ final class MusaPlayer {
         guard let url = track.coverURL(width: 640) else { return }
         let trackID = track.id
         Task { [weak self] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: data),
+            guard let image = await ImageStore.shared.image(for: url),
                   let self, self.artworkTrackID == trackID
             else { return }
             self.artwork = Self.makeArtwork(image)

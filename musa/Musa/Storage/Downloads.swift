@@ -157,6 +157,7 @@ final class DownloadStore {
         } else {
             collections.insert(DownloadedCollection(kind: kind, itemID: id, name: name, cover: cover, trackIDs: ids, addedAt: Date()), at: 0)
         }
+        Task { await Self.saveCovers([cover?.url(width: 160), cover?.url(width: 320), cover?.url(width: 1080)]) }
         for track in playable where self.tracks[track.id] == nil {
             enqueue(track, isSingle: false)
         }
@@ -245,6 +246,7 @@ final class DownloadStore {
                 return
             }
             active[track.id] = nil
+            await Self.saveCovers([track.coverURL(width: 160), track.coverURL(width: 640), track.coverURL(width: 1080)])
             tracks[track.id] = DownloadedTrack(
                 track: track, fileName: fileName, bytes: bytes, formats: stream.formats,
                 downloadedAt: Date(), isSingle: isSingle || singleRequests.contains(track.id)
@@ -299,6 +301,13 @@ final class DownloadStore {
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: partial, to: destination)
         return written
+    }
+
+    /// The covers that rows, Now Playing and the lock screen ask for.
+    nonisolated private static func saveCovers(_ urls: [URL?]) async {
+        for url in Set(urls.compactMap { $0 }) {
+            await ImageStore.save(url)
+        }
     }
 
     nonisolated private static func uris(in playlist: String, relativeTo base: URL) -> [URL] {
@@ -364,6 +373,7 @@ final class DownloadStore {
         failedTracks.removeAll()
         for id in Array(tracks.keys) { deleteFile(of: id) }
         collections.removeAll()
+        ImageStore.removeSavedCovers()
         save()
     }
 

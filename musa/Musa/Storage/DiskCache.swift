@@ -28,7 +28,7 @@ enum DiskCache {
         try? FileManager.default.removeItem(at: url(for: key))
     }
 
-    /// AsyncImage loads covers through URLSession.shared, so a bigger shared
+    /// ImageStore loads covers through URLSession.shared, so a bigger shared
     /// URLCache keeps covers on the phone. The default holds only 10 MB.
     static func configureImageCache() {
         URLCache.shared = URLCache(memoryCapacity: 64 * 1024 * 1024, diskCapacity: 500 * 1024 * 1024, directory: imagesFolder)

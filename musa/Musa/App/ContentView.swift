@@ -1,4 +1,6 @@
+import Combine
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @Environment(TidalAuth.self) private var auth
@@ -21,10 +23,17 @@ struct ContentView: View {
 private struct MainView: View {
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
+    @Environment(AppSettings.self) private var settings
+    /// Counters that trigger the tab haptics. See `TabHaptics`.
+    @State private var swipeTick = 0
+    @State private var landTick = 0
+    @State private var landedTab: AppTab = .home
     @State private var scrolledTab: AppTab? = .home
     /// The height of the mini player and tab bar. Every page's scroll views
     /// get this much room at the bottom, so nothing ends up behind them.
     @State private var dockHeight: CGFloat = 140
+    /// The dock hides while the keyboard is up, as if the keyboard covered it.
+    @State private var keyboardIsShown = false
 
     var body: some View {
         @Bindable var navigation = navigation
@@ -57,11 +66,32 @@ private struct MainView: View {
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
             // The keyboard covers the dock instead of pushing it up.
             .ignoresSafeArea(.keyboard, edges: .bottom)
+            .opacity(keyboardIsShown ? 0 : 1)
+            .allowsHitTesting(!keyboardIsShown)
+            .animation(.easeOut(duration: 0.2), value: keyboardIsShown)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            keyboardIsShown = true
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardIsShown = false
         }
         .overlay(alignment: .top) { ToastView() }
         .onChange(of: scrolledTab) { _, new in
-            if let new, new != navigation.tab { navigation.tab = new }
+            if let new, new != navigation.tab {
+                navigation.tab = new
+                swipeTick += 1
+            }
         }
+        .onScrollPhaseChange { _, phase in
+            if phase == .idle, navigation.tab != landedTab {
+                landedTab = navigation.tab
+                landTick += 1
+            }
+        }
+        .sensoryFeedback(.selection, trigger: navigation.tab) { _, _ in settings.tabHaptics == .once }
+        .sensoryFeedback(.selection, trigger: swipeTick) { _, _ in settings.tabHaptics == .twice }
+        .sensoryFeedback(.selection, trigger: landTick) { _, _ in settings.tabHaptics == .twice }
         .onChange(of: navigation.tab) { _, new in
             if scrolledTab != new {
                 withAnimation(.snappy) { scrolledTab = new }
@@ -112,6 +142,7 @@ private struct MainView: View {
 /// Tapping the open tab again goes back to its first screen.
 private struct MusaTabBar: View {
     @Environment(AppNavigation.self) private var navigation
+    @Environment(AppSettings.self) private var settings
     @Namespace private var selection
     /// The tab under the finger while the bar is pressed.
     @State private var pressed: AppTab?
@@ -166,7 +197,10 @@ private struct MusaTabBar: View {
         .scaleEffect(pressed == nil ? 1 : 1.04)
         .animation(.spring(response: 0.3, dampingFraction: 0.65), value: pressed == nil)
         .glassEffect(.regular.interactive(), in: .capsule)
-        .sensoryFeedback(.selection, trigger: pressed)
+        // Only for "Twice": a tap when the finger reaches another tab.
+        .sensoryFeedback(.selection, trigger: pressed) { _, new in
+            settings.tabHaptics == .twice && new != nil && new != navigation.tab
+        }
     }
 
     private func tab(at x: CGFloat) -> AppTab {

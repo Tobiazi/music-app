@@ -53,21 +53,23 @@ struct NowPlayingView: View {
                 GlassIconButton(systemImage: "list.bullet", label: "Queue") { showsQueue = true }
             }
 
-            Group {
-                if showsLyrics {
-                    LyricsPanel()
-                } else {
-                    ArtworkView(url: track.coverURL(width: 1080))
-                        .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
-                        .scaleEffect(player.isPlaying ? 1 : 0.9)
-                        .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
-                }
-            }
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 22)
+            if showsLyrics {
+                // The lyrics fill the space down to the title, with no gap.
+                LyricsPanel()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, 12)
+                    .padding(.bottom, 8)
+            } else {
+                ArtworkView(url: track.coverURL(width: 1080))
+                    .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
+                    .scaleEffect(player.isPlaying ? 1 : 0.9)
+                    .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 22)
 
-            Spacer(minLength: 12)
+                Spacer(minLength: 12)
+            }
 
             HStack(alignment: .center, spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -195,7 +197,8 @@ private struct LyricsPanel: View {
                 } else {
                     ScrollView {
                         Text(lyrics.lyrics?.text ?? "")
-                            .font(.title3.weight(.semibold))
+                            .font(Self.lineFont)
+                            .lineSpacing(6)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -208,23 +211,27 @@ private struct LyricsPanel: View {
         }
     }
 
+    static let lineFont = Font.system(size: 26, weight: .bold)
+
     private func synced(_ found: Lyrics) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(found.lines) { line in
                         let isCurrent = line.id == lyrics.currentIndex
+                        // Plain bold system text that only changes brightness,
+                        // since scaling text makes it look soft.
                         Text(line.text.isEmpty ? "♪" : line.text)
-                            .font(.title3.bold())
-                            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.38))
-                            .scaleEffect(isCurrent ? 1.03 : 1, anchor: .leading)
+                            .font(Self.lineFont)
+                            .lineSpacing(2)
+                            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.32))
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .contentShape(Rectangle())
                             .onTapGesture { player.seek(to: lyrics.position(of: line)) }
                             .id(line.id)
                     }
                 }
-                .padding(.vertical, 80)
+                .padding(.vertical, 40)
                 .animation(.easeInOut(duration: 0.25), value: lyrics.currentIndex)
             }
             .scrollIndicators(.hidden)
@@ -290,13 +297,7 @@ private struct NowPlayingBackground: View {
         // so its scaled-to-fill size stays inside the screen.
         Color.black
             .overlay {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.clear
-                    }
-                }
+                RemoteImage(url: url) { Color.clear }
                 .blur(radius: 70)
                 .saturation(1.4)
                 .opacity(0.9)
