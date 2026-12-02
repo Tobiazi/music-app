@@ -1,0 +1,57 @@
+name: Musa iOS
+
+on:
+  push:
+    tags: ["musa-v*"]
+    branches: [main]
+    paths: ["musa/**", ".github/workflows/ios.yml"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, for example 0.1.0"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pick version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then V="$INPUT_VERSION"
+          elif [[ "$GITHUB_REF" == refs/tags/musa-v* ]]; then V="${GITHUB_REF_NAME#musa-v}"
+          else V="0.0.0"; fi
+          echo "VERSION=$V" >> "$GITHUB_ENV"
+          echo "BUILD=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Build IPA
+        run: musa/scripts/build_ipa.sh "$VERSION" "$BUILD"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Musa-${{ env.VERSION }}-${{ env.BUILD }}
+          path: musa/build/Musa-*.ipa
+          retention-days: 14
+
+      # Pushes to main only check that the app builds. Tags and manual runs publish.
+      - name: Publish to musa-releases
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/musa-v')
+        env:
+          RELEASES_DEPLOY_KEY: ${{ secrets.RELEASES_DEPLOY_KEY }}
+        run: musa/scripts/publish.sh
