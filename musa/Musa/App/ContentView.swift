@@ -230,7 +230,7 @@ private struct MiniPlayerView: View {
                 Button {
                     if let artist = entry.track.artists.first { navigation.open(.artist(artist)) }
                 } label: {
-                    ArtworkView(url: entry.track.coverURL(width: 160), size: 48, circle: true)
+                    SpinningCover(url: entry.track.coverURL(width: 160), isPlaying: player.isPlaying && !player.isBuffering)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open \(entry.track.artists.first?.name ?? "the artist")")
@@ -358,6 +358,53 @@ private struct MiniScrubber: View {
         // A strip along the bottom edge, low enough to leave the buttons their taps.
         .frame(height: 16)
         .sensoryFeedback(.selection, trigger: position == nil)
+    }
+}
+
+/// The mini player's round cover. With the setting on, it turns like a CD
+/// while music plays, stops where it is on pause and goes on from there.
+private struct SpinningCover: View {
+    let url: URL?
+    let isPlaying: Bool
+
+    @Environment(AppSettings.self) private var settings
+    /// The angle at the last pause, and when the current turn started.
+    @State private var restingAngle: Double = 0
+    @State private var spinningSince: Date?
+
+    /// One turn every 8 seconds.
+    private let degreesPerSecond = 45.0
+
+    var body: some View {
+        let spins = settings.spinsMiniCover
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !(spins && isPlaying))) { context in
+            ArtworkView(url: url, size: 48, circle: true)
+                .overlay {
+                    if spins {
+                        // The hole in the middle of a CD.
+                        Circle()
+                            .fill(.black.opacity(0.55))
+                            .frame(width: 9, height: 9)
+                            .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
+                    }
+                }
+                .rotationEffect(.degrees(spins ? angle(at: context.date) : 0))
+        }
+        .onChange(of: isPlaying && spins, initial: true) { _, turning in
+            let now = Date()
+            if turning {
+                spinningSince = now
+            } else {
+                restingAngle = angle(at: now)
+                spinningSince = nil
+            }
+        }
+    }
+
+    private func angle(at date: Date) -> Double {
+        guard let spinningSince else { return restingAngle }
+        return (restingAngle + date.timeIntervalSince(spinningSince) * degreesPerSecond)
+            .truncatingRemainder(dividingBy: 360)
     }
 }
 

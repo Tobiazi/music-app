@@ -108,6 +108,11 @@ final class AppSettings {
         didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
     }
 
+    /// The mini player's round cover turns like a CD while music plays.
+    var spinsMiniCover: Bool {
+        didSet { defaults.set(spinsMiniCover, forKey: Keys.spinsMiniCover) }
+    }
+
     var tabHaptics: TabHaptics {
         didSet { defaults.set(tabHaptics.rawValue, forKey: Keys.tabHaptics) }
     }
@@ -161,6 +166,7 @@ final class AppSettings {
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let downloadQuality = "downloads.quality"
         static let tabHaptics = "haptics.tabs"
+        static let spinsMiniCover = "appearance.spinsMiniCover"
         static let downloadsOnMobileData = "downloads.mobileData"
         static let crossfadeSeconds = "playback.crossfadeSeconds"
         static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
@@ -175,6 +181,7 @@ final class AppSettings {
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
+        spinsMiniCover = defaults.bool(forKey: Keys.spinsMiniCover)
         tabHaptics = defaults.string(forKey: Keys.tabHaptics).flatMap(TabHaptics.init) ?? .once
         downloadQuality = defaults.string(forKey: Keys.downloadQuality).flatMap { StreamQuality(rawValue: $0) } ?? .lossless
         downloadsOnMobileData = defaults.bool(forKey: Keys.downloadsOnMobileData)

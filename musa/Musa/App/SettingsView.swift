@@ -176,10 +176,11 @@ private struct AppearanceSettingsView: View {
                 }
                 .pickerStyle(.segmented)
                 Toggle("Colours from cover art", isOn: $settings.tintsFromArtwork)
+                Toggle("Spin the mini player cover", isOn: $settings.spinsMiniCover)
             } header: {
                 Text("Look")
             } footer: {
-                Text("Album, playlist and artist pages and the Home tiles take their background colour from the cover. Now Playing is always dark.")
+                Text("Album, playlist and artist pages and the Home tiles take their background colour from the cover. Now Playing is always dark. The mini player's cover can turn like a CD while music plays.")
             }
 
             Section {
