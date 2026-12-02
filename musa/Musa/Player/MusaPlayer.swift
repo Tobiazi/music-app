@@ -57,6 +57,11 @@ final class MusaPlayer {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
     @ObservationIgnored private var artworkTrackID: String?
+    /// The blurred cover that lyric artwork is drawn on, for `artworkTrackID`.
+    @ObservationIgnored private var lyricBackground: UIImage?
+    /// The artwork with the current lyric lines. Shown in place of the cover.
+    @ObservationIgnored private var lyricArtwork: MPMediaItemArtwork?
+    @ObservationIgnored private var lyricLines: (current: String, next: String?)?
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var lastRecoveryAt: Date?
     @ObservationIgnored private var isSeeking = false
@@ -206,6 +211,22 @@ final class MusaPlayer {
         lockScreenLine = line
         guard let track = queue.current?.track, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPMediaItemPropertyArtist] = line ?? track.artistNames
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    /// Draws the lyric lines over the blurred cover and shows that as the
+    /// lock screen artwork. Nil shows the cover again.
+    func setLockScreenLyrics(current: String?, next: String?) {
+        if lyricLines?.current == current, lyricLines?.next == next { return }
+        if lyricLines == nil, current == nil { return }
+        lyricLines = current.map { ($0, next) }
+        if let current {
+            lyricArtwork = Self.makeLyricArtwork(background: lyricBackground, current: current, next: next)
+        } else {
+            lyricArtwork = nil
+        }
+        guard queue.current != nil, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPMediaItemPropertyArtwork] = lyricArtwork ?? (artworkTrackID == queue.current?.track.id ? artwork : nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
@@ -1032,7 +1053,11 @@ final class MusaPlayer {
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if let album = track.album { info[MPMediaItemPropertyAlbumTitle] = album.title }
-        if let artwork, artworkTrackID == track.id { info[MPMediaItemPropertyArtwork] = artwork }
+        if let lyricArtwork {
+            info[MPMediaItemPropertyArtwork] = lyricArtwork
+        } else if let artwork, artworkTrackID == track.id {
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
         if let index = queue.currentIndex {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.entries.count
@@ -1044,6 +1069,9 @@ final class MusaPlayer {
         guard artworkTrackID != track.id else { return }
         artworkTrackID = track.id
         artwork = nil
+        lyricBackground = nil
+        lyricArtwork = nil
+        lyricLines = nil
         guard let url = track.coverURL(width: 640) else { return }
         let trackID = track.id
         Task { [weak self] in
@@ -1053,12 +1081,27 @@ final class MusaPlayer {
             else { return }
             self.artwork = Self.makeArtwork(image)
             self.updateNowPlaying()
+            let background = await Task.detached(priority: .utility) { LyricArtwork.background(from: image) }.value
+            guard self.artworkTrackID == trackID else { return }
+            self.lyricBackground = background
+            // Lines that arrived before the blurred cover get it now.
+            if let lines = self.lyricLines {
+                self.lyricLines = nil
+                self.setLockScreenLyrics(current: lines.current, next: lines.next)
+            }
         }
     }
 
     /// Nonisolated, because the system calls the image handler off the main thread.
     nonisolated private static func makeArtwork(_ image: UIImage) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    /// The system asks for the size it shows, so the lines are drawn at that size.
+    nonisolated private static func makeLyricArtwork(background: UIImage?, current: String, next: String?) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: CGSize(width: 1200, height: 1200)) { size in
+            LyricArtwork.render(background: background, current: current, next: next, size: size)
+        }
     }
 }
 

@@ -34,6 +34,26 @@ enum ReportEndpoint: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// How the lock screen shows the line being sung.
+enum LockScreenLyricsStyle: String, CaseIterable, Identifiable {
+    case off
+    /// The line replaces the artist names under the title.
+    case line
+    /// The line and the next one are drawn over the blurred cover, which
+    /// becomes the lock screen's artwork.
+    case artwork
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .line: "Under the title"
+        case .artwork: "As the artwork"
+        }
+    }
+}
+
 /// User settings, stored in UserDefaults.
 @MainActor
 @Observable
@@ -68,9 +88,8 @@ final class AppSettings {
         didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
     }
 
-    /// Shows the current lyric line on the lock screen instead of the artist names.
-    var lyricsOnLockScreen: Bool {
-        didSet { defaults.set(lyricsOnLockScreen, forKey: Keys.lyricsOnLockScreen) }
+    var lockScreenLyrics: LockScreenLyricsStyle {
+        didSet { defaults.set(lockScreenLyrics.rawValue, forKey: Keys.lockScreenLyrics) }
     }
 
     /// Seconds that the end of one track overlaps the start of the next. 0 is off.
@@ -106,6 +125,7 @@ final class AppSettings {
         static let appearance = "appearance.mode"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lyricsOnLockScreen = "lyrics.lockScreen"
+        static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let crossfadeSeconds = "playback.crossfadeSeconds"
         static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
     }
@@ -119,7 +139,12 @@ final class AppSettings {
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
-        lyricsOnLockScreen = defaults.object(forKey: Keys.lyricsOnLockScreen) as? Bool ?? true
+        if let style = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) {
+            lockScreenLyrics = style
+        } else {
+            // 0.4 had an on and off switch. Off stays off.
+            lockScreenLyrics = defaults.object(forKey: Keys.lyricsOnLockScreen) as? Bool == false ? .off : .artwork
+        }
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
         crossfadeWithinAlbums = defaults.bool(forKey: Keys.crossfadeWithinAlbums)
         if let data = defaults.data(forKey: Keys.artistOverrides),

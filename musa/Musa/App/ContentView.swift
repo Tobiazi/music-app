@@ -22,6 +22,9 @@ private struct MainView: View {
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
     @State private var scrolledTab: AppTab? = .home
+    /// The height of the mini player and tab bar. Every page's scroll views
+    /// get this much room at the bottom, so nothing ends up behind them.
+    @State private var dockHeight: CGFloat = 140
 
     var body: some View {
         @Bindable var navigation = navigation
@@ -29,6 +32,8 @@ private struct MainView: View {
             HStack(spacing: 0) {
                 ForEach(AppTab.allCases) { tab in
                     page(tab)
+                        .contentMargins(.bottom, dockHeight + 8, for: .scrollContent)
+                        .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
                         .containerRelativeFrame(.horizontal)
                         .id(tab)
                 }
@@ -40,13 +45,14 @@ private struct MainView: View {
         .scrollIndicators(.hidden)
         .scrollDisabled(!navigation.canSwipeTabs)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .overlay(alignment: .bottom) {
             VStack(spacing: 8) {
                 MiniPlayerView()
                 MusaTabBar()
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 2)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
         }
         .overlay(alignment: .top) { ToastView() }
         .onChange(of: scrolledTab) { _, new in
@@ -142,6 +148,8 @@ private struct MiniPlayerView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
     @State private var dragOffset: CGFloat = 0
+    /// The position while the bottom strip is dragged. Nil when not scrubbing.
+    @State private var scrubPosition: Double?
 
     var body: some View {
         if let entry = player.current {
@@ -153,6 +161,8 @@ private struct MiniPlayerView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open \(entry.track.artists.first?.name ?? "the artist")")
+                // The title slides under the cover when swiped right.
+                .zIndex(1)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(entry.track.displayTitle)
@@ -195,9 +205,8 @@ private struct MiniPlayerView: View {
             .padding(.trailing, 4)
             .frame(height: 66)
             .overlay(alignment: .bottom) {
-                MiniProgressBar()
+                MiniScrubber(position: $scrubPosition)
                     .padding(.horizontal, 22)
-                    .padding(.bottom, 3)
             }
             .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 24))
             .sensoryFeedback(.selection, trigger: entry.id)
@@ -217,7 +226,11 @@ private struct MiniPlayerView: View {
     }
 
     @ViewBuilder private var subtitle: some View {
-        if let error = player.errorMessage {
+        if let scrubPosition {
+            Text("\(formatTime(scrubPosition)) / \(formatTime(player.duration))")
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+        } else if let error = player.errorMessage {
             Text(error).foregroundStyle(.red)
         } else if player.isLoading || player.isBuffering {
             Text("Loading").foregroundStyle(.secondary)
@@ -227,18 +240,51 @@ private struct MiniPlayerView: View {
     }
 }
 
-/// A thin progress line, in its own view so only it redraws every half second.
-private struct MiniProgressBar: View {
+/// A thin progress line along the bottom of the mini player. Dragging
+/// sideways along the bottom edge scrubs, the same way as in Now Playing:
+/// the position moves with the finger from where it was, wherever the drag starts.
+/// In its own view so only it redraws every half second.
+private struct MiniScrubber: View {
     @Environment(MusaPlayer.self) private var player
+    @Binding var position: Double?
+    @State private var dragStart: Double?
 
     var body: some View {
-        let fraction = player.duration > 0 ? min(max(player.elapsed / player.duration, 0), 1) : 0
+        let duration = max(player.duration, 1)
+        let shown = position ?? min(player.elapsed, duration)
         GeometryReader { proxy in
-            Capsule()
-                .fill(.tint)
-                .frame(width: proxy.size.width * fraction, height: 2)
+            let width = max(proxy.size.width, 1)
+            ZStack(alignment: .leading) {
+                if position != nil {
+                    Capsule().fill(Color.primary.opacity(0.18))
+                }
+                Capsule()
+                    .fill(.tint)
+                    .frame(width: width * CGFloat(shown / duration))
+            }
+            .frame(height: position == nil ? 2 : 5)
+            .frame(maxHeight: .infinity, alignment: .bottom)
+            .padding(.bottom, position == nil ? 3 : 2)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 6)
+                    .onChanged { value in
+                        let start = dragStart ?? shown
+                        if dragStart == nil { dragStart = start }
+                        let delta = Double(value.translation.width / width) * duration
+                        position = min(max(start + delta, 0), duration)
+                    }
+                    .onEnded { _ in
+                        if let target = position { player.seek(to: target) }
+                        position = nil
+                        dragStart = nil
+                    }
+            )
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: position == nil)
         }
-        .frame(height: 2)
+        // A strip along the bottom edge, low enough to leave the buttons their taps.
+        .frame(height: 16)
+        .sensoryFeedback(.selection, trigger: position == nil)
     }
 }
 

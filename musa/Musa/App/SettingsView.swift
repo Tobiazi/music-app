@@ -243,11 +243,13 @@ private struct PlaybackSettingsView: View {
             }
 
             Section {
-                Toggle("Lyrics on the lock screen", isOn: $settings.lyricsOnLockScreen)
+                Picker("On the lock screen", selection: $settings.lockScreenLyrics) {
+                    ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
+                }
             } header: {
                 Text("Lyrics")
             } footer: {
-                Text("The lock screen and Control Center show the current lyric line under the title, in place of the artist names, when the track has synced lyrics.")
+                Text("For tracks with synced lyrics. As the artwork, the line being sung and the next one are drawn over the blurred cover, which fills the lock screen. Under the title, the line takes the place of the artist names.")
             }
         }
         .navigationTitle("Playback")

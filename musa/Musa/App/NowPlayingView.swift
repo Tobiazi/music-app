@@ -149,14 +149,17 @@ struct NowPlayingView: View {
                 RoutePicker()
                     .frame(width: 32, height: 32)
             }
-            .padding(.top, 12)
+            .padding(.top, 8)
 
             StatusLine()
-                .padding(.top, 4)
+                .padding(.top, 2)
         }
         .padding(.horizontal, 20)
         .padding(.top, 12)
-        .padding(.bottom, 6)
+        // The bottom row reaches into the home indicator's safe area, which
+        // moves the controls about 20 points lower than the safe area allows.
+        .padding(.bottom, 18)
+        .ignoresSafeArea(.container, edges: .bottom)
     }
 
     private func playingFrom(_ context: PlayContext) -> String {

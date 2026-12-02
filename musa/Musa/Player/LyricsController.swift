@@ -70,18 +70,38 @@ final class LyricsController {
 
         guard let lyrics, lyrics.isSynced else {
             if currentIndex != nil { currentIndex = nil }
-            player.setLockScreenLine(nil)
+            clearLockScreen()
             return
         }
         let index = lyrics.lineIndex(at: player.elapsed + offset)
         if index != currentIndex { currentIndex = index }
 
-        if settings.lyricsOnLockScreen, let index {
-            let text = lyrics.lines[index].text
-            player.setLockScreenLine(text.isEmpty ? "♪" : text)
-        } else {
-            player.setLockScreenLine(nil)
+        guard let index else {
+            clearLockScreen()
+            return
         }
+        let text = Self.shown(lyrics.lines[index].text)
+        switch settings.lockScreenLyrics {
+        case .off:
+            clearLockScreen()
+        case .line:
+            player.setLockScreenLyrics(current: nil, next: nil)
+            player.setLockScreenLine(text)
+        case .artwork:
+            player.setLockScreenLine(nil)
+            let next = lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil
+            player.setLockScreenLyrics(current: text, next: next)
+        }
+    }
+
+    /// An empty line is a pause in the singing.
+    private static func shown(_ text: String) -> String {
+        text.isEmpty ? "♪" : text
+    }
+
+    private func clearLockScreen() {
+        player.setLockScreenLine(nil)
+        player.setLockScreenLyrics(current: nil, next: nil)
     }
 
     private func trackChanged(to id: String?) {
@@ -89,7 +109,7 @@ final class LyricsController {
         currentIndex = nil
         lyrics = nil
         offset = id.flatMap { offsets[$0] } ?? 0
-        player.setLockScreenLine(nil)
+        clearLockScreen()
         loadTask?.cancel()
         guard let id else {
             state = .idle
