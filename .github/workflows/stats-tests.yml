@@ -1,0 +1,33 @@
+name: musa-stats tests
+
+on:
+  push:
+    paths:
+      - "musa-stats/**"
+      - ".github/workflows/stats-tests.yml"
+  pull_request:
+    paths:
+      - "musa-stats/**"
+      - ".github/workflows/stats-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: musa-stats
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.4.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: musa-stats/uv.lock
+
+      - name: Run tests
+        run: uv run --frozen pytest -q
