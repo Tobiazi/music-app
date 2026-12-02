@@ -303,9 +303,15 @@ private struct StatsServerSettingsView: View {
             }
 
             Section {
-                SecureField("Token", text: $connection.token)
+                TextField("Token", text: $connection.token)
+                    .font(.callout.monospaced())
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                    .keyboardType(.asciiCapable)
+                if !connection.token.isEmpty {
+                    LabeledContent("Length", value: "\(connection.token.count) characters")
+                        .foregroundStyle(connection.token.count == 43 ? Color.secondary : Color.orange)
+                }
                 Button(isTesting ? "Testing" : "Test connection") {
                     Task {
                         isTesting = true
@@ -320,7 +326,7 @@ private struct StatsServerSettingsView: View {
             } header: {
                 Text("Token")
             } footer: {
-                Text("The token is in token.txt next to server.py on the macbook. Musa needs it to send plays. Reading stats needs no token.")
+                Text("The token is in token.txt next to server.py on the macbook and has 43 characters. Musa needs it to send plays. Reading stats needs no token.")
             }
 
             Section {

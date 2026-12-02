@@ -10,6 +10,7 @@ enum StatsError: LocalizedError {
         switch self {
         case .notConfigured: "No musa-stats address is set. Add one in Settings, Stats server."
         case .noToken: "No musa-stats token is set. Add it in Settings, Stats server."
+        case .http(401, _): "musa-stats refused the token. It must match token.txt next to server.py on the macbook, which has 43 characters."
         case let .http(status, body): "musa-stats answered \(status): \(body.prefix(200))"
         }
     }
@@ -29,8 +30,13 @@ final class StatsConnection {
     }
 
     /// The upload token from token.txt on the server. Stored in the Keychain.
+    /// Spaces and line breaks are removed, since a pasted token often brings one along.
     var token: String {
-        didSet { Keychain.save(Data(token.utf8), account: Keys.token) }
+        didSet {
+            let clean = Self.clean(token)
+            if clean != token { token = clean }
+            Keychain.save(Data(token.utf8), account: Keys.token)
+        }
     }
 
     private(set) var activeBase: URL?
@@ -45,7 +51,11 @@ final class StatsConnection {
         let defaults = UserDefaults.standard
         homeAddress = defaults.string(forKey: Keys.home) ?? "http://192.168.1.72:5007"
         remoteAddress = defaults.string(forKey: Keys.remote) ?? "http://100.77.136.80:5007"
-        token = Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        token = Self.clean(Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? "")
+    }
+
+    private static func clean(_ text: String) -> String {
+        text.filter { !$0.isWhitespace }
     }
 
     /// The stats web page, at the address that answered last.
