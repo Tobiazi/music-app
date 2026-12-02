@@ -2,7 +2,7 @@
 
 Musa is a personal iOS Tidal player that logs every play. musa-stats is a Flask server on the macbook that stores the plays, computes statistics and shows them on a web page. Together they replace last.fm without sending listening data to a third party.
 
-Status, 2026-12-02: phases 1 to 3 are built. musa-stats runs on the macbook on port 5007. Musa 0.2.0 has search, library, queue, gapless playback and the Tidal reporting settings, and is published to the SideStore source but not yet tested on the phone. Next: phase 4, logging plays from Musa to musa-stats.
+Status, 2026-12-02: phases 1 to 3 are built. musa-stats runs on the macbook on port 5007. Musa 0.2.1 has search, library, queue, gapless playback and the Tidal reporting settings. It launches and runs on the phone; the full phase 3 test list is not yet confirmed. Next: phase 4, logging plays from Musa to musa-stats.
 
 ## Decisions so far
 
