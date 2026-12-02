@@ -124,7 +124,6 @@ final class AppSettings {
         static let theme = "appearance.theme"
         static let appearance = "appearance.mode"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
-        static let lyricsOnLockScreen = "lyrics.lockScreen"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let crossfadeSeconds = "playback.crossfadeSeconds"
         static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
@@ -139,12 +138,8 @@ final class AppSettings {
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
-        if let style = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) {
-            lockScreenLyrics = style
-        } else {
-            // 0.4 had an on and off switch. Off stays off.
-            lockScreenLyrics = defaults.object(forKey: Keys.lyricsOnLockScreen) as? Bool == false ? .off : .artwork
-        }
+        // Off until chosen in Settings. The on and off switch of 0.4 is ignored.
+        lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
         crossfadeWithinAlbums = defaults.bool(forKey: Keys.crossfadeWithinAlbums)
         if let data = defaults.data(forKey: Keys.artistOverrides),
