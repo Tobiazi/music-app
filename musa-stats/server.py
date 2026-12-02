@@ -1,0 +1,189 @@
+"""musa-stats: stores Musa's plays, serves the stats API and the stats page.
+
+Clients keep their own queue and POST batches whenever the server is
+reachable. Every play has a client-generated id, so a resent batch is
+harmless. The API format is in API.md.
+
+Env:
+  MUSA_DB     SQLite path (default: ./musa-stats.db)
+  MUSA_TOKEN  API token for POST /api/plays. If unset, read from ./token.txt,
+              which the server creates with mode 0600 on first run.
+  MUSA_PORT   default 5007
+  MUSA_ALLOW  comma-separated networks that may read stats, default
+              192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128
+"""
+import ipaddress
+import json
+import os
+import secrets
+from datetime import datetime
+from pathlib import Path
+
+from flask import Flask, abort, g, jsonify, render_template, request
+from werkzeug.exceptions import HTTPException
+
+import db
+import stats
+
+HERE = Path(__file__).resolve().parent
+DEFAULT_ALLOW = "192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128"
+
+
+def load_token():
+    token = os.environ.get("MUSA_TOKEN")
+    if token:
+        return token
+    path = HERE / "token.txt"
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(secrets.token_urlsafe(32) + "\n")
+        print(f"Created API token in {path}")
+    return path.read_text().strip()
+
+
+def parse_networks(spec):
+    return [ipaddress.ip_network(n.strip()) for n in spec.split(",") if n.strip()]
+
+
+def address_allowed(addr, networks):
+    try:
+        ip = ipaddress.ip_address(addr or "")
+    except ValueError:
+        return False
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return any(ip.version == n.version and ip in n for n in networks)
+
+
+def view_scripts():
+    """Every view type in static/views/, so a new file there is loaded by the pages."""
+    return sorted(p.name for p in (HERE / "static" / "views").glob("*.js"))
+
+
+def create_app(db_path=None, token=None, today=None, allow=None):
+    """Build the app. Tests pass their own database, token, date and networks."""
+    app = Flask(__name__)
+    app.json.sort_keys = False
+    app.json.ensure_ascii = False
+    db_path = str(db_path or os.environ.get("MUSA_DB") or HERE / "musa-stats.db")
+    token = token or load_token()
+    networks = parse_networks(allow or os.environ.get("MUSA_ALLOW") or DEFAULT_ALLOW)
+    today = today or db.local_today
+    db.init_db(db_path)
+
+    def conn():
+        if "db" not in g:
+            g.db = db.connect(db_path)
+        return g.db
+
+    @app.teardown_appcontext
+    def close_db(_exc):
+        c = g.pop("db", None)
+        if c is not None:
+            c.close()
+
+    @app.before_request
+    def check_access():
+        if request.endpoint == "health":
+            return
+        if request.method == "POST" and request.endpoint == "submit_plays":
+            auth = request.headers.get("Authorization", "")
+            if not secrets.compare_digest(auth.encode(), f"Bearer {token}".encode()):
+                abort(401, description="missing or invalid token")
+            return
+        if not address_allowed(request.remote_addr, networks):
+            abort(403, description="only the home network and the tailnet can read stats")
+
+    @app.errorhandler(HTTPException)
+    def http_error(error):
+        return jsonify(error=error.description), error.code
+
+    @app.route("/health")
+    def health():
+        return jsonify(ok=True)
+
+    @app.route("/api/plays", methods=["POST"])
+    def submit_plays():
+        body = request.get_json(silent=True)
+        plays = body.get("plays") if isinstance(body, dict) else None
+        try:
+            stored = db.ingest(conn(), plays)
+        except ValueError as e:
+            abort(400, description=str(e))
+        # The client deletes exactly these ids from its queue.
+        return jsonify(stored=stored)
+
+    @app.route("/api/plays", methods=["GET"])
+    def recent_plays():
+        try:
+            limit = min(max(int(request.args.get("limit", 50)), 1), 500)
+            before = float(request.args["before"]) if request.args.get("before") else None
+        except ValueError:
+            abort(400, description="limit must be an integer and before a number of Unix seconds")
+        rows = conn().execute(
+            f"""SELECT p.id, p.started_at, p.ended_at, p.local_date, p.ms_played, p.duration_ms,
+                       p.end_reason, p.is_listen, p.is_skip, p.track_id,
+                       COALESCE(t.title, p.track_id) AS title, t.version, t.artist_names,
+                       t.album_id, al.title AS album_title, al.image,
+                       p.source, p.device, p.quality, p.output_route, p.network, p.context
+                FROM all_plays p
+                LEFT JOIN tracks t ON t.id = p.track_id
+                LEFT JOIN albums al ON al.id = t.album_id
+                {'WHERE p.started_at < ?' if before is not None else ''}
+                ORDER BY p.started_at DESC, p.id LIMIT ?""",
+            [*([before] if before is not None else []), limit],
+        ).fetchall()
+        items = []
+        for r in rows:
+            item = dict(r)
+            item["local_time"] = datetime.fromtimestamp(item["started_at"], db.TZ).strftime("%H:%M")
+            item["is_listen"], item["is_skip"] = bool(item["is_listen"]), bool(item["is_skip"])
+            for key in ("artist_names", "context"):
+                if item[key]:
+                    item[key] = json.loads(item[key])
+            items.append(item)
+        next_before = items[-1]["started_at"] if len(items) == limit else None
+        return jsonify(tz=db.TZ_NAME, items=items, next_before=next_before)
+
+    @app.route("/api/stats")
+    def catalog():
+        return jsonify(
+            tz=db.TZ_NAME,
+            shared_params={
+                "period": {"type": "string", "choices": stats.core.PERIOD_NAMES,
+                           "default": "30d, or all for the detail endpoints"},
+                "from": {"type": "date", "description": "YYYY-MM-DD, instead of period"},
+                "to": {"type": "date", "description": "YYYY-MM-DD, instead of period"},
+                "count": {"type": "string", "choices": stats.core.COUNT_MODES, "default": "listens"},
+            },
+            endpoints=[st.catalog() for st in stats.REGISTRY.values()],
+        )
+
+    def add_stat_routes(st):
+        def api(**path_values):
+            try:
+                body = stats.run(st, conn(), request.args, path_values, today())
+            except stats.ParamError as e:
+                abort(400, description=str(e))
+            return jsonify(body)
+
+        def page(**path_values):
+            return render_template("view.html", stat=st.catalog(), scripts=view_scripts())
+
+        app.add_url_rule(f"/api/stats/{st.name}", f"stat:{st.name}", api)
+        app.add_url_rule(f"/views/{st.name}", f"view:{st.name}", page)
+
+    for st in stats.REGISTRY.values():
+        add_stat_routes(st)
+
+    @app.route("/")
+    def index():
+        return render_template("index.html", scripts=view_scripts())
+
+    return app
+
+
+if __name__ == "__main__":
+    port = int(os.environ.get("MUSA_PORT", 5007))
+    create_app().run(host="0.0.0.0", port=port, threaded=True)

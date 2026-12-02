@@ -11,3 +11,4 @@ __pycache__/
 *.db
 *.db-*
 token.txt
+.pytest_cache/
