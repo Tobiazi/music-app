@@ -1,5 +1,7 @@
 import Foundation
 
+/// `one` means repeat once: the current track plays one more time, then
+/// repeat switches back to off and the queue continues.
 enum RepeatMode: String, CaseIterable, Codable {
     case off, all, one
 
@@ -168,7 +170,7 @@ struct PlayQueue {
     // MARK: - Moving through the queue
 
     /// The index that plays after the current one. `automatic` is true when the
-    /// current track ended by itself, which is when repeat one replays it.
+    /// current track ended by itself, which is when repeat once replays it.
     func nextIndex(automatic: Bool) -> Int? {
         guard let currentIndex, !entries.isEmpty else { return nil }
         if automatic && repeatMode == .one { return currentIndex }

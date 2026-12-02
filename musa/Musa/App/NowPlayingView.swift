@@ -51,7 +51,7 @@ struct NowPlayingView: View {
                 Text(track.displayTitle)
                     .font(.title3.bold())
                     .multilineTextAlignment(.center)
-                    .lineLimit(2)
+                    .lineLimit(2, reservesSpace: true)
                 Menu {
                     ForEach(track.artists) { artist in
                         Button("Go to \(artist.name)") { navigation.open(.artist(artist)) }
@@ -61,12 +61,17 @@ struct NowPlayingView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                if let album = track.album {
-                    Button(album.title) { navigation.open(.album(album)) }
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                // An empty line stands in for a missing album, so the controls don't move.
+                Group {
+                    if let album = track.album {
+                        Button(album.title) { navigation.open(.album(album)) }
+                    } else {
+                        Text(" ")
+                    }
                 }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
             }
 
             Scrubber()
@@ -174,7 +179,7 @@ private struct Controls: View {
         switch player.repeatMode {
         case .off: "Repeat off"
         case .all: "Repeat all"
-        case .one: "Repeat one"
+        case .one: "Repeat once"
         }
     }
 }
@@ -202,23 +207,25 @@ private struct QualityBadge: View {
 private struct StatusLine: View {
     @Environment(MusaPlayer.self) private var player
 
+    /// Always two lines high, empty or not, so a message appearing or going
+    /// away doesn't move the rest of Now Playing.
     var body: some View {
-        Group {
-            if let error = player.errorMessage {
-                Text(error).foregroundStyle(.red)
-            } else if player.isLoading {
-                Text("Loading the stream")
-            } else if player.isBuffering {
-                Text("Buffering")
-            } else if let stream = player.stream, stream.presentation == "PREVIEW" {
-                Text("Tidal sent a 30-second preview (\(stream.previewReason ?? "no reason given")).")
-                    .foregroundStyle(.orange)
-            }
+        let (message, color) = status
+        Text(message ?? " ")
+            .font(.footnote)
+            .foregroundStyle(color)
+            .multilineTextAlignment(.center)
+            .lineLimit(2, reservesSpace: true)
+    }
+
+    private var status: (String?, Color) {
+        if let error = player.errorMessage { return (error, .red) }
+        if player.isLoading { return ("Loading the stream", .secondary) }
+        if player.isBuffering { return ("Buffering", .secondary) }
+        if let stream = player.stream, stream.presentation == "PREVIEW" {
+            return ("Tidal sent a 30-second preview (\(stream.previewReason ?? "no reason given")).", .orange)
         }
-        .font(.footnote)
-        .foregroundStyle(.secondary)
-        .multilineTextAlignment(.center)
-        .frame(minHeight: 20)
+        return (nil, .secondary)
     }
 }
 
@@ -304,6 +311,8 @@ private struct QueueRow: View {
                 Text("Queued")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
+                    .layoutPriority(1)
             }
         }
         .contentShape(Rectangle())

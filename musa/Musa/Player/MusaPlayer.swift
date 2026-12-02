@@ -670,6 +670,7 @@ final class MusaPlayer {
             endSession(reason: .finished, position: duration)
             if let index = queue.nextIndex(automatic: true), !(queue.repeatMode == .off && index == queue.currentIndex) {
                 // The next track wasn't prepared in time, so load it now.
+                if index == queue.currentIndex { useUpRepeatOnce() }
                 queue.setCurrent(index)
                 loadCurrent(at: 0, autoPlay: true)
             } else {
@@ -683,12 +684,19 @@ final class MusaPlayer {
         let id = ObjectIdentifier(item)
         guard id != session?.itemID, let next = prepared[id] else { return }
         // The queue player moved on by itself, so the previous track finished.
+        let isReplay = queue.current?.id == next.entry.id
         endSession(reason: .finished, position: duration)
         if let index = queue.index(of: next.entry.id) {
             queue.setCurrent(index)
         }
+        if isReplay { useUpRepeatOnce() }
         beginSession(next, startPosition: 0)
         prepareNext()
+    }
+
+    /// Repeat once has replayed the track, so the queue continues after this play.
+    private func useUpRepeatOnce() {
+        if queue.repeatMode == .one { queue.repeatMode = .off }
     }
 
     private func itemStatusChanged(id: ObjectIdentifier, status: AVPlayerItem.Status, message: String?, duration itemDuration: Double) {
