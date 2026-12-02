@@ -216,9 +216,18 @@ The Stats tab calls the musa-stats API and draws its own views with Swift Charts
 
 Settings stores the server URL and token in the Keychain. Default URL: `http://100.77.136.80:5007`. Musa sends to `http://192.168.1.72:5007` when it is on the home Wi-Fi. Info.plist needs a local network usage text and an App Transport Security exception for plain HTTP. Tailscale already encrypts the tailnet traffic. Later, `tailscale serve` can give the server an HTTPS name, which removes the exception.
 
+### Look
+
+Since 0.3.0, Musa follows the look of spoti.pw (github.com/skopevoj/spoti.pw), rebuilt from scratch with SwiftUI's iOS 26 Liquid Glass APIs. spoti.pw is under the PolyForm Strict licence, so none of its code is used, only the visual style.
+
+- A floating glass tab bar with Home, Search, Library and Settings. The mini player is the tab bar's bottom accessory.
+- Detail pages show the cover full width at the top, fading into a background tinted with the cover's colour.
+- Home shows the 6 albums and playlists played last, stored on the phone, then Tidal's mixes and parts of the collection.
+- The accent colour is Musa violet by default. Settings, Appearance offers other colours and a colour from the cover art, plus dark, system or light mode.
+
 ### Requirements
 
-- Minimum iOS 17. Swift Charts and the Observation framework need it, and only the iPhone 13 has to run the app.
+- Minimum iOS 26, for the Liquid Glass APIs. Only the iPhone 13, on iOS 26.5, has to run the app.
 - Swift packages: `tidal-sdk-ios` (Auth and TidalAPI modules) and GRDB for SQLite.
 
 ## Build and release
