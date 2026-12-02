@@ -150,7 +150,7 @@ final class DownloadStore {
             // Tracks taken out of a playlist leave the phone too, unless
             // something else still wants them.
             let stillWanted = Set(collections.flatMap(\.trackIDs))
-            for trackID in dropped where !stillWanted.contains(trackID) && tracks[trackID]?.isSingle != true {
+            for trackID in dropped where !stillWanted.contains(trackID) && self.tracks[trackID]?.isSingle != true {
                 cancel(trackID)
                 deleteFile(of: trackID)
             }
