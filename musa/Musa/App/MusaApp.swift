@@ -8,7 +8,7 @@ struct MusaApp: App {
     @State private var player: MusaPlayer
     @State private var reporter: TidalPlayReporter
     @State private var navigation = AppNavigation()
-    private let catalog: TidalCatalog
+    @State private var catalog: TidalCatalog
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -21,7 +21,7 @@ struct MusaApp: App {
         _network = State(initialValue: network)
         _player = State(initialValue: player)
         _reporter = State(initialValue: TidalPlayReporter(auth: auth, settings: settings, events: player.events))
-        catalog = TidalCatalog(auth: auth)
+        _catalog = State(initialValue: TidalCatalog(auth: auth))
     }
 
     var body: some Scene {
@@ -33,25 +33,10 @@ struct MusaApp: App {
                 .environment(player)
                 .environment(reporter)
                 .environment(navigation)
-                .environment(\.catalog, catalog)
+                .environment(catalog)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reporter.flush() }
         }
-    }
-}
-
-private struct CatalogKey: EnvironmentKey {
-    static let defaultValue: TidalCatalog? = nil
-}
-
-extension EnvironmentValues {
-    /// The v2 API client. Set once in MusaApp.
-    var catalog: TidalCatalog {
-        get {
-            guard let catalog = self[CatalogKey.self] else { fatalError("The catalog isn't in the environment.") }
-            return catalog
-        }
-        set { self[CatalogKey.self] = newValue }
     }
 }

@@ -28,7 +28,7 @@ private struct DetailHeader<Subtitle: View>: View {
 struct AlbumView: View {
     let summary: AlbumRef
 
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
     @State private var album: Album?
@@ -151,7 +151,7 @@ private extension Track {
 struct ArtistView: View {
     let summary: ArtistRef
 
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
     @Environment(AppSettings.self) private var settings
     @State private var artist: Artist?
@@ -265,7 +265,7 @@ struct ArtistView: View {
 struct PlaylistView: View {
     let summary: Playlist
 
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
     @State private var playlist: Playlist?
     @State private var loader: PagedLoader<Track>

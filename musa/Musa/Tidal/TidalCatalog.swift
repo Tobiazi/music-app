@@ -1,7 +1,9 @@
 import Foundation
+import Observation
 
 /// Search, favorites and detail pages from the v2 API, read with the logged-in user's token.
 @MainActor
+@Observable
 final class TidalCatalog {
     private let auth: TidalAuth
 

@@ -13,7 +13,7 @@ struct LibraryView: View {
 }
 
 struct FavoriteTracksView: View {
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
     @State private var loader = PagedLoader<Track> { catalog, cursor in
         try await catalog.favoriteTracks(cursor: cursor)
@@ -54,7 +54,7 @@ struct FavoriteTracksView: View {
 }
 
 struct FavoriteAlbumsView: View {
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @State private var loader = PagedLoader<Album> { catalog, cursor in
         try await catalog.favoriteAlbums(cursor: cursor)
     }
@@ -76,7 +76,7 @@ struct FavoriteAlbumsView: View {
 }
 
 struct FavoriteArtistsView: View {
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @State private var loader = PagedLoader<Artist> { catalog, cursor in
         try await catalog.favoriteArtists(cursor: cursor)
     }
@@ -99,7 +99,7 @@ struct FavoriteArtistsView: View {
 
 /// The user's own playlists and the favorited ones, in two sections.
 struct PlaylistsView: View {
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @State private var loader = PagedLoader<Playlist> { catalog, cursor in
         try await catalog.collectionPlaylists(cursor: cursor)
     }

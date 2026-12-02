@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct SearchView: View {
-    @Environment(\.catalog) private var catalog
+    @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
     @State private var query = ""
     @State private var results = SearchResults()
