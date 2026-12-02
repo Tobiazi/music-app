@@ -97,6 +97,7 @@ struct SearchView: View {
         }
         .listStyle(.plain)
         .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tracks, albums, artists")
         .autocorrectionDisabled()
         .onSubmit(of: .search) { history.add(trimmedQuery) }
@@ -105,6 +106,11 @@ struct SearchView: View {
         }
         .onChange(of: trimmedQuery.isEmpty, initial: true) { _, isEmpty in
             navigation.searchLocksPaging = !isEmpty
+        }
+        // Opening a result keeps the search in the history. A tap gesture on
+        // the rows did this before, but it took the taps from the links.
+        .onChange(of: navigation.searchPath.count) { old, new in
+            if new > old, !resultsQuery.isEmpty { history.add(resultsQuery) }
         }
     }
 
@@ -121,17 +127,14 @@ struct SearchView: View {
         case .albums:
             ForEach(results.albums) { album in
                 NavigationLink(value: Route.album(album.ref)) { AlbumRow(album: album) }
-                    .simultaneousGesture(TapGesture().onEnded { history.add(resultsQuery) })
             }
         case .artists:
             ForEach(results.artists) { artist in
                 NavigationLink(value: Route.artist(artist.ref)) { ArtistRow(artist: artist) }
-                    .simultaneousGesture(TapGesture().onEnded { history.add(resultsQuery) })
             }
         case .playlists:
             ForEach(results.playlists) { playlist in
                 NavigationLink(value: Route.playlist(playlist)) { PlaylistRow(playlist: playlist) }
-                    .simultaneousGesture(TapGesture().onEnded { history.add(resultsQuery) })
             }
         }
     }

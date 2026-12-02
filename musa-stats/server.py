@@ -87,11 +87,12 @@ def create_app(db_path=None, token=None, today=None, allow=None):
     def check_access():
         if request.endpoint == "health":
             return
-        if request.method == "POST" and request.endpoint == "submit_plays":
+        if request.method == "POST" and request.endpoint in ("submit_plays", "reset_stats"):
             auth = request.headers.get("Authorization", "")
             if not secrets.compare_digest(auth.encode(), f"Bearer {token}".encode()):
                 abort(401, description="missing or invalid token")
-            return
+            if request.endpoint == "submit_plays":
+                return
         if not address_allowed(request.remote_addr, networks):
             abort(403, description="only the home network and the tailnet can read stats")
 
@@ -113,6 +114,14 @@ def create_app(db_path=None, token=None, today=None, allow=None):
             abort(400, description=str(e))
         # The client deletes exactly these ids from its queue.
         return jsonify(stored=stored)
+
+    @app.route("/api/reset", methods=["POST"])
+    def reset_stats():
+        """Deletes every play and its track metadata. Needs the token and a home
+        or tailnet address. A copy of the database is saved in backups/ first."""
+        backup = db.backup(conn(), Path(db_path).parent / "backups")
+        deleted = db.reset(conn())
+        return jsonify(deleted=deleted, backup=backup.name)
 
     @app.route("/api/plays", methods=["GET"])
     def recent_plays():

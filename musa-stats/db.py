@@ -8,7 +8,8 @@ import json
 import re
 import sqlite3
 import time
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 TZ_NAME = "Europe/Helsinki"
@@ -393,3 +394,26 @@ def ingest(conn, plays, now=None):
                 conn.execute("INSERT OR IGNORE INTO tracks (id, updated_at) VALUES (?, ?)",
                              (row[PLAY_COLUMNS.index("track_id")], now))
     return [row[0] for row, _ in parsed]
+
+
+def backup(conn, folder):
+    """Copies the whole database to folder/musa-stats-<UTC time>.db and returns the path."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    path = folder / f"musa-stats-{stamp}.db"
+    target = sqlite3.connect(path)
+    try:
+        conn.backup(target)
+    finally:
+        target.close()
+    return path
+
+
+def reset(conn):
+    """Deletes every play and the track, album and artist rows. Returns the number of plays deleted."""
+    with conn:
+        deleted = conn.execute("SELECT COUNT(*) FROM plays").fetchone()[0]
+        for table in ("plays", "track_artists", "tracks", "albums", "artists"):
+            conn.execute(f"DELETE FROM {table}")
+    return deleted

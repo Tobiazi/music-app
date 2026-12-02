@@ -21,6 +21,9 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
+                RootHeader(title: greeting)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, -16)
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(gridItems) { item in
                         NavigationLink(value: item.route) {
@@ -79,7 +82,7 @@ struct HomeView: View {
             .padding(.top, 8)
             .padding(.bottom, 24)
         }
-        .navigationTitle(greeting)
+        .rootTitle(greeting)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: Route.updates) {

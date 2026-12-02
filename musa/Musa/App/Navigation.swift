@@ -144,3 +144,55 @@ private struct TabRootModifier: ViewModifier {
             .onDisappear { navigation.visibleRoots.remove(tab) }
     }
 }
+
+// MARK: - Page titles
+
+/// The big title at the top of a tab's first screen. The system's large title
+/// sat against the screen's left edge inside the tab pager, so the pages draw
+/// their own and keep the bar's title small.
+struct RootHeader: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(.largeTitle.bold())
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+extension View {
+    /// Goes on the scroll view of a tab's first screen, which shows a
+    /// `RootHeader` at its top. The bar shows the small title once the
+    /// header has scrolled away.
+    func rootTitle(_ title: String) -> some View {
+        modifier(RootTitleModifier(title: title))
+    }
+}
+
+private struct RootTitleModifier: ViewModifier {
+    let title: String
+    @State private var scrolled = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top > 44
+            } action: { _, isScrolled in
+                scrolled = isScrolled
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .principal) {
+                    Text(title)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .opacity(scrolled ? 1 : 0)
+                        .animation(.easeInOut(duration: 0.2), value: scrolled)
+                }
+            }
+    }
+}

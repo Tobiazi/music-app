@@ -248,6 +248,17 @@ final class TidalCatalog {
         )
     }
 
+    /// Follows or unfollows an artist. Followed artists are the Artists list in Library.
+    func setFollowing(_ following: Bool, artistID: String) async throws {
+        let token = try await auth.validAccessToken()
+        try await TidalAPI.send(
+            following ? "POST" : "DELETE",
+            "userCollectionArtists/me/relationships/items",
+            token: token,
+            body: ["data": [["id": artistID, "type": "artists"]]]
+        )
+    }
+
     // MARK: - Own playlists
 
     /// The user's own playlists, newest first, with covers.

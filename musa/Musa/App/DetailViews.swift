@@ -30,6 +30,14 @@ struct DetailPage<Header: View, Rows: View>: View {
                 // safe area by itself.
                 heroView
                     .padding(.top, -topInset)
+                    // Pulling the page down shows this colour above the cover
+                    // instead of an empty strip.
+                    .background(alignment: .top) {
+                        backdrop
+                            .frame(height: 1000)
+                            .offset(y: -1000)
+                            .animation(.easeInOut(duration: 0.5), value: backdrop)
+                    }
                 VStack(spacing: 14) {
                     header
                 }
@@ -52,6 +60,9 @@ struct DetailPage<Header: View, Rows: View>: View {
             BackdropGradient(color: backdrop)
                 .animation(.easeInOut(duration: 0.5), value: backdrop)
         }
+        // iOS 26 dims content under the navigation bar. Over the cover and
+        // its colour that looked like the colour went away.
+        .scrollEdgeEffectHidden(true, for: .top)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -252,6 +263,7 @@ struct AlbumView: View {
             }
             await load()
         }
+        .refreshable { await load() }
     }
 
     private var cacheKey: String { "album-\(summary.id)" }
@@ -315,6 +327,7 @@ struct ArtistView: View {
 
     @Environment(TidalCatalog.self) private var catalog
     @Environment(AppNavigation.self) private var navigation
+    @Environment(LibraryState.self) private var library
     @Environment(MusaPlayer.self) private var player
     @Environment(AppSettings.self) private var settings
     @State private var artist: Artist?
@@ -341,7 +354,10 @@ struct ArtistView: View {
     var body: some View {
         DetailPage(title: name, hero: .image(artist?.picture?.url(width: 1080))) {
             PageTitle(text: name)
-            reportingMenu
+            HStack(spacing: 10) {
+                followButton
+                reportingMenu
+            }
             DetailActions(isDisabled: topTracks.isEmpty) {
                 player.play(topTracks, context: context, startAt: 0)
             } shuffle: {
@@ -410,9 +426,31 @@ struct ArtistView: View {
             }
             await albums.loadFirst(catalog)
         }
+        .refreshable {
+            await load()
+            await albums.reload(catalog)
+        }
     }
 
     /// The per-artist reporting setting, as a glass pill under the name.
+    private var followButton: some View {
+        let following = library.isFollowing(summary.id)
+        return Button {
+            Task { navigation.showToast(await library.toggleFollow(artist?.ref ?? summary)) }
+        } label: {
+            Label(following ? "Following" : "Follow", systemImage: following ? "checkmark" : "plus")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(following ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                .contentTransition(.symbolEffect(.replace))
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .accessibilityHint(following ? "Unfollows the artist and removes them from your library" : "Adds the artist to your library")
+    }
+
     private var reportingMenu: some View {
         Menu {
             Picker("Report plays to Tidal", selection: reportBinding) {

@@ -51,7 +51,9 @@ private struct MainView: View {
                 MusaTabBar()
             }
             .padding(.horizontal, 12)
-            .padding(.bottom, 2)
+            // Reaches 10 points into the home indicator's safe area, where the
+            // system tab bar of other apps sits.
+            .padding(.bottom, -10)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
         }
         .overlay(alignment: .top) { ToastView() }
@@ -103,42 +105,77 @@ private struct MainView: View {
 }
 
 /// Five icons in a glass capsule. The selected one sits on a tinted pill.
+/// Like the system tab bar, pressing grows the bar a little, and sliding the
+/// finger along it moves the pill; letting go opens the tab under the finger.
+/// Tapping the open tab again goes back to its first screen.
 private struct MusaTabBar: View {
     @Environment(AppNavigation.self) private var navigation
     @Namespace private var selection
+    /// The tab under the finger while the bar is pressed.
+    @State private var pressed: AppTab?
+    @State private var width: CGFloat = 1
+
+    private let inset: CGFloat = 5
 
     var body: some View {
+        let highlighted = pressed ?? navigation.tab
         HStack(spacing: 0) {
             ForEach(AppTab.allCases) { tab in
-                let isSelected = navigation.tab == tab
-                Button {
-                    if isSelected {
-                        navigation.popToRoot(tab)
-                    } else {
-                        withAnimation(.snappy) { navigation.tab = tab }
-                    }
-                } label: {
-                    Image(systemName: tab.systemImage)
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 50)
-                        .background {
-                            if isSelected {
-                                Capsule()
-                                    .fill(.tint.opacity(0.2))
-                                    .matchedGeometryEffect(id: "selected", in: selection)
-                            }
+                Image(systemName: tab.systemImage)
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(highlighted == tab ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .background {
+                        if highlighted == tab {
+                            Capsule()
+                                .fill(.tint.opacity(pressed == nil ? 0.2 : 0.3))
+                                .matchedGeometryEffect(id: "selected", in: selection)
                         }
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.title)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    }
+                    .accessibilityElement()
+                    .accessibilityLabel(tab.title)
+                    .accessibilityAddTraits(navigation.tab == tab ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityAction { open(tab) }
             }
         }
-        .padding(5)
+        .padding(inset)
+        .contentShape(Capsule())
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let tab = tab(at: value.location.x)
+                    if pressed != tab {
+                        withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { pressed = tab }
+                    }
+                }
+                .onEnded { value in
+                    let tab = tab(at: value.location.x)
+                    let slid = tab != self.tab(at: value.startLocation.x)
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { pressed = nil }
+                    if tab == navigation.tab {
+                        if !slid { navigation.popToRoot(tab) }
+                    } else {
+                        open(tab)
+                    }
+                }
+        )
+        .scaleEffect(pressed == nil ? 1 : 1.04)
+        .animation(.spring(response: 0.3, dampingFraction: 0.65), value: pressed == nil)
         .glassEffect(.regular.interactive(), in: .capsule)
+        .sensoryFeedback(.selection, trigger: pressed)
+    }
+
+    private func tab(at x: CGFloat) -> AppTab {
+        let tabs = AppTab.allCases
+        let slot = (width - inset * 2) / CGFloat(tabs.count)
+        let index = Int(((x - inset) / max(slot, 1)).rounded(.down))
+        return tabs[min(max(index, 0), tabs.count - 1)]
+    }
+
+    private func open(_ tab: AppTab) {
+        withAnimation(.snappy) { navigation.tab = tab }
     }
 }
 

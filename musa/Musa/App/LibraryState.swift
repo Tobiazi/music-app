@@ -7,6 +7,7 @@ import Observation
 @Observable
 final class LibraryState {
     private(set) var likedIDs: Set<String> = []
+    private(set) var followedArtistIDs: Set<String> = []
     private(set) var ownPlaylists: [Playlist] = []
     private(set) var displayName: String?
 
@@ -20,6 +21,8 @@ final class LibraryState {
         async let liked = try? catalog.likedTrackIDs()
         async let own = try? catalog.ownPlaylists()
         async let name = try? catalog.displayName()
+        async let followed = try? catalog.allFollowedArtists()
+        if let found = await followed { followedArtistIDs = Set(found.map(\.id)) }
         if let found = await liked { likedIDs = found }
         if let found = await own { ownPlaylists = found }
         if let found = (await name) ?? nil { displayName = found }
@@ -41,6 +44,21 @@ final class LibraryState {
             return liked ? "Added to Liked tracks" : "Removed from Liked tracks"
         } catch {
             if liked { likedIDs.remove(track.id) } else { likedIDs.insert(track.id) }
+            return "Tidal didn't save that: \(error.localizedDescription)"
+        }
+    }
+
+    func isFollowing(_ artistID: String) -> Bool { followedArtistIDs.contains(artistID) }
+
+    /// Follows or unfollows an artist. The button changes at once and changes back if Tidal refuses.
+    func toggleFollow(_ artist: ArtistRef) async -> String {
+        let following = !followedArtistIDs.contains(artist.id)
+        if following { followedArtistIDs.insert(artist.id) } else { followedArtistIDs.remove(artist.id) }
+        do {
+            try await catalog.setFollowing(following, artistID: artist.id)
+            return following ? "Following \(artist.name)" : "Unfollowed \(artist.name)"
+        } catch {
+            if following { followedArtistIDs.remove(artist.id) } else { followedArtistIDs.insert(artist.id) }
             return "Tidal didn't save that: \(error.localizedDescription)"
         }
     }

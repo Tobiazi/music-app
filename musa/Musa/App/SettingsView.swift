@@ -10,6 +10,12 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section {
+                RootHeader(title: "Settings")
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+            }
+            .listSectionSpacing(4)
+            Section {
                 AccountCard()
             }
 
@@ -67,7 +73,7 @@ struct SettingsView: View {
                 }
             }
         }
-        .navigationTitle("Settings")
+        .rootTitle("Settings")
     }
 }
 
@@ -302,6 +308,9 @@ private struct StatsServerSettingsView: View {
     @Environment(PlayRecorder.self) private var recorder
     @State private var testResult: String?
     @State private var isTesting = false
+    @State private var confirmsReset = false
+    @State private var isResetting = false
+    @State private var resetResult: String?
 
     var body: some View {
         @Bindable var connection = connection
@@ -363,8 +372,41 @@ private struct StatsServerSettingsView: View {
             } footer: {
                 Text("Musa keeps every play on the phone until the server confirms it, so nothing is lost while the server can't be reached.")
             }
+
+            Section {
+                Button(isResetting ? "Resetting" : "Reset stats", role: .destructive) { confirmsReset = true }
+                    .disabled(isResetting || connection.token.isEmpty)
+                if let resetResult {
+                    Text(resetResult).font(.footnote).foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Deletes every play on musa-stats and the plays waiting on this phone. The server saves a copy of its database in its backups folder first, so a reset can be undone on the macbook.")
+            }
         }
         .navigationTitle("Stats server")
+        .confirmationDialog("Reset all stats?", isPresented: $confirmsReset, titleVisibility: .visible) {
+            Button("Delete all plays", role: .destructive) {
+                Task { await reset() }
+            }
+        } message: {
+            Text("Every play on musa-stats is deleted, and the \(recorder.pendingCount) plays waiting on this phone too. Stats start again from zero.")
+        }
+    }
+
+    private func reset() async {
+        isResetting = true
+        defer { isResetting = false }
+        do {
+            let data = try await connection.data("api/reset", method: "POST", body: Data("{}".utf8))
+            recorder.discardPending()
+            let answer = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            let deleted = answer?["deleted"] as? Int ?? 0
+            let backup = answer?["backup"] as? String ?? "the backups folder"
+            resetResult = "Deleted \(deleted) plays. The copy is \(backup)."
+        } catch {
+            resetResult = error.localizedDescription
+        }
+    }
     }
 }
 

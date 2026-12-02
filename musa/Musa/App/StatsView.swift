@@ -50,6 +50,11 @@ private struct HeatCell: Decodable, Identifiable {
     var id: Int { weekday * 100 + hour }
 }
 
+private struct SeriesPoint: Decodable {
+    let t: String
+    let listens: Int
+}
+
 private struct TopItem: Decodable, Identifiable {
     let id: String
     let title: String?
@@ -58,6 +63,7 @@ private struct TopItem: Decodable, Identifiable {
     let artistNames: [String]?
     let listens: Int
     let minutes: Double
+    let series: [SeriesPoint]?
 
     var label: String { title ?? name ?? id }
     var imageURL: URL? { image.flatMap(URL.init(string:)) }
@@ -74,6 +80,35 @@ private struct TrendItem: Decodable, Identifiable {
     let change: Int
 
     var label: String { title ?? name ?? id }
+}
+
+private struct SkipItem: Decodable, Identifiable {
+    let id: String
+    let title: String?
+    let name: String?
+    let image: String?
+    let artistNames: [String]?
+    let plays: Int
+    let skips: Int
+    let skipRate: Double
+
+    var label: String { title ?? name ?? id }
+}
+
+private struct SkipBucket: Decodable, Identifiable {
+    let fromPct: Int
+    let toPct: Int
+    let skips: Int
+    let share: Double
+    var id: Int { fromPct }
+}
+
+private struct DiscoveryPoint: Decodable, Identifiable {
+    let t: String
+    let newTracks: Int
+    let newArtists: Int
+    let newAlbums: Int
+    var id: String { t }
 }
 
 private struct Streaks: Decodable {
@@ -105,14 +140,49 @@ private enum StatsPeriod: String, CaseIterable, Identifiable {
     }
 }
 
+/// The fields of the "How you listen" card, sent as `by` to the breakdown stat.
+private enum BreakdownField: String, CaseIterable, Identifiable {
+    case quality
+    case outputRoute = "output_route"
+    case contextType = "context_type"
+    case network
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .quality: "Quality"
+        case .outputRoute: "Output"
+        case .contextType: "From"
+        case .network: "Network"
+        }
+    }
+
+    func name(_ value: String) -> String {
+        switch (self, value) {
+        case (_, "unknown"): "Unknown"
+        case (.quality, "HI_RES_LOSSLESS"): "Hi-res"
+        case (.quality, "LOSSLESS"): "Lossless"
+        case (.quality, "HIGH"): "AAC 320"
+        case (.quality, "LOW"): "AAC 96"
+        case (.contextType, "favorites"): "Liked tracks"
+        case (.network, "wifi"): "Wi-Fi"
+        case (.network, "cellular"): "Mobile data"
+        default: value.prefix(1).uppercased() + value.dropFirst()
+        }
+    }
+}
+
 // MARK: - Screen
 
-/// Listening stats from musa-stats, drawn on the phone.
+/// Listening stats from musa-stats, drawn on the phone. Charts and numbers
+/// grow in when new numbers arrive.
 struct StatsView: View {
     @Environment(StatsConnection.self) private var connection
     @Environment(PlayRecorder.self) private var recorder
     @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
+    @Environment(AppNavigation.self) private var navigation
 
     @State private var period: StatsPeriod = .month
     @State private var summary: Summary?
@@ -124,13 +194,25 @@ struct StatsView: View {
     @State private var topTracks: [TopItem] = []
     @State private var topAlbums: [TopItem] = []
     @State private var rising: [TrendItem] = []
-    @State private var quality: [BreakdownItem] = []
+    @State private var falling: [TrendItem] = []
+    @State private var skipped: [SkipItem] = []
+    @State private var skipPositions: [SkipBucket] = []
+    @State private var discovery: [DiscoveryPoint] = []
+    @State private var discoveryBucket = "day"
+    @State private var breakdownField: BreakdownField = .quality
+    @State private var breakdown: [BreakdownItem] = []
     @State private var isLoading = false
     @State private var error: String?
+    /// Goes from 0 to 1 after each load. Bars, lines and cells are drawn at
+    /// this share of their value, so they grow in.
+    @State private var reveal: Double = 0
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
+                RootHeader(title: "Stats")
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, -8)
                 Picker("Period", selection: $period) {
                     ForEach(StatsPeriod.allCases) { Text($0.title).tag($0) }
                 }
@@ -151,20 +233,21 @@ struct StatsView: View {
                 if let summary { summaryTiles(summary) }
 
                 if !timeline.isEmpty {
-                    card("Listening time") { timelineChart }
+                    card("Listening time", detail: timelineDetail) { timelineChart }
                 }
                 if !heatmap.isEmpty {
-                    card("When you listen") { HeatmapGrid(cells: heatmap) }
+                    card("When you listen", detail: peakText) { HeatmapGrid(cells: heatmap, reveal: reveal) }
                 }
                 if !topArtists.isEmpty {
                     Carousel(title: "Top artists") {
                         ForEach(topArtists) { artist in
                             NavigationLink(value: Route.artist(ArtistRef(id: artist.id, name: artist.label))) {
-                                CoverCard(imageURL: artist.imageURL, title: artist.label, subtitle: "\(artist.listens) listens", circle: true, width: 116)
+                                CoverCard(imageURL: artist.imageURL, title: artist.label, subtitle: "\(artist.listens) listens · \(hours(artist.minutes))", circle: true, width: 116)
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 if !topTracks.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
@@ -173,6 +256,7 @@ struct StatsView: View {
                             rankedRow(rank: index + 1, item: track) { Task { await play(trackID: track.id) } }
                         }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 if !topAlbums.isEmpty {
                     Carousel(title: "Top albums") {
@@ -183,38 +267,45 @@ struct StatsView: View {
                             .buttonStyle(.plain)
                         }
                     }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 if !rising.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
-                        sectionTitle("Rising")
-                        ForEach(rising) { item in
-                            Button {
-                                Task { await play(trackID: item.id) }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    ArtworkView(url: item.image.flatMap(URL.init(string:)), size: 44)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.label).lineLimit(1)
-                                        Text(item.artistNames?.joined(separator: ", ") ?? "")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer()
-                                    Label("+\(item.change)", systemImage: "arrow.up.right")
-                                        .font(.caption.weight(.semibold))
-                                        .foregroundStyle(.tint)
-                                }
-                                .padding(.vertical, 6)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .padding(.horizontal, 20)
-                        }
+                    trendSection("Rising", items: rising, systemImage: "arrow.up.right") { item in
+                        Task { await play(trackID: item.id) }
                     }
                 }
-                if !quality.isEmpty {
-                    card("Quality") { qualityChart }
+                if !falling.isEmpty {
+                    trendSection("Cooling off", items: falling, systemImage: "arrow.down.right") { item in
+                        navigation.open(.artist(ArtistRef(id: item.id, name: item.label)))
+                    }
+                }
+                if discovery.contains(where: { $0.newTracks > 0 }) {
+                    card("New to you", detail: discoveryDetail) { discoveryChart }
+                }
+                card("How you listen", detail: nil) {
+                    Picker("Breakdown", selection: $breakdownField) {
+                        ForEach(BreakdownField.allCases) { Text($0.title).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    if breakdown.isEmpty {
+                        Text("No plays in this period.").font(.footnote).foregroundStyle(.secondary)
+                    } else {
+                        breakdownChart
+                    }
+                }
+                if !skipped.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        sectionTitle("Most skipped")
+                        ForEach(skipped) { item in
+                            skipRow(item)
+                        }
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                if skipPositions.contains(where: { $0.skips > 0 }) {
+                    card("Where skips happen", detail: "Share of skips by how far into the track they came, in percent of its length") {
+                        skipPositionChart
+                    }
                 }
 
                 if let url = connection.pageURL {
@@ -230,33 +321,44 @@ struct StatsView: View {
         .overlay {
             if isLoading, summary == nil { ProgressView() }
         }
-        .navigationTitle("Stats")
+        .rootTitle("Stats")
         .task(id: period) { await load() }
+        .task(id: breakdownField) { await loadBreakdown() }
         .refreshable {
             recorder.flush()
             await load()
         }
     }
 
-    // MARK: - Pieces
+    // MARK: - Summary
 
     private func summaryTiles(_ summary: Summary) -> some View {
         let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+        let previous = summary.previous
         return LazyVGrid(columns: columns, spacing: 10) {
-            tile("Listens", "\(summary.listens)", change: change(summary.listens, summary.previous?.listens))
-            tile("Hours", String(format: "%.1f", summary.minutes / 60), change: change(Int(summary.minutes), summary.previous.map { Int($0.minutes) }))
-            tile("Tracks", "\(summary.tracks)", change: change(summary.tracks, summary.previous?.tracks))
-            tile("Artists", "\(summary.artists)", change: change(summary.artists, summary.previous?.artists))
-            tile("Skip rate", summary.skipRate.map { "\(Int(($0 * 100).rounded())) %" } ?? "–", change: nil)
-            tile("Streak", "\(streaks?.currentDays ?? 0) d", change: streaks.map { "Best \($0.longestDays) d" })
+            tile("Listens", Double(summary.listens), format: "%.0f", change: change(Double(summary.listens), previous.map { Double($0.listens) }))
+            tile("Hours", summary.minutes / 60, format: "%.1f", change: change(summary.minutes, previous?.minutes))
+            tile("Per day", summary.minutesPerDay, format: "%.0f min", change: change(summary.minutesPerDay, previous?.minutesPerDay))
+            tile("Tracks", Double(summary.tracks), format: "%.0f", change: change(Double(summary.tracks), previous.map { Double($0.tracks) }))
+            tile("Artists", Double(summary.artists), format: "%.0f", change: change(Double(summary.artists), previous.map { Double($0.artists) }))
+            tile("Albums", Double(summary.albums), format: "%.0f", change: change(Double(summary.albums), previous.map { Double($0.albums) }))
+            tile("Active days", Double(summary.activeDays), format: "%.0f", change: nil)
+            tile("Skip rate", (summary.skipRate ?? 0) * 100, format: "%.0f %%", change: summary.skips > 0 ? "\(summary.skips) skips" : nil)
+            tile("Streak", Double(streaks?.currentDays ?? 0), format: "%.0f d", change: streaks.map { "Best \($0.longestDays) d" })
         }
         .padding(.horizontal, 20)
     }
 
-    private func tile(_ title: String, _ value: String, change: String?) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.title2.bold()).lineLimit(1).minimumScaleFactor(0.7)
+    /// A number tile. The number rolls up from zero after each load.
+    private func tile(_ title: String, _ value: Double, format: String, change: String?) -> some View {
+        let shown = value * reveal
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(String(format: format, shown))
+                .font(.title2.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .contentTransition(.numericText(value: shown))
             Text(change ?? " ").font(.caption2.weight(.semibold)).foregroundStyle(.tint).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -264,26 +366,35 @@ struct StatsView: View {
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 18))
     }
 
-    private func change(_ now: Int, _ before: Int?) -> String? {
+    private func change(_ now: Double, _ before: Double?) -> String? {
         guard let before, before > 0 else { return nil }
-        let percent = Int((Double(now - before) / Double(before) * 100).rounded())
+        let percent = Int(((now - before) / before * 100).rounded())
         return percent >= 0 ? "+\(percent) %" : "\(percent) %"
+    }
+
+    // MARK: - Charts
+
+    private var timelineDetail: String? {
+        guard let best = timeline.max(by: { $0.minutes < $1.minutes }), best.minutes > 0 else { return nil }
+        let label = StatsDate.parse(best.t).map { $0.formatted(.dateTime.day().month(.abbreviated)) } ?? best.t
+        return "Most on \(label), \(hours(best.minutes))"
     }
 
     private var timelineChart: some View {
         Chart(timeline) { point in
             BarMark(
-                x: .value("Date", StatsDate.parse(point.t) ?? .now, unit: calendarUnit),
-                y: .value("Minutes", point.minutes)
+                x: .value("Date", StatsDate.parse(point.t) ?? .now, unit: calendarUnit(bucket)),
+                y: .value("Minutes", point.minutes * reveal)
             )
             .foregroundStyle(.tint)
             .cornerRadius(3)
         }
+        .chartYScale(domain: 0...max(timeline.map(\.minutes).max() ?? 1, 1))
         .chartYAxisLabel("min")
         .frame(height: 180)
     }
 
-    private var calendarUnit: Calendar.Component {
+    private func calendarUnit(_ bucket: String) -> Calendar.Component {
         switch bucket {
         case "week": .weekOfYear
         case "month": .month
@@ -291,24 +402,90 @@ struct StatsView: View {
         }
     }
 
-    private var qualityChart: some View {
-        Chart(quality) { item in
-            SectorMark(angle: .value("Listens", item.listens), innerRadius: .ratio(0.6), angularInset: 2)
-                .foregroundStyle(by: .value("Quality", qualityName(item.value)))
-                .cornerRadius(4)
-        }
-        .frame(height: 180)
+    private var peakText: String? {
+        guard let peak = heatmap.max(by: { $0.minutes < $1.minutes }), peak.minutes > 0 else { return nil }
+        let days = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"]
+        let day = days.indices.contains(peak.weekday - 1) ? days[peak.weekday - 1] : ""
+        return "Most on \(day) around \(peak.hour):00"
     }
 
-    private func qualityName(_ value: String) -> String {
-        switch value {
-        case "HI_RES_LOSSLESS": "Hi-res"
-        case "LOSSLESS": "Lossless"
-        case "HIGH": "AAC 320"
-        case "LOW": "AAC 96"
-        default: value.capitalized
+    private var discoveryDetail: String? {
+        let tracks = discovery.reduce(0) { $0 + $1.newTracks }
+        let artists = discovery.reduce(0) { $0 + $1.newArtists }
+        let albums = discovery.reduce(0) { $0 + $1.newAlbums }
+        return "\(tracks) tracks, \(artists) artists and \(albums) albums heard for the first time. Bars are tracks, the line is artists."
+    }
+
+    private var discoveryChart: some View {
+        Chart(discovery) { point in
+            BarMark(
+                x: .value("Date", StatsDate.parse(point.t) ?? .now, unit: calendarUnit(discoveryBucket)),
+                y: .value("New tracks", Double(point.newTracks) * reveal)
+            )
+            .foregroundStyle(.tint)
+            .cornerRadius(3)
+            LineMark(
+                x: .value("Date", StatsDate.parse(point.t) ?? .now, unit: calendarUnit(discoveryBucket)),
+                y: .value("New artists", Double(point.newArtists) * reveal)
+            )
+            .foregroundStyle(Color.orange)
+            .interpolationMethod(.catmullRom)
+        }
+        .chartYScale(domain: 0...Double(max(discovery.map(\.newTracks).max() ?? 1, 1)))
+        .frame(height: 160)
+    }
+
+    private var breakdownChart: some View {
+        HStack(spacing: 16) {
+            Chart(breakdown) { item in
+                SectorMark(angle: .value("Listens", item.listens), innerRadius: .ratio(0.6), angularInset: 2)
+                    .foregroundStyle(by: .value("Value", breakdownField.name(item.value)))
+                    .cornerRadius(4)
+            }
+            .chartLegend(.hidden)
+            .frame(width: 130, height: 130)
+            .rotationEffect(.degrees(-120 * (1 - reveal)))
+            .scaleEffect(0.7 + 0.3 * reveal)
+            .opacity(reveal)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(breakdown.prefix(5)) { item in
+                    HStack {
+                        Text(breakdownField.name(item.value)).lineLimit(1)
+                        Spacer()
+                        Text("\(Int((item.share * 100).rounded())) %")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.subheadline)
+                }
+            }
         }
     }
+
+    private var skipPositionChart: some View {
+        Chart(skipPositions) { item in
+            BarMark(
+                x: .value("Position", "\(item.fromPct)"),
+                y: .value("Share", item.share * reveal)
+            )
+            .foregroundStyle(Color.orange)
+            .cornerRadius(3)
+        }
+        .chartYScale(domain: 0...max(skipPositions.map(\.share).max() ?? 1, 0.01))
+        .chartYAxis {
+            AxisMarks { value in
+                AxisGridLine()
+                AxisValueLabel {
+                    if let share = value.as(Double.self) {
+                        Text("\(Int((share * 100).rounded())) %")
+                    }
+                }
+            }
+        }
+        .frame(height: 150)
+    }
+
+    // MARK: - Lists
 
     private func rankedRow(rank: Int, item: TopItem, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -326,11 +503,89 @@ struct StatsView: View {
                         .lineLimit(1)
                 }
                 Spacer()
-                Text("\(item.listens)")
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.tint)
+                if let series = item.series, series.count > 1 {
+                    Sparkline(values: series.map { Double($0.listens) }, reveal: reveal)
+                        .frame(width: 52, height: 22)
+                }
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("\(item.listens)")
+                        .font(.subheadline.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.tint)
+                    Text(hours(item.minutes))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 20)
+    }
+
+    private func trendSection(_ title: String, items: [TrendItem], systemImage: String, onTap: @escaping (TrendItem) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            sectionTitle(title)
+            ForEach(items) { item in
+                Button {
+                    onTap(item)
+                } label: {
+                    HStack(spacing: 12) {
+                        ArtworkView(url: item.image.flatMap(URL.init(string:)), size: 44, circle: item.title == nil)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.label).lineLimit(1)
+                            Text(trendSubtitle(item))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Label(item.change > 0 ? "+\(item.change)" : "\(item.change)", systemImage: systemImage)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(item.change > 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.orange))
+                    }
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 20)
+            }
+        }
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
+    }
+
+    private func trendSubtitle(_ item: TrendItem) -> String {
+        let counts = "\(item.listens) listens, \(item.previousListens) before"
+        guard let artists = item.artistNames, !artists.isEmpty else { return counts }
+        return "\(counts) · \(artists.joined(separator: ", "))"
+    }
+
+    private func skipRow(_ item: SkipItem) -> some View {
+        Button {
+            Task { await play(trackID: item.id) }
+        } label: {
+            HStack(spacing: 12) {
+                ArtworkView(url: item.image.flatMap(URL.init(string:)), size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.label).lineLimit(1)
+                    Text("Skipped \(item.skips) of \(item.plays) plays")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+                Gauge(value: min(max(item.skipRate * reveal, 0), 1)) {
+                    EmptyView()
+                } currentValueLabel: {
+                    Text("\(Int((item.skipRate * 100).rounded()))")
+                        .font(.caption2.weight(.semibold))
+                }
+                .gaugeStyle(.accessoryCircularCapacity)
+                .tint(.orange)
+                .scaleEffect(0.7)
+                .frame(width: 40, height: 40)
+            }
+            .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -341,14 +596,21 @@ struct StatsView: View {
         Text(text).font(.title2.bold()).padding(.horizontal, 20).padding(.bottom, 6)
     }
 
-    private func card<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func card<Content: View>(_ title: String, detail: String?, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(title).font(.headline)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                if let detail {
+                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                }
+            }
             content()
         }
         .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 22))
         .padding(.horizontal, 20)
+        .transition(.opacity.combined(with: .move(edge: .bottom)))
     }
 
     private func errorCard(_ message: String) -> some View {
@@ -367,15 +629,20 @@ struct StatsView: View {
         .padding(.horizontal, 20)
     }
 
+    private func hours(_ minutes: Double) -> String {
+        minutes >= 60 ? String(format: "%.1f h", minutes / 60) : "\(Int(minutes.rounded())) min"
+    }
+
     // MARK: - Loading
 
     private func load() async {
         isLoading = true
         defer { isLoading = false }
         let periodItem = URLQueryItem(name: "period", value: period.rawValue)
+        let loadedSummary: Summary?
         do {
             let summaryResponse: StatsResponse<Summary> = try await fetch("summary", [periodItem])
-            summary = summaryResponse.item
+            loadedSummary = summaryResponse.item
             error = nil
         } catch {
             if !PagedLoader<Track>.isCancellation(error) { self.error = error.localizedDescription }
@@ -388,18 +655,52 @@ struct StatsView: View {
         async let tracksResponse: StatsResponse<TopItem>? = try? fetch("top-tracks", [periodItem, URLQueryItem(name: "limit", value: "10")])
         async let albumsResponse: StatsResponse<TopItem>? = try? fetch("top-albums", [periodItem, URLQueryItem(name: "limit", value: "12")])
         async let risingResponse: StatsResponse<TrendItem>? = try? fetch("trends", [periodItem, URLQueryItem(name: "group", value: "tracks"), URLQueryItem(name: "limit", value: "5")])
-        async let qualityResponse: StatsResponse<BreakdownItem>? = try? fetch("breakdown", [periodItem, URLQueryItem(name: "by", value: "quality")])
+        async let fallingResponse: StatsResponse<TrendItem>? = try? fetch("trends", [periodItem, URLQueryItem(name: "group", value: "artists"), URLQueryItem(name: "direction", value: "falling"), URLQueryItem(name: "limit", value: "5")])
+        async let skipsResponse: StatsResponse<SkipItem>? = try? fetch("skips", [periodItem, URLQueryItem(name: "group", value: "tracks"), URLQueryItem(name: "limit", value: "5")])
+        async let positionsResponse: StatsResponse<SkipBucket>? = try? fetch("skip-positions", [periodItem])
+        async let discoveryResponse: StatsResponse<DiscoveryPoint>? = try? fetch("discovery", [periodItem, URLQueryItem(name: "bucket", value: "auto")])
 
-        streaks = await streakResponse?.item
+        let loadedStreaks = await streakResponse?.item
         let timelineData = await timelineResponse
-        timeline = timelineData?.items ?? []
-        bucket = timelineData?.bucket ?? timelineData?.seriesBucket ?? "day"
-        heatmap = await heatResponse?.items ?? []
-        topArtists = await artistsResponse?.items ?? []
-        topTracks = await tracksResponse?.items ?? []
-        topAlbums = await albumsResponse?.items ?? []
-        rising = (await risingResponse?.items ?? []).filter { $0.change > 0 }
-        quality = await qualityResponse?.items ?? []
+        let loadedHeatmap = await heatResponse?.items ?? []
+        let loadedArtists = await artistsResponse?.items ?? []
+        let loadedTracks = await tracksResponse?.items ?? []
+        let loadedAlbums = await albumsResponse?.items ?? []
+        let loadedRising = (await risingResponse?.items ?? []).filter { $0.change > 0 }
+        let loadedFalling = (await fallingResponse?.items ?? []).filter { $0.change < 0 }
+        let loadedSkips = await skipsResponse?.items ?? []
+        let loadedPositions = await positionsResponse?.items ?? []
+        let discoveryData = await discoveryResponse
+
+        // Everything drops to zero, then grows to its new value.
+        reveal = 0
+        withAnimation(.smooth(duration: 0.35)) {
+            summary = loadedSummary
+            streaks = loadedStreaks
+            timeline = timelineData?.items ?? []
+            bucket = timelineData?.bucket ?? timelineData?.seriesBucket ?? "day"
+            heatmap = loadedHeatmap
+            topArtists = loadedArtists
+            topTracks = loadedTracks
+            topAlbums = loadedAlbums
+            rising = loadedRising
+            falling = loadedFalling
+            skipped = loadedSkips
+            skipPositions = loadedPositions
+            discovery = discoveryData?.items ?? []
+            discoveryBucket = discoveryData?.bucket ?? "day"
+        }
+        // One frame at zero first, so the growth has a start to animate from.
+        try? await Task.sleep(for: .milliseconds(50))
+        withAnimation(.spring(duration: 1.1, bounce: 0.15)) {
+            reveal = 1
+        }
+    }
+
+    private func loadBreakdown() async {
+        let query = [URLQueryItem(name: "period", value: period.rawValue), URLQueryItem(name: "by", value: breakdownField.rawValue)]
+        let response: StatsResponse<BreakdownItem>? = try? await fetch("breakdown", query)
+        withAnimation(.smooth(duration: 0.4)) { breakdown = response?.items ?? [] }
     }
 
     private func fetch<Item: Decodable>(_ name: String, _ query: [URLQueryItem]) async throws -> StatsResponse<Item> {
@@ -415,15 +716,45 @@ struct StatsView: View {
     }
 }
 
+/// A small line of listens over the period, drawn from the left as it appears.
+private struct Sparkline: View {
+    let values: [Double]
+    let reveal: Double
+
+    var body: some View {
+        let peak = max(values.max() ?? 1, 1)
+        Canvas { context, size in
+            guard values.count > 1 else { return }
+            var path = Path()
+            for (index, value) in values.enumerated() {
+                let point = CGPoint(
+                    x: size.width * CGFloat(index) / CGFloat(values.count - 1),
+                    y: size.height * (1 - CGFloat(value / peak)) * 0.9 + size.height * 0.05
+                )
+                if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            }
+            context.stroke(
+                path.trimmedPath(from: 0, to: min(max(reveal, 0), 1)),
+                with: .style(.tint),
+                style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// Seven rows of 24 cells, Monday first. Darker cells mean more listening.
+/// The cells pop in hour by hour after each load.
 private struct HeatmapGrid: View {
     let cells: [HeatCell]
+    let reveal: Double
 
     private let days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
     var body: some View {
         let peak = max(cells.map(\.minutes).max() ?? 1, 1)
         let lookup = Dictionary(cells.map { ($0.id, $0.minutes) }, uniquingKeysWith: { first, _ in first })
+        let shown = reveal > 0.5
         VStack(alignment: .leading, spacing: 3) {
             ForEach(1...7, id: \.self) { weekday in
                 HStack(spacing: 3) {
@@ -434,8 +765,10 @@ private struct HeatmapGrid: View {
                     ForEach(0..<24, id: \.self) { hour in
                         let minutes = lookup[weekday * 100 + hour] ?? 0
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(.tint.opacity(minutes == 0 ? 0.08 : 0.2 + 0.8 * minutes / peak))
+                            .fill(.tint.opacity(minutes == 0 || !shown ? 0.08 : 0.2 + 0.8 * minutes / peak))
                             .aspectRatio(1, contentMode: .fit)
+                            .scaleEffect(shown ? 1 : 0.4)
+                            .animation(.spring(response: 0.4, dampingFraction: 0.7).delay(Double(hour) * 0.02), value: shown)
                     }
                 }
             }

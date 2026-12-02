@@ -236,6 +236,13 @@ final class PlayRecorder {
         }
     }
 
+    /// Drops the plays waiting to be sent, after a stats reset.
+    func discardPending() {
+        pending.removeAll()
+        save()
+        lastResult = nil
+    }
+
     private func save() {
         pendingCount = pending.count
         if let data = try? JSONEncoder().encode(pending) {

@@ -1,5 +1,6 @@
 import Observation
 import SwiftUI
+import UIKit
 
 // MARK: - Formatting
 
@@ -67,8 +68,9 @@ struct TrackRow: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
     @State private var swipeOffset: CGFloat = 0
-    @State private var swipeAxis: Axis?
     @State private var queuedCount = 0
+    /// When the last swipe ended. A tap right after it is the end of the swipe, not a tap.
+    @State private var swipeEndedAt: Date = .distantPast
 
     /// How far a row slides right before letting go adds it to the queue.
     private let queueThreshold: CGFloat = 72
@@ -76,7 +78,10 @@ struct TrackRow: View {
     var body: some View {
         let isCurrent = player.current?.track.id == track.id
         HStack(spacing: 8) {
-            Button(action: action) {
+            Button {
+                guard Date().timeIntervalSince(swipeEndedAt) > 0.4 else { return }
+                action()
+            } label: {
                 HStack(spacing: 12) {
                     if showsArtwork {
                         ArtworkView(url: track.coverURL(width: 160), size: 48)
@@ -134,28 +139,55 @@ struct TrackRow: View {
         }
         .opacity(track.isStreamable ? 1 : 0.4)
         .contextMenu { TrackMenuItems(track: track, context: context) }
-        // Swipe right to add to the queue, as in other music apps. Only a mostly
-        // sideways drag counts, so scrolling the list still works.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 16)
-                .onChanged { value in
-                    if swipeAxis == nil {
-                        swipeAxis = abs(value.translation.width) > abs(value.translation.height) * 1.5 ? .horizontal : .vertical
-                    }
-                    guard swipeAxis == .horizontal, track.isStreamable else { return }
-                    swipeOffset = min(max(value.translation.width, 0), 110)
-                }
-                .onEnded { _ in
-                    if swipeAxis == .horizontal, swipeOffset >= queueThreshold {
-                        player.addToQueue([track], context: context)
-                        queuedCount += 1
-                        navigation.showToast("Added \(track.title) to the queue")
-                    }
-                    swipeAxis = nil
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { swipeOffset = 0 }
-                }
-        )
+        // Swipe right to add to the queue, as in other music apps. A UIKit pan
+        // that only starts on a mostly rightward drag, so vertical swipes go
+        // straight to the scroll view, and starting it cancels the row's tap.
+        .gesture(RightSwipeGesture { translation in
+            guard track.isStreamable else { return }
+            swipeOffset = min(max(translation, 0), 110)
+        } onEnded: { _ in
+            if swipeOffset >= queueThreshold {
+                player.addToQueue([track], context: context)
+                queuedCount += 1
+                navigation.showToast("Added \(track.title) to the queue")
+            }
+            swipeEndedAt = Date()
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.75)) { swipeOffset = 0 }
+        })
         .sensoryFeedback(.success, trigger: queuedCount)
+    }
+}
+
+/// A pan that begins only when the finger moves right more than up or down,
+/// and not from the screen's left edge, which belongs to the back swipe.
+struct RightSwipeGesture: UIGestureRecognizerRepresentable {
+    let onChanged: (CGFloat) -> Void
+    let onEnded: (CGFloat) -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let translation = recognizer.translation(in: recognizer.view).x
+        switch recognizer.state {
+        case .began, .changed: onChanged(translation)
+        case .ended, .cancelled, .failed: onEnded(translation)
+        default: break
+        }
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer else { return false }
+            let velocity = pan.velocity(in: pan.view)
+            let start = pan.location(in: nil)
+            return start.x > 28 && velocity.x > 0 && abs(velocity.x) > abs(velocity.y) * 1.5
+        }
     }
 }
 

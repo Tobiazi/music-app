@@ -12,6 +12,9 @@ struct LibraryView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                RootHeader(title: "Library")
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, -10)
                 LazyVGrid(columns: columns, spacing: 10) {
                     shortcut("Liked tracks", systemImage: "heart.fill", route: .favoriteTracks)
                     shortcut("Albums", systemImage: "square.stack.fill", route: .favoriteAlbums)
@@ -47,7 +50,7 @@ struct LibraryView: View {
             }
             .padding(.vertical, 8)
         }
-        .navigationTitle("Library")
+        .rootTitle("Library")
         .task { await playlists.loadFirst(catalog) }
         .refreshable { await playlists.reload(catalog) }
     }
@@ -97,6 +100,7 @@ struct FavoriteAlbumsView: View {
 
 struct FavoriteArtistsView: View {
     @Environment(TidalCatalog.self) private var catalog
+    @Environment(LibraryState.self) private var library
     @State private var loader = PagedLoader<Artist> { catalog, cursor in
         try await catalog.favoriteArtists(cursor: cursor)
     }
@@ -104,8 +108,11 @@ struct FavoriteArtistsView: View {
     var body: some View {
         List {
             ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, artist in
-                NavigationLink(value: Route.artist(artist.ref)) { ArtistRow(artist: artist) }
-                    .onAppear { loader.loadMoreIfNeeded(at: index, catalog) }
+                // An artist unfollowed on its page leaves the list at once.
+                if library.followedArtistIDs.isEmpty || library.isFollowing(artist.id) {
+                    NavigationLink(value: Route.artist(artist.ref)) { ArtistRow(artist: artist) }
+                        .onAppear { loader.loadMoreIfNeeded(at: index, catalog) }
+                }
             }
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
                 Task { await loader.reload(catalog) }
@@ -113,6 +120,10 @@ struct FavoriteArtistsView: View {
         }
         .navigationTitle("Artists")
         .task { await loader.loadFirst(catalog) }
+        // A newly followed artist shows after a reload.
+        .onChange(of: library.followedArtistIDs.count) { old, new in
+            if new > old { Task { await loader.reload(catalog) } }
+        }
         .refreshable { await loader.reload(catalog) }
     }
 }

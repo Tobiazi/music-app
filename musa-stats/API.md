@@ -9,6 +9,7 @@ All responses are JSON. Errors have the form `{"error": "message"}` with status 
 | Request | Who may send it |
 |---|---|
 | `POST /api/plays` | Any address, with `Authorization: Bearer <token>` |
+| `POST /api/reset` | 192.168.1.0/24, 100.64.0.0/10 and localhost, with `Authorization: Bearer <token>` |
 | `GET /health` | Any address |
 | Every other request, including the stats page | 192.168.1.0/24, 100.64.0.0/10 and localhost, without a token |
 
@@ -140,6 +141,12 @@ The server computes `local_date`, `local_hour` and `local_weekday` (1 is Monday)
 - The server keeps each object as received in a `raw` JSON column, so later stats can use fields the schema doesn't name yet. Unknown fields such as `mediaTags` are kept there.
 - A snapshot updates the stored metadata. A field the snapshot leaves out keeps its stored value. A sent `artists` list replaces the track's artist list.
 - Sending the snapshot with every play is fine. A play without one still counts, and its track shows its id until a snapshot arrives.
+
+## Resetting
+
+`POST /api/reset` deletes every play and the track, album and artist rows. It needs the token and a home network or tailnet address. Before deleting, the server copies the database to `backups/musa-stats-<UTC time>.db` next to it. To undo a reset, stop the service and copy that file over `musa-stats.db`.
+
+The answer is `{"deleted": <plays deleted>, "backup": "<file name>"}`.
 
 ## Counting rules
 
