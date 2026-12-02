@@ -183,7 +183,7 @@ pytest with a temporary database. The tests cover batch ingest and resend, the t
 
 Musa uses its own player built on `AVQueuePlayer`, not the SDK's Player module. Its own player gives exact control over the queue and over the numbers the logger needs.
 
-- The queue supports play next, add to queue, shuffle and repeat. The next track's manifest is fetched before the current track ends, for gapless playback.
+- The queue supports play next, add to queue, shuffle and repeat. Repeat one means repeat once: the track plays one more time, then repeat switches off. The next track's manifest is fetched before the current track ends, for gapless playback.
 - Lock screen and Control Center show the track through `MPNowPlayingInfoCenter`. Play, pause, next, previous and seek come in through `MPRemoteCommandCenter`.
 - Background playback uses the `audio` background mode in Info.plist. A free Apple ID can sign this, because it isn't an entitlement.
 - Musa handles interruptions such as phone calls, and pauses when headphones disconnect.
@@ -199,7 +199,7 @@ Tidal's own apps report each stream to Tidal. Tidal pays artists from those repo
 - Settings lists every artist with its own setting, so the overrides can be reviewed in one place.
 - The settings are stored in Musa's local database. Each logged play records whether it was reported, in `reported_to_tidal`.
 
-The reports use the event format of the SDK's Player module, sent through the SDK's EventProducer module. This hasn't been tested with `tidalapi`'s client ID. Phase 3 checks it by reporting a play and looking for it in Tidal's own listening history.
+The reports use the event format of the SDK's Player module. Musa sends them with plain URLSession to `https://et.tidal.com/api/events`. Tested 2026-12-02 on the iPhone with `tidalapi`'s client ID: Tidal accepts the reports.
 
 ### Logging
 
