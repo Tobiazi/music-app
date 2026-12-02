@@ -16,7 +16,8 @@ struct ContentView: View {
 }
 
 /// Five pages side by side that swipe like a pager, with the mini player and
-/// a glass tab bar floating over them. Home is in the middle and opens first.
+/// a glass tab bar floating over them. Home is the first page and opens first,
+/// so the pager and the tab bar agree before the pager has laid out.
 private struct MainView: View {
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library

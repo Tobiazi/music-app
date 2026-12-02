@@ -12,9 +12,9 @@ enum Route: Hashable {
     case playlists
 }
 
-/// The tabs, in the order of the tab bar. The app opens on Home.
+/// The tabs, in the order of the tab bar. The app opens on Home, the first tab.
 enum AppTab: String, CaseIterable, Identifiable, Hashable {
-    case stats, library, home, search, settings
+    case home, search, library, stats, settings
 
     var id: String { rawValue }
 
