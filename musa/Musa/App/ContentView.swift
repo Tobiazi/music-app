@@ -1,24 +1,131 @@
 import SwiftUI
 
-/// Phase 2 test screen: log in to Tidal and play one track by id.
 struct ContentView: View {
     @Environment(TidalAuth.self) private var auth
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if auth.isLoggedIn {
-                    PlayTestView()
-                } else {
-                    LoginView()
-                }
+        if auth.isLoggedIn {
+            MainTabView()
+        } else {
+            NavigationStack {
+                LoginView().navigationTitle("Musa")
             }
-            .navigationTitle("Musa")
         }
     }
 }
 
-private struct LoginView: View {
+/// Search, Library and Settings, with the mini player above the tab bar.
+private struct MainTabView: View {
+    @Environment(AppNavigation.self) private var navigation
+
+    var body: some View {
+        @Bindable var navigation = navigation
+        TabView(selection: $navigation.tab) {
+            NavigationStack(path: $navigation.searchPath) {
+                SearchView().musaDestinations()
+            }
+            .safeAreaInset(edge: .bottom) { MiniPlayerView() }
+            .tabItem { Label("Search", systemImage: "magnifyingglass") }
+            .tag(AppTab.search)
+
+            NavigationStack(path: $navigation.libraryPath) {
+                LibraryView().musaDestinations()
+            }
+            .safeAreaInset(edge: .bottom) { MiniPlayerView() }
+            .tabItem { Label("Library", systemImage: "music.note.house") }
+            .tag(AppTab.library)
+
+            NavigationStack {
+                SettingsView()
+            }
+            .safeAreaInset(edge: .bottom) { MiniPlayerView() }
+            .tabItem { Label("Settings", systemImage: "gearshape") }
+            .tag(AppTab.settings)
+        }
+        .sheet(isPresented: $navigation.showsNowPlaying) {
+            NowPlayingView()
+        }
+    }
+}
+
+/// The current track above the tab bar. Tapping it opens Now Playing.
+private struct MiniPlayerView: View {
+    @Environment(MusaPlayer.self) private var player
+    @Environment(AppNavigation.self) private var navigation
+
+    var body: some View {
+        if let entry = player.current {
+            HStack(spacing: 10) {
+                ArtworkView(url: entry.track.coverURL(width: 160), size: 44)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(entry.track.displayTitle)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    subtitle
+                        .font(.caption)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    player.togglePlayPause()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                Button {
+                    player.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.title3)
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel("Next track")
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 8)
+            .padding(.trailing, 4)
+            .padding(.vertical, 6)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .overlay(alignment: .bottom) {
+                MiniProgressBar()
+                    .padding(.horizontal, 12)
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { navigation.showsNowPlaying = true }
+            .padding(.horizontal, 8)
+            .padding(.bottom, 4)
+        }
+    }
+
+    @ViewBuilder private var subtitle: some View {
+        if let error = player.errorMessage {
+            Text(error).foregroundStyle(.red)
+        } else if player.isLoading || player.isBuffering {
+            Text("Loading").foregroundStyle(.secondary)
+        } else {
+            Text(player.current?.track.artistNames ?? "").foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// A thin progress line, in its own view so only it redraws every half second.
+private struct MiniProgressBar: View {
+    @Environment(MusaPlayer.self) private var player
+
+    var body: some View {
+        let fraction = player.duration > 0 ? min(max(player.elapsed / player.duration, 0), 1) : 0
+        GeometryReader { proxy in
+            Capsule()
+                .fill(Color.primary.opacity(0.6))
+                .frame(width: proxy.size.width * fraction, height: 2)
+        }
+        .frame(height: 2)
+    }
+}
+
+struct LoginView: View {
     @Environment(TidalAuth.self) private var auth
     @Environment(\.openURL) private var openURL
     @State private var pending: DeviceAuthorization?
@@ -69,126 +176,5 @@ private struct LoginView: View {
             }
             pending = nil
         }
-    }
-}
-
-private struct PlayTestView: View {
-    @Environment(TidalAuth.self) private var auth
-    @Environment(MusaPlayer.self) private var player
-    @State private var trackID = "20115564"
-    @State private var quality: StreamQuality = .lossless
-    @State private var error: String?
-    @State private var loading = false
-    @State private var scrubPosition: Double?
-
-    var body: some View {
-        Form {
-            Section("Track") {
-                TextField("Tidal track id", text: $trackID)
-                    .keyboardType(.numberPad)
-                Picker("Quality", selection: $quality) {
-                    ForEach(StreamQuality.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Button(loading ? "Loading…" : "Play") { Task { await play() } }
-                    .disabled(loading || trackID.isEmpty)
-            }
-
-            if let track = player.track {
-                Section("Now playing") {
-                    HStack(alignment: .top, spacing: 12) {
-                        AsyncImage(url: track.coverURL) { image in
-                            image.resizable().scaledToFill()
-                        } placeholder: {
-                            Color.secondary.opacity(0.2)
-                        }
-                        .frame(width: 72, height: 72)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(track.displayTitle).font(.headline)
-                            Text(track.artists.joined(separator: ", ")).foregroundStyle(.secondary)
-                            if let album = track.album {
-                                Text(album).font(.footnote).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { scrubPosition ?? player.elapsed },
-                            set: { scrubPosition = $0 }
-                        ),
-                        in: 0...max(player.duration, 1)
-                    ) { editing in
-                        if !editing, let position = scrubPosition {
-                            player.seek(to: position)
-                            scrubPosition = nil
-                        }
-                    }
-                    HStack {
-                        Text(timeText(scrubPosition ?? player.elapsed))
-                        Spacer()
-                        Button {
-                            player.togglePlayPause()
-                        } label: {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.title)
-                        }
-                        .buttonStyle(.borderless)
-                        Spacer()
-                        Text(timeText(player.duration))
-                    }
-                    .font(.footnote.monospacedDigit())
-                    LabeledContent("Status", value: player.status)
-                }
-
-                if let stream = player.stream {
-                    Section("Stream") {
-                        LabeledContent("Format", value: stream.formats.joined(separator: ", "))
-                        LabeledContent("Presentation", value: stream.presentation)
-                        if let reason = stream.previewReason {
-                            LabeledContent("Preview reason", value: reason)
-                        }
-                        LabeledContent("DRM", value: stream.hasDRM ? "yes" : "no")
-                        if let isrc = track.isrc { LabeledContent("ISRC", value: isrc) }
-                    }
-                }
-            }
-
-            if let error {
-                Section("Error") { Text(error).foregroundStyle(.red).textSelection(.enabled) }
-            }
-
-            Section("Tidal account") {
-                if let session = auth.session {
-                    LabeledContent("User", value: String(session.userId))
-                    LabeledContent("Country", value: session.countryCode)
-                }
-                Button("Log out", role: .destructive) {
-                    player.pause()
-                    auth.logout()
-                }
-            }
-        }
-    }
-
-    private func play() async {
-        error = nil
-        loading = true
-        defer { loading = false }
-        let id = trackID.trimmingCharacters(in: .whitespaces)
-        do {
-            let token = try await auth.validAccessToken()
-            guard let country = auth.session?.countryCode else { throw TidalError.notLoggedIn }
-            async let track = TidalAPI.track(id: id, token: token, countryCode: country)
-            async let stream = TidalAPI.stream(id: id, quality: quality, token: token)
-            player.load(track: try await track, stream: try await stream)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func timeText(_ seconds: Double) -> String {
-        guard seconds.isFinite else { return "0:00" }
-        let total = Int(seconds)
-        return String(format: "%d:%02d", total / 60, total % 60)
     }
 }

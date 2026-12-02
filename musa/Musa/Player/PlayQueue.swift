@@ -1,0 +1,198 @@
+import Foundation
+
+enum RepeatMode: String, CaseIterable, Codable {
+    case off, all, one
+
+    var next: RepeatMode {
+        switch self {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
+}
+
+struct QueueEntry: Identifiable, Hashable {
+    let id: UUID
+    let track: Track
+    let context: PlayContext
+    /// Added with "Play next" or "Add to queue". These play before the rest of the context.
+    var isUserQueued: Bool
+
+    init(track: Track, context: PlayContext, isUserQueued: Bool = false) {
+        id = UUID()
+        self.track = track
+        self.context = context
+        self.isUserQueued = isUserQueued
+    }
+}
+
+/// The play order, the current position, shuffle and repeat. Pure logic, no playback.
+struct PlayQueue {
+    /// The play order, shuffled or not. Entries before `currentIndex` are history.
+    private(set) var entries: [QueueEntry] = []
+    /// The order without shuffle, used to turn shuffle off again.
+    private var unshuffled: [QueueEntry] = []
+    private(set) var currentIndex: Int?
+    private(set) var shuffle = false
+    var repeatMode: RepeatMode = .off
+
+    var current: QueueEntry? { currentIndex.map { entries[$0] } }
+    var isEmpty: Bool { entries.isEmpty }
+
+    /// Entries after the current one, in play order.
+    var upNext: [QueueEntry] {
+        guard let currentIndex else { return entries }
+        return Array(entries[(currentIndex + 1)...])
+    }
+
+    // MARK: - Replacing
+
+    /// Starts a new queue from a context. With `shuffle`, the start track plays
+    /// first and the rest are shuffled. A nil `startAt` with shuffle starts at a random track.
+    mutating func replace(with tracks: [Track], context: PlayContext, startAt: Int?, shuffle: Bool) {
+        let newEntries = tracks.map { QueueEntry(track: $0, context: context) }
+        unshuffled = newEntries
+        self.shuffle = shuffle
+        guard !newEntries.isEmpty else {
+            entries = []
+            currentIndex = nil
+            return
+        }
+        if shuffle {
+            let start = startAt ?? Int.random(in: 0..<newEntries.count)
+            var rest = newEntries
+            let first = rest.remove(at: start)
+            entries = [first] + rest.shuffled()
+            currentIndex = 0
+        } else {
+            entries = newEntries
+            currentIndex = min(max(startAt ?? 0, 0), newEntries.count - 1)
+        }
+    }
+
+    // MARK: - Adding
+
+    /// Inserts tracks right after the current one.
+    mutating func playNext(_ tracks: [Track], context: PlayContext) {
+        let new = tracks.map { QueueEntry(track: $0, context: context, isUserQueued: true) }
+        insert(new, at: (currentIndex ?? -1) + 1)
+    }
+
+    /// Adds tracks after the other user-queued tracks, before the rest of the context.
+    mutating func addToQueue(_ tracks: [Track], context: PlayContext) {
+        let new = tracks.map { QueueEntry(track: $0, context: context, isUserQueued: true) }
+        var position = (currentIndex ?? -1) + 1
+        while position < entries.count, entries[position].isUserQueued { position += 1 }
+        insert(new, at: position)
+    }
+
+    private mutating func insert(_ new: [QueueEntry], at position: Int) {
+        if entries.isEmpty {
+            entries = new
+            unshuffled = new
+            currentIndex = new.isEmpty ? nil : 0
+            return
+        }
+        entries.insert(contentsOf: new, at: position)
+        if shuffle {
+            // Keep them right after the current track when shuffle is turned off.
+            let anchor = current.flatMap { entry in unshuffled.firstIndex { $0.id == entry.id } } ?? (unshuffled.count - 1)
+            unshuffled.insert(contentsOf: new, at: min(anchor + 1, unshuffled.count))
+        } else {
+            unshuffled = entries
+        }
+    }
+
+    // MARK: - Editing
+
+    /// Moves entries within `upNext`, using offsets into `upNext`.
+    mutating func moveUpNext(fromOffsets source: IndexSet, toOffset destination: Int) {
+        let base = (currentIndex ?? -1) + 1
+        let next = upNext
+        let moving = source.sorted().map { next[$0] }
+        var reordered = next.enumerated().filter { !source.contains($0.offset) }.map(\.element)
+        let insertAt = destination - source.filter { $0 < destination }.count
+        reordered.insert(contentsOf: moving, at: min(max(insertAt, 0), reordered.count))
+        entries.replaceSubrange(base..., with: reordered)
+        if !shuffle { unshuffled = entries }
+    }
+
+    /// Removes entries from `upNext`, using offsets into `upNext`.
+    mutating func removeUpNext(atOffsets offsets: IndexSet) {
+        let base = (currentIndex ?? -1) + 1
+        let next = upNext
+        let ids = Set(offsets.map { next[$0].id })
+        entries.replaceSubrange(base..., with: next.filter { !ids.contains($0.id) })
+        unshuffled.removeAll { ids.contains($0.id) }
+    }
+
+    mutating func clearUpNext() {
+        let ids = Set(upNext.map(\.id))
+        if let currentIndex {
+            entries.removeSubrange((currentIndex + 1)...)
+        } else {
+            entries.removeAll()
+        }
+        unshuffled.removeAll { ids.contains($0.id) }
+    }
+
+    mutating func clear() {
+        entries = []
+        unshuffled = []
+        currentIndex = nil
+    }
+
+    // MARK: - Shuffle
+
+    mutating func setShuffle(_ on: Bool) {
+        guard on != shuffle else { return }
+        shuffle = on
+        guard let current else { return }
+        let pending = upNext.filter(\.isUserQueued)
+        let pendingIDs = Set(pending.map(\.id))
+        if on {
+            let rest = entries.filter { $0.id != current.id && !pendingIDs.contains($0.id) }.shuffled()
+            entries = [current] + pending + rest
+            currentIndex = 0
+        } else {
+            var ordered = unshuffled.filter { !pendingIDs.contains($0.id) }
+            let index = ordered.firstIndex { $0.id == current.id } ?? 0
+            ordered.insert(contentsOf: pending, at: min(index + 1, ordered.count))
+            entries = ordered
+            unshuffled = ordered
+            currentIndex = index
+        }
+    }
+
+    // MARK: - Moving through the queue
+
+    /// The index that plays after the current one. `automatic` is true when the
+    /// current track ended by itself, which is when repeat one replays it.
+    func nextIndex(automatic: Bool) -> Int? {
+        guard let currentIndex, !entries.isEmpty else { return nil }
+        if automatic && repeatMode == .one { return currentIndex }
+        if currentIndex + 1 < entries.count { return currentIndex + 1 }
+        return repeatMode == .off ? nil : 0
+    }
+
+    func previousIndex() -> Int? {
+        guard let currentIndex, !entries.isEmpty else { return nil }
+        if currentIndex > 0 { return currentIndex - 1 }
+        return repeatMode == .off ? nil : entries.count - 1
+    }
+
+    func index(of entryID: UUID) -> Int? {
+        entries.firstIndex { $0.id == entryID }
+    }
+
+    mutating func setCurrent(_ index: Int) {
+        guard entries.indices.contains(index) else { return }
+        currentIndex = index
+        // A played user-queued track becomes part of the history.
+        entries[index].isUserQueued = false
+        if let unshuffledIndex = unshuffled.firstIndex(where: { $0.id == entries[index].id }) {
+            unshuffled[unshuffledIndex].isUserQueued = false
+        }
+    }
+}
