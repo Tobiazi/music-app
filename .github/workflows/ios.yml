@@ -19,7 +19,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Pick version
         env:
@@ -42,7 +42,7 @@ jobs:
       - name: Build IPA
         run: musa/scripts/build_ipa.sh "$VERSION" "$BUILD"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: Musa-${{ env.VERSION }}-${{ env.BUILD }}
           path: musa/build/Musa-*.ipa
