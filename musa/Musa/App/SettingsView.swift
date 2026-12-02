@@ -407,7 +407,6 @@ private struct StatsServerSettingsView: View {
             resetResult = error.localizedDescription
         }
     }
-    }
 }
 
 // MARK: - Account and about
