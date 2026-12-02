@@ -789,8 +789,9 @@ final class MusaPlayer {
     private func handleRouteChange(reasonValue: UInt?) {
         outputRoute = .current
         guard let reasonValue, let reason = AVAudioSession.RouteChangeReason(rawValue: reasonValue) else { return }
-        // Headphones were unplugged or disconnected: pause like other players do.
-        if reason == .oldDeviceUnavailable, isPlaying {
+        // Headphones were unplugged or disconnected. AVPlayer may already have
+        // paused by itself, so pause anyway to stop a later interruption from resuming.
+        if reason == .oldDeviceUnavailable, queue.current != nil {
             pause()
         }
     }
