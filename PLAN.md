@@ -2,7 +2,7 @@
 
 Musa is a personal iOS Tidal player that logs every play. musa-stats is a Flask server on the macbook that stores the plays, computes statistics and shows them on a web page. Together they replace last.fm without sending listening data to a third party.
 
-Status, 2026-12-02: phases 1 to 4 are built. musa-stats runs on the macbook on port 5007. Musa 0.4.0 logs plays to musa-stats and has a Stats tab, lyrics, likes, playlist editing and swipeable tabs. Not yet tested on the phone.
+Status, 2026-12-02: phases 1 to 5 are built. musa-stats runs on the macbook on port 5007, and Musa 0.4.2 uploads plays to it. Musa 0.5.0 adds crossfade, track and artist radio, an Updates page for releases from followed artists, saved track lists and a Storage page in Settings. The tab order is Home, Search, Library, Stats, Settings, and the app opens on Home.
 
 ## Decisions so far
 
@@ -251,7 +251,9 @@ musa-stats comes first because it doesn't need GitHub. The iOS work starts with 
 3. **Musa player.** Includes the Tidal reporting settings and the check that reports reach Tidal. Search, library, playlists, queue, shuffle and repeat, quality settings, background audio and interruptions.
 4. **Musa logging.** Play recorder, local queue and uploader, tested end to end against musa-stats.
 5. **Musa stats tab.** Swift Charts views for every endpoint, with the on-disk cache.
-6. **Later, optional.** Make `tidal/play_tidal_enhanced.py` post its plays too, as source `linux-cli`. Import a Tidal GDPR export once you have one. Add offline downloads.
+6. **Bug hunting releases.** 0.5 and 0.6 are for finding bugs. 0.6 adds downloads of tracks, playlists and albums, then a mixer with presets such as bass boost, which can only process downloaded files.
+7. **After that.** Local notifications for new releases and server-side trends, from background refresh, which works without a paid developer account. Lock screen shortcuts and widgets, which need an app extension.
+8. **Later, optional.** Make `tidal/play_tidal_enhanced.py` post its plays too, as source `linux-cli`. Import a Tidal GDPR export once you have one. Add offline downloads.
 
 ## Cleanup on the macbook when phase 2 deploys
 
