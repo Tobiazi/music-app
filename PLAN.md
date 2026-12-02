@@ -2,7 +2,7 @@
 
 Musa is a personal iOS Tidal player that logs every play. musa-stats is a Flask server on the macbook that stores the plays, computes statistics and shows them on a web page. Together they replace last.fm without sending listening data to a third party.
 
-Status: plan only. Nothing is built yet. Decisions marked "open" need an answer before the matching phase starts.
+Status, 2026-12-02: phase 2 is done. Musa 0.1.0 logs in to Tidal and plays full FLAC, including hi-res, on the iPhone 13. It installs and updates through the SideStore source. musa-stats (phase 1) isn't built yet.
 
 ## Decisions so far
 
@@ -25,7 +25,7 @@ Tested 2026-12-02 on the macbook with the existing `tidalapi` login:
 - With `manifestType=HLS&uriScheme=HTTPS` the response holds a plain HTTPS playlist URL. The playlist and its segments download without a token, so AVPlayer can open the URL directly.
 - The old v1 endpoint that `tidalapi` uses caps this client at 320k AAC.
 
-Not tested yet: playback on the iPhone itself, and the official SDK's Auth module with `tidalapi`'s client ID.
+Confirmed on the iPhone 13 with Musa 0.1.0: device login with `tidalapi`'s client ID works, and AVPlayer plays full-length AAC, FLAC and hi-res FLAC from these playlists. Musa uses its own login code, not the SDK's Auth module.
 
 ## Repository layout
 
