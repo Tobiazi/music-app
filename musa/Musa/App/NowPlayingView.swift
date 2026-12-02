@@ -10,13 +10,18 @@ struct NowPlayingView: View {
     @State private var showsQueue = false
 
     var body: some View {
-        ZStack {
-            NowPlayingBackground(url: player.current?.track.coverURL(width: 640))
+        Group {
             if let entry = player.current {
                 content(entry)
             } else {
                 ContentUnavailableView("Nothing is playing", systemImage: "music.note")
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // A background never changes the layout, so the oversized blurred cover
+        // can't widen the screen's content.
+        .background {
+            NowPlayingBackground(url: player.current?.track.coverURL(width: 640))
         }
         .environment(\.colorScheme, .dark)
         .sheet(isPresented: $showsQueue) {
@@ -124,21 +129,26 @@ private struct NowPlayingBackground: View {
     let url: URL?
 
     var body: some View {
-        ZStack {
-            Color.black
-            AsyncImage(url: url) { phase in
-                if let image = phase.image {
-                    image.resizable().scaledToFill()
-                } else {
-                    Color.clear
+        // The image fills an overlay of a plain colour and is clipped to it,
+        // so its scaled-to-fill size stays inside the screen.
+        Color.black
+            .overlay {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        Color.clear
+                    }
                 }
+                .blur(radius: 70)
+                .saturation(1.4)
+                .opacity(0.9)
             }
-            .blur(radius: 70)
-            .saturation(1.4)
-            .opacity(0.9)
-            LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
-        }
-        .ignoresSafeArea()
+            .overlay {
+                LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
+            }
+            .clipped()
+            .ignoresSafeArea()
         .animation(.easeInOut(duration: 0.6), value: url)
     }
 }
