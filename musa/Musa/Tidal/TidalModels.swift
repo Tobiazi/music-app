@@ -111,6 +111,8 @@ struct PlayContext: Hashable, Codable {
     let kind: Kind
     let id: String?
     let name: String?
+    /// The album or playlist cover, for the Home grid of recently played.
+    var cover: Artwork? = nil
 
     static let search = PlayContext(kind: .search, id: nil, name: "Search")
     static let favorites = PlayContext(kind: .favorites, id: nil, name: "Favorite tracks")

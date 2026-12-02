@@ -1,25 +1,156 @@
 import SwiftUI
 
-/// Cover, title and subtitle at the top of a detail screen.
-private struct DetailHeader<Subtitle: View>: View {
-    let artworkURL: URL?
-    var circle = false
+// MARK: - Page layout
+
+/// The big image at the top of a detail page.
+enum HeroArt {
+    case image(URL?)
+    /// A symbol on the accent colour, for pages without a cover such as Liked tracks.
+    case symbol(String)
+}
+
+/// A detail page: the cover full width at the top, fading into a background
+/// tinted with the cover's colour, then the header and the rows.
+struct DetailPage<Header: View, Rows: View>: View {
     let title: String
-    @ViewBuilder let subtitle: Subtitle
+    let hero: HeroArt
+    @ViewBuilder let header: Header
+    @ViewBuilder let rows: Rows
+
+    @Environment(ArtworkColors.self) private var colors
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        VStack(spacing: 8) {
-            ArtworkView(url: artworkURL, size: circle ? 160 : 220, circle: circle)
-                .shadow(radius: 8, y: 4)
-            Text(title)
-                .font(.title2.bold())
-                .multilineTextAlignment(.center)
-            subtitle
-                .multilineTextAlignment(.center)
+        ScrollView {
+            VStack(spacing: 0) {
+                heroView
+                VStack(spacing: 14) {
+                    header
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 20)
+                .padding(.top, -48)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    rows
+                }
+                .padding(.top, 20)
+            }
+            .padding(.bottom, 32)
         }
-        .frame(maxWidth: .infinity)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
+        .ignoresSafeArea(edges: .top)
+        .background {
+            BackdropGradient(color: backdrop)
+                .animation(.easeInOut(duration: 0.5), value: backdrop)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .task(id: heroURL) {
+            if settings.tintsFromArtwork { await colors.load(heroURL) }
+        }
+    }
+
+    private var heroURL: URL? {
+        if case let .image(url) = hero { return url }
+        return nil
+    }
+
+    private var backdrop: Color {
+        guard settings.tintsFromArtwork, heroURL != nil else { return Color(.systemBackground) }
+        return colors.backdrop(for: heroURL, scheme: scheme)
+    }
+
+    private var heroView: some View {
+        Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay {
+                switch hero {
+                case let .image(url):
+                    AsyncImage(url: url) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill()
+                        } else {
+                            Color.clear
+                        }
+                    }
+                case let .symbol(name):
+                    ZStack {
+                        Rectangle().fill(.tint)
+                        LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
+                        Image(systemName: name)
+                            .font(.system(size: 96, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                }
+            }
+            .clipped()
+            .mask {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black, location: 0.55),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+/// The big centred title under the hero image.
+private struct PageTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.title.bold())
+            .multilineTextAlignment(.center)
+            .lineLimit(3)
+            .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
+    }
+}
+
+/// "Play next" and "Add to queue" for a whole list of tracks.
+private struct QueueMenuItems: View {
+    let tracks: [Track]
+    let context: PlayContext
+
+    @Environment(MusaPlayer.self) private var player
+
+    var body: some View {
+        Button {
+            player.playNext(tracks, context: context)
+        } label: {
+            Label("Play next", systemImage: "text.line.first.and.arrowtriangle.forward")
+        }
+        Button {
+            player.addToQueue(tracks, context: context)
+        } label: {
+            Label("Add to queue", systemImage: "text.line.last.and.arrowtriangle.forward")
+        }
+    }
+}
+
+/// A row of tracks with dividers, inside a detail page.
+private struct TrackRows: View {
+    let tracks: [Track]
+    let context: PlayContext
+    var showsArtwork = true
+    var onAppear: ((Int) -> Void)?
+    let play: (Int) -> Void
+
+    var body: some View {
+        ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+            TrackRow(track: track, context: context, showsArtwork: showsArtwork) {
+                play(index)
+            }
+            .padding(.horizontal, 20)
+            .rowDivider(leading: 20)
+            .onAppear { onAppear?(index) }
+        }
     }
 }
 
@@ -36,8 +167,10 @@ struct AlbumView: View {
     @State private var isLoading = false
     @State private var error: String?
 
+    private var cover: Artwork? { album?.cover ?? summary.cover }
+
     private var context: PlayContext {
-        PlayContext(kind: .album, id: summary.id, name: album?.title ?? summary.title)
+        PlayContext(kind: .album, id: summary.id, name: album?.title ?? summary.title, cover: cover)
     }
 
     private var volumes: [Int] {
@@ -45,53 +178,55 @@ struct AlbumView: View {
     }
 
     var body: some View {
-        List {
-            Section {
-                DetailHeader(artworkURL: (album?.cover ?? summary.cover)?.url(width: 640), title: album?.title ?? summary.title) {
-                    if let album {
-                        VStack(spacing: 4) {
-                            HStack(spacing: 8) {
-                                ForEach(album.artists) { artist in
-                                    Button(artist.name) { navigation.open(.artist(artist)) }
-                                        .buttonStyle(.borderless)
-                                }
-                            }
-                            .font(.headline)
-                            Text(details(album))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
+        DetailPage(title: album?.title ?? summary.title, hero: .image(cover?.url(width: 1080))) {
+            PageTitle(text: album?.title ?? summary.title)
+            if let album {
+                HStack(spacing: 12) {
+                    ForEach(album.artists) { artist in
+                        Button(artist.name) { navigation.open(.artist(artist)) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.tint)
                     }
                 }
-                PlayButtons(isDisabled: tracks.isEmpty) {
-                    player.play(tracks, context: context, startAt: 0)
-                } shuffle: {
-                    player.play(tracks, context: context, startAt: nil, shuffle: true)
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                .font(.subheadline.bold())
+                .lineLimit(1)
+                Text(details(album))
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
             }
-
+            DetailActions(isDisabled: tracks.isEmpty) {
+                player.play(tracks, context: context, startAt: 0)
+            } shuffle: {
+                player.play(tracks, context: context, startAt: nil, shuffle: true)
+            } menuItems: {
+                QueueMenuItems(tracks: tracks, context: context)
+            }
+            .padding(.top, 4)
+        } rows: {
             ForEach(volumes, id: \.self) { volume in
-                Section {
-                    ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
-                        if (track.volumeNumber ?? 1) == volume {
-                            TrackRow(track: track, context: context, number: track.trackNumber ?? index + 1) {
-                                player.play(tracks, context: context, startAt: index)
-                            }
-                        }
+                if volumes.count > 1 {
+                    Text("Disc \(volume)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 16)
+                        .padding(.bottom, 4)
+                }
+                let indexed = Array(tracks.enumerated()).filter { ($0.element.volumeNumber ?? 1) == volume }
+                ForEach(indexed, id: \.offset) { index, track in
+                    TrackRow(track: track, context: context, showsArtwork: false) {
+                        player.play(tracks, context: context, startAt: index)
                     }
-                } header: {
-                    if volumes.count > 1 { Text("Disc \(volume)") }
+                    .padding(.horizontal, 20)
+                    .rowDivider(leading: 20)
                 }
             }
-
             LoadStateRow(isLoading: isLoading, error: error) {
                 Task { await load() }
             }
+            .padding(20)
         }
-        .navigationTitle(album?.title ?? summary.title)
-        .navigationBarTitleDisplayMode(.inline)
         .task {
             if album == nil { await load() }
         }
@@ -169,71 +304,92 @@ struct ArtistView: View {
         })
     }
 
+    private var name: String { artist?.name ?? summary.name }
+
     private var context: PlayContext {
-        PlayContext(kind: .artist, id: summary.id, name: artist?.name ?? summary.name)
+        PlayContext(kind: .artist, id: summary.id, name: name)
     }
 
     var body: some View {
-        List {
-            Section {
-                DetailHeader(artworkURL: artist?.picture?.url(width: 640), circle: true, title: artist?.name ?? summary.name) {
-                    EmptyView()
-                }
-                PlayButtons(isDisabled: topTracks.isEmpty) {
-                    player.play(topTracks, context: context, startAt: 0)
-                } shuffle: {
-                    player.play(topTracks, context: context, startAt: nil, shuffle: true)
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+        DetailPage(title: name, hero: .image(artist?.picture?.url(width: 1080))) {
+            PageTitle(text: name)
+            reportingMenu
+            DetailActions(isDisabled: topTracks.isEmpty) {
+                player.play(topTracks, context: context, startAt: 0)
+            } shuffle: {
+                player.play(topTracks, context: context, startAt: nil, shuffle: true)
+            } menuItems: {
+                QueueMenuItems(tracks: topTracks, context: context)
             }
-
-            Section {
-                Picker("Report plays to Tidal", selection: reportBinding) {
-                    ForEach(ArtistReportSetting.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.menu)
-            } footer: {
-                Text(settings.reportPlays
-                    ? "The overall switch in Settings is on. For a track with several artists, the first listed artist decides."
-                    : "The overall switch in Settings is off. For a track with several artists, the first listed artist decides.")
-            }
-
+            .padding(.top, 4)
+        } rows: {
             if !topTracks.isEmpty {
-                Section("Top tracks") {
-                    let shown = showsAllTracks ? topTracks : Array(topTracks.prefix(5))
-                    ForEach(Array(shown.enumerated()), id: \.offset) { index, track in
-                        TrackRow(track: track, context: context) {
-                            player.play(topTracks, context: context, startAt: index)
-                        }
+                SectionTitle(text: "Popular")
+                let shown = showsAllTracks ? topTracks : Array(topTracks.prefix(5))
+                TrackRows(tracks: shown, context: context) { index in
+                    player.play(topTracks, context: context, startAt: index)
+                }
+                if topTracks.count > 5 {
+                    Button(showsAllTracks ? "Show fewer" : "Show all \(topTracks.count)") {
+                        withAnimation { showsAllTracks.toggle() }
                     }
-                    if topTracks.count > 5 {
-                        Button(showsAllTracks ? "Show fewer" : "Show all \(topTracks.count)") {
-                            showsAllTracks.toggle()
-                        }
-                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
                 }
             }
 
-            Section("Albums and singles") {
-                ForEach(Array(albums.items.enumerated()), id: \.element.id) { index, album in
-                    NavigationLink(value: Route.album(album.ref)) { AlbumRow(album: album, showsArtist: false) }
+            if !albums.items.isEmpty {
+                Carousel(title: "Albums and singles") {
+                    ForEach(Array(albums.items.enumerated()), id: \.element.id) { index, album in
+                        NavigationLink(value: Route.album(album.ref)) {
+                            CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: albumSubtitle(album))
+                        }
+                        .buttonStyle(.plain)
                         .onAppear { albums.loadMoreIfNeeded(at: index, catalog) }
+                    }
                 }
-                LoadStateRow(isLoading: albums.isLoading, error: albums.error) {
-                    Task { await albums.reload(catalog) }
-                }
+                .padding(.top, 24)
             }
 
-            LoadStateRow(isLoading: isLoading, error: error) {
-                Task { await load() }
+            LoadStateRow(isLoading: isLoading || albums.isLoading, error: error ?? albums.error) {
+                Task {
+                    await load()
+                    await albums.reload(catalog)
+                }
             }
+            .padding(20)
         }
-        .navigationTitle(artist?.name ?? summary.name)
-        .navigationBarTitleDisplayMode(.inline)
         .task {
             if artist == nil { await load() }
             await albums.loadFirst(catalog)
+        }
+    }
+
+    /// The per-artist reporting setting, as a glass pill under the name.
+    private var reportingMenu: some View {
+        Menu {
+            Picker("Report plays to Tidal", selection: reportBinding) {
+                ForEach(ArtistReportSetting.allCases) { Text($0.title).tag($0) }
+            }
+        } label: {
+            Label(reportingTitle, systemImage: "dot.radiowaves.up.forward")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: .capsule)
+    }
+
+    private var reportingTitle: String {
+        switch settings.reportSetting(for: summary.id) {
+        case .followOverall: settings.reportPlays ? "Reports plays (follows Settings)" : "No reporting (follows Settings)"
+        case .always: "Always reports plays"
+        case .never: "Never reports plays"
         }
     }
 
@@ -243,6 +399,10 @@ struct ArtistView: View {
             get: { settings.reportSetting(for: ref.id) },
             set: { settings.setReportSetting($0, for: ref) }
         )
+    }
+
+    private func albumSubtitle(_ album: Album) -> String {
+        [album.albumType.map { $0.capitalized }, album.year].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func load() async {
@@ -257,6 +417,19 @@ struct ArtistView: View {
             if !PagedLoader<Track>.isCancellation(error) { self.error = error.localizedDescription }
         }
         isLoading = false
+    }
+}
+
+/// A section heading inside a detail page.
+struct SectionTitle: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.title3.bold())
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            .padding(.bottom, 6)
     }
 }
 
@@ -281,48 +454,43 @@ struct PlaylistView: View {
     private var shown: Playlist { playlist ?? summary }
 
     private var context: PlayContext {
-        PlayContext(kind: .playlist, id: summary.id, name: shown.name)
+        PlayContext(kind: .playlist, id: summary.id, name: shown.name, cover: shown.cover)
     }
 
     var body: some View {
-        List {
-            Section {
-                DetailHeader(artworkURL: shown.cover?.url(width: 640), title: shown.name) {
-                    VStack(spacing: 4) {
-                        if let description = shown.description {
-                            Text(description)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(4)
-                        }
-                        Text("\(shown.numberOfItems) tracks · \(formatTotal(shown.duration))")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                PlayButtons(isDisabled: loader.items.isEmpty) {
-                    Task { await playAll(shuffle: false) }
-                } shuffle: {
-                    Task { await playAll(shuffle: true) }
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+        DetailPage(title: shown.name, hero: .image(shown.cover?.url(width: 1080))) {
+            PageTitle(text: shown.name)
+            if let description = shown.description {
+                Text(description)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
             }
-
-            Section {
-                ForEach(Array(loader.items.enumerated()), id: \.offset) { index, track in
-                    TrackRow(track: track, context: context) {
-                        player.play(loader.items, context: context, startAt: index)
-                    }
-                    .onAppear { loader.loadMoreIfNeeded(at: index, catalog) }
-                }
-                LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
-                    Task { await loader.reload(catalog) }
-                }
+            if shown.numberOfItems > 0 {
+                Label("\(shown.numberOfItems) tracks · \(formatTotal(shown.duration))", systemImage: "globe")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
+            DetailActions(isDisabled: loader.items.isEmpty) {
+                Task { await playAll(shuffle: false) }
+            } shuffle: {
+                Task { await playAll(shuffle: true) }
+            } menuItems: {
+                QueueMenuItems(tracks: loader.items, context: context)
+            }
+            .padding(.top, 4)
+        } rows: {
+            TrackRows(tracks: loader.items, context: context, onAppear: { index in
+                loader.loadMoreIfNeeded(at: index, catalog)
+            }) { index in
+                player.play(loader.items, context: context, startAt: index)
+            }
+            LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
+                Task { await loader.reload(catalog) }
+            }
+            .padding(20)
         }
-        .navigationTitle(shown.name)
-        .navigationBarTitleDisplayMode(.inline)
         .task {
             await loader.loadFirst(catalog)
             if playlist == nil { playlist = try? await catalog.playlist(id: summary.id) }
@@ -333,5 +501,46 @@ struct PlaylistView: View {
     private func playAll(shuffle: Bool) async {
         await loader.loadAll(catalog)
         player.play(loader.items, context: context, startAt: shuffle ? nil : 0, shuffle: shuffle)
+    }
+}
+
+// MARK: - Liked tracks
+
+struct FavoriteTracksView: View {
+    @Environment(TidalCatalog.self) private var catalog
+    @Environment(MusaPlayer.self) private var player
+    @State private var loader = PagedLoader<Track> { catalog, cursor in
+        try await catalog.favoriteTracks(cursor: cursor)
+    }
+
+    var body: some View {
+        DetailPage(title: "Liked tracks", hero: .symbol("heart.fill")) {
+            PageTitle(text: "Liked tracks")
+            DetailActions(isDisabled: loader.items.isEmpty) {
+                Task { await playAll(shuffle: false) }
+            } shuffle: {
+                Task { await playAll(shuffle: true) }
+            } menuItems: {
+                QueueMenuItems(tracks: loader.items, context: .favorites)
+            }
+            .padding(.top, 4)
+        } rows: {
+            TrackRows(tracks: loader.items, context: .favorites, onAppear: { index in
+                loader.loadMoreIfNeeded(at: index, catalog)
+            }) { index in
+                player.play(loader.items, context: .favorites, startAt: index)
+            }
+            LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
+                Task { await loader.reload(catalog) }
+            }
+            .padding(20)
+        }
+        .task { await loader.loadFirst(catalog) }
+        .refreshable { await loader.reload(catalog) }
+    }
+
+    private func playAll(shuffle: Bool) async {
+        await loader.loadAll(catalog)
+        player.play(loader.items, context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
     }
 }

@@ -55,6 +55,19 @@ final class AppSettings {
         didSet { defaults.set(reportEndpoint.rawValue, forKey: Keys.reportEndpoint) }
     }
 
+    var theme: AccentTheme {
+        didSet { defaults.set(theme.rawValue, forKey: Keys.theme) }
+    }
+
+    var appearance: AppearanceMode {
+        didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
+    }
+
+    /// Tints detail pages and Home tiles with colours from the cover art.
+    var tintsFromArtwork: Bool {
+        didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
+    }
+
     /// Artists with an override, keyed by Tidal artist id. Artists that follow
     /// the overall switch aren't stored.
     private(set) var artistOverrides: [String: StoredOverride] {
@@ -74,6 +87,9 @@ final class AppSettings {
         static let reportPlays = "report.enabled"
         static let reportEndpoint = "report.endpoint"
         static let artistOverrides = "report.artistOverrides"
+        static let theme = "appearance.theme"
+        static let appearance = "appearance.mode"
+        static let tintsFromArtwork = "appearance.tintsFromArtwork"
     }
 
     init() {
@@ -82,6 +98,9 @@ final class AppSettings {
         cellularQuality = defaults.string(forKey: Keys.cellularQuality).flatMap { StreamQuality(rawValue: $0) } ?? .high
         reportPlays = defaults.bool(forKey: Keys.reportPlays)
         reportEndpoint = defaults.string(forKey: Keys.reportEndpoint).flatMap { ReportEndpoint(rawValue: $0) } ?? .legacy
+        theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
+        appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
+        tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
         if let data = defaults.data(forKey: Keys.artistOverrides),
            let stored = try? JSONDecoder().decode([String: StoredOverride].self, from: data) {
             artistOverrides = stored

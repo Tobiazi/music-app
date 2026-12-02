@@ -94,6 +94,21 @@ final class TidalCatalog {
         return ids
     }
 
+    // MARK: - Mixes
+
+    /// Tidal's personal mixes. Each one is a playlist that Musa opens like any other.
+    enum MixKind: String {
+        case daily = "userDailyMixes"
+        case discovery = "userDiscoveryMixes"
+        case newReleases = "userNewReleaseMixes"
+    }
+
+    func mixes(_ kind: MixKind) async throws -> [Playlist] {
+        let document = try await get("\(kind.rawValue)/me", [("include", "items,items.coverArt")])
+        guard let root = document.primary.first else { return [] }
+        return document.related(root, "items").compactMap { document.playlist($0) }
+    }
+
     // MARK: - Details
 
     func track(id: String) async throws -> Track {

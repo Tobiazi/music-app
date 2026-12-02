@@ -1,0 +1,144 @@
+import SwiftUI
+
+/// The last played albums and playlists, then Tidal's mixes and the user's collection.
+struct HomeView: View {
+    @Environment(TidalCatalog.self) private var catalog
+    @Environment(RecentContexts.self) private var recents
+    @Environment(MusaPlayer.self) private var player
+
+    @State private var dailyMixes: [Playlist] = []
+    @State private var madeForYou: [Playlist] = []
+    @State private var albums: [Album] = []
+    @State private var playlists: [Playlist] = []
+    @State private var artists: [Artist] = []
+    @State private var error: String?
+    @State private var hasLoaded = false
+
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(gridItems) { item in
+                        NavigationLink(value: item.route) {
+                            HomeTile(imageURL: item.cover?.url(width: 160), title: item.name, isPlaying: isPlaying(item))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 20)
+
+                if !dailyMixes.isEmpty {
+                    Carousel(title: "Your mixes") {
+                        ForEach(dailyMixes) { mix in
+                            playlistCard(mix)
+                        }
+                    }
+                }
+
+                if !madeForYou.isEmpty {
+                    Carousel(title: "Made for you") {
+                        ForEach(madeForYou) { mix in
+                            playlistCard(mix)
+                        }
+                    }
+                }
+
+                if !albums.isEmpty {
+                    Carousel(title: "Recently liked albums") {
+                        ForEach(albums) { album in
+                            NavigationLink(value: Route.album(album.ref)) {
+                                CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: album.artistNames)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if !artists.isEmpty {
+                    Carousel(title: "Your artists") {
+                        ForEach(artists) { artist in
+                            NavigationLink(value: Route.artist(artist.ref)) {
+                                CoverCard(imageURL: artist.picture?.url(width: 320), title: artist.name, circle: true, width: 120)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if let error {
+                    LoadStateRow(isLoading: false, error: error) {
+                        Task { await load() }
+                    }
+                    .padding(.horizontal, 20)
+                }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 24)
+        }
+        .navigationTitle(greeting)
+        .task {
+            if !hasLoaded { await load() }
+        }
+        .refreshable { await load() }
+    }
+
+    /// Up to 6 recently played albums and playlists, topped up from the collection.
+    private var gridItems: [RecentItem] {
+        var items = Array(recents.items.prefix(6))
+        var seen = Set(items.map(\.id))
+        let fillers = playlists.map {
+            RecentItem(kind: .playlist, itemID: $0.id, name: $0.name, cover: $0.cover, playedAt: .distantPast)
+        } + albums.map {
+            RecentItem(kind: .album, itemID: $0.id, name: $0.title, cover: $0.cover, playedAt: .distantPast)
+        }
+        for filler in fillers where items.count < 6 && !seen.contains(filler.id) {
+            items.append(filler)
+            seen.insert(filler.id)
+        }
+        return items
+    }
+
+    private func isPlaying(_ item: RecentItem) -> Bool {
+        guard let context = player.current?.context else { return false }
+        return context.id == item.itemID && context.kind.rawValue == item.kind.rawValue
+    }
+
+    private func playlistCard(_ playlist: Playlist) -> some View {
+        NavigationLink(value: Route.playlist(playlist)) {
+            CoverCard(imageURL: playlist.cover?.url(width: 320), title: playlist.name, subtitle: playlist.description)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var greeting: String {
+        switch Calendar.current.component(.hour, from: Date()) {
+        case 5..<12: "Good morning"
+        case 12..<18: "Good afternoon"
+        case 18..<23: "Good evening"
+        default: "Good night"
+        }
+    }
+
+    private func load() async {
+        error = nil
+        async let daily = try? catalog.mixes(.daily)
+        async let discovery = try? catalog.mixes(.discovery)
+        async let newReleases = try? catalog.mixes(.newReleases)
+        async let likedAlbums = try? catalog.favoriteAlbums(cursor: nil)
+        async let collection = try? catalog.collectionPlaylists(cursor: nil)
+        async let likedArtists = try? catalog.favoriteArtists(cursor: nil)
+
+        dailyMixes = await daily ?? []
+        madeForYou = (await discovery ?? []) + (await newReleases ?? [])
+        albums = Array((await likedAlbums)?.items.prefix(12) ?? [])
+        playlists = (await collection)?.items ?? []
+        artists = Array((await likedArtists)?.items.prefix(12) ?? [])
+
+        if dailyMixes.isEmpty, madeForYou.isEmpty, albums.isEmpty, playlists.isEmpty, artists.isEmpty {
+            error = "Couldn't load Home from Tidal. Check the connection and try again."
+        }
+        hasLoaded = true
+    }
+}

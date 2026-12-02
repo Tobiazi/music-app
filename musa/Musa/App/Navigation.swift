@@ -13,14 +13,15 @@ enum Route: Hashable {
 }
 
 enum AppTab: Hashable {
-    case search, library, settings
+    case home, search, library, settings
 }
 
 /// The selected tab, each tab's navigation path and the Now Playing sheet.
 @MainActor
 @Observable
 final class AppNavigation {
-    var tab: AppTab = .library
+    var tab: AppTab = .home
+    var homePath: [Route] = []
     var searchPath: [Route] = []
     var libraryPath: [Route] = []
     var showsNowPlaying = false
@@ -29,6 +30,8 @@ final class AppNavigation {
     func open(_ route: Route) {
         showsNowPlaying = false
         switch tab {
+        case .home:
+            homePath.append(route)
         case .search:
             searchPath.append(route)
         case .library:

@@ -1,55 +1,75 @@
 import SwiftUI
 
+/// Shortcuts to the collection, then the user's playlists.
 struct LibraryView: View {
+    @Environment(TidalCatalog.self) private var catalog
+    @State private var playlists = PagedLoader<Playlist> { catalog, cursor in
+        try await catalog.collectionPlaylists(cursor: cursor)
+    }
+
+    private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
+
     var body: some View {
-        List {
-            NavigationLink(value: Route.favoriteTracks) { Label("Tracks", systemImage: "heart") }
-            NavigationLink(value: Route.favoriteAlbums) { Label("Albums", systemImage: "square.stack") }
-            NavigationLink(value: Route.favoriteArtists) { Label("Artists", systemImage: "music.mic") }
-            NavigationLink(value: Route.playlists) { Label("Playlists", systemImage: "music.note.list") }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 24) {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    shortcut("Liked tracks", systemImage: "heart.fill", route: .favoriteTracks)
+                    shortcut("Albums", systemImage: "square.stack.fill", route: .favoriteAlbums)
+                    shortcut("Artists", systemImage: "music.mic", route: .favoriteArtists)
+                    shortcut("Playlists", systemImage: "music.note.list", route: .playlists)
+                }
+                .padding(.horizontal, 20)
+
+                if !playlists.items.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("Recently added playlists")
+                            .font(.title3.bold())
+                            .padding(.horizontal, 20)
+                            .padding(.bottom, 8)
+                        ForEach(playlists.items.prefix(12)) { playlist in
+                            NavigationLink(value: Route.playlist(playlist)) {
+                                PlaylistRow(playlist: playlist)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.vertical, 6)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.horizontal, 20)
+                            .rowDivider(leading: 88)
+                        }
+                    }
+                }
+
+                LoadStateRow(isLoading: playlists.isLoading, error: playlists.error) {
+                    Task { await playlists.reload(catalog) }
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.vertical, 8)
         }
         .navigationTitle("Library")
-    }
-}
-
-struct FavoriteTracksView: View {
-    @Environment(TidalCatalog.self) private var catalog
-    @Environment(MusaPlayer.self) private var player
-    @State private var loader = PagedLoader<Track> { catalog, cursor in
-        try await catalog.favoriteTracks(cursor: cursor)
+        .task { await playlists.loadFirst(catalog) }
+        .refreshable { await playlists.reload(catalog) }
     }
 
-    var body: some View {
-        List {
-            Section {
-                PlayButtons(isDisabled: loader.items.isEmpty) {
-                    Task { await playAll(shuffle: false) }
-                } shuffle: {
-                    Task { await playAll(shuffle: true) }
-                }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+    private func shortcut(_ title: String, systemImage: String, route: Route) -> some View {
+        NavigationLink(value: route) {
+            HStack(spacing: 12) {
+                Image(systemName: systemImage)
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.tint)
+                    .frame(width: 28)
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
             }
-            Section {
-                ForEach(Array(loader.items.enumerated()), id: \.offset) { index, track in
-                    TrackRow(track: track, context: .favorites) {
-                        player.play(loader.items, context: .favorites, startAt: index)
-                    }
-                    .onAppear { loader.loadMoreIfNeeded(at: index, catalog) }
-                }
-                LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
-                    Task { await loader.reload(catalog) }
-                }
-            }
+            .padding(.horizontal, 14)
+            .frame(height: 60)
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 16))
         }
-        .navigationTitle("Tracks")
-        .task { await loader.loadFirst(catalog) }
-        .refreshable { await loader.reload(catalog) }
-    }
-
-    private func playAll(shuffle: Bool) async {
-        await loader.loadAll(catalog)
-        player.play(loader.items, context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
+        .buttonStyle(.plain)
     }
 }
 

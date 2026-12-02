@@ -60,58 +60,86 @@ struct ArtworkView: View {
 struct TrackRow: View {
     let track: Track
     let context: PlayContext
-    /// Shows this number instead of the artwork, as in an album.
-    var number: Int?
+    /// Album pages leave the cover out, since every track shares it.
+    var showsArtwork = true
     let action: () -> Void
 
     @Environment(MusaPlayer.self) private var player
 
     var body: some View {
         let isCurrent = player.current?.track.id == track.id
-        Button(action: action) {
-            HStack(spacing: 12) {
-                if let number {
-                    Text("\(number)")
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 24)
-                } else {
-                    ArtworkView(url: track.coverURL(width: 160), size: 44)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 4) {
-                        Text(track.displayTitle)
-                            .lineLimit(1)
-                            .foregroundStyle(isCurrent ? Color.accentColor : Color.primary)
-                        if track.explicit { ExplicitBadge() }
+        HStack(spacing: 8) {
+            Button(action: action) {
+                HStack(spacing: 12) {
+                    if showsArtwork {
+                        ArtworkView(url: track.coverURL(width: 160), size: 48)
                     }
-                    Text(track.artistNames)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            if isCurrent {
+                                Image(systemName: "waveform")
+                                    .font(.caption.bold())
+                                    .foregroundStyle(.tint)
+                                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                            }
+                            Text(track.displayTitle)
+                                .lineLimit(1)
+                                .foregroundStyle(isCurrent ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+                        }
+                        HStack(spacing: 5) {
+                            if track.explicit { ExplicitBadge() }
+                            Text(track.artistNames)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer(minLength: 0)
                 }
-                Spacer(minLength: 4)
-                Text(formatTime(track.duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
             }
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(!track.isStreamable)
+
+            Menu {
+                TrackMenuItems(track: track, context: context)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 36, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("More for \(track.title)")
         }
-        .buttonStyle(.plain)
-        .disabled(!track.isStreamable)
+        .padding(.vertical, 4)
         .opacity(track.isStreamable ? 1 : 0.4)
         .contextMenu { TrackMenuItems(track: track, context: context) }
     }
 }
 
+/// A small filled "E" next to explicit tracks.
 struct ExplicitBadge: View {
     var body: some View {
         Text("E")
-            .font(.caption2.bold())
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 3)
-            .overlay(RoundedRectangle(cornerRadius: 2).stroke(.secondary, lineWidth: 1))
+            .font(.system(size: 9, weight: .bold))
+            .foregroundStyle(Color(.systemBackground))
+            .frame(width: 14, height: 14)
+            .background(.secondary, in: RoundedRectangle(cornerRadius: 3))
             .accessibilityLabel("Explicit")
+    }
+}
+
+extension View {
+    /// A thin line under a row in a scrolling page.
+    func rowDivider(leading: CGFloat = 0) -> some View {
+        overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(.separator)
+                .frame(height: 0.5)
+                .padding(.leading, leading)
+        }
     }
 }
 
@@ -204,27 +232,6 @@ struct PlaylistRow: View {
     }
 }
 
-/// Play and Shuffle buttons side by side.
-struct PlayButtons: View {
-    var isDisabled = false
-    let play: () -> Void
-    let shuffle: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Button(action: play) {
-                Label("Play", systemImage: "play.fill").frame(maxWidth: .infinity)
-            }
-            Button(action: shuffle) {
-                Label("Shuffle", systemImage: "shuffle").frame(maxWidth: .infinity)
-            }
-        }
-        .buttonStyle(.bordered)
-        .controlSize(.large)
-        .disabled(isDisabled)
-    }
-}
-
 /// A loading spinner, an error with a retry button, or nothing.
 struct LoadStateRow: View {
     let isLoading: Bool
@@ -244,6 +251,96 @@ struct LoadStateRow: View {
                 Spacer()
             }
         }
+    }
+}
+
+// MARK: - Home and carousel pieces
+
+/// A cover with a title and an optional second line, for horizontal rows.
+struct CoverCard: View {
+    let imageURL: URL?
+    let title: String
+    var subtitle: String?
+    var circle = false
+    var width: CGFloat = 150
+
+    var body: some View {
+        VStack(alignment: circle ? .center : .leading, spacing: 6) {
+            ArtworkView(url: imageURL, size: width, circle: circle)
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .lineLimit(1)
+            if let subtitle {
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2, reservesSpace: true)
+                    .multilineTextAlignment(circle ? .center : .leading)
+            }
+        }
+        .frame(width: width, alignment: circle ? .center : .leading)
+    }
+}
+
+/// A titled row of cards that scrolls sideways.
+struct Carousel<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title)
+                .font(.title2.bold())
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
+                    content
+                }
+                .padding(.horizontal, 20)
+            }
+            .scrollClipDisabled()
+        }
+    }
+}
+
+/// A compact cover-and-name tile for the Home grid, tinted with the cover's colour.
+struct HomeTile: View {
+    let imageURL: URL?
+    let title: String
+    var isPlaying = false
+
+    @Environment(ArtworkColors.self) private var colors
+    @Environment(AppSettings.self) private var settings
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ArtworkView(url: imageURL, size: 56)
+            Text(title)
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 0)
+            if isPlaying {
+                Image(systemName: "waveform")
+                    .font(.caption.bold())
+                    .foregroundStyle(.tint)
+                    .symbolEffect(.variableColor.iterative)
+            }
+        }
+        .padding(.trailing, 8)
+        .frame(height: 56)
+        .background(background, in: RoundedRectangle(cornerRadius: 8))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .task(id: imageURL) {
+            if settings.tintsFromArtwork { await colors.load(imageURL) }
+        }
+    }
+
+    private var background: Color {
+        settings.tintsFromArtwork ? colors.tile(for: imageURL, scheme: scheme) : Color.primary.opacity(0.08)
     }
 }
 

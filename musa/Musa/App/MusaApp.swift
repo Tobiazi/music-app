@@ -8,6 +8,8 @@ struct MusaApp: App {
     @State private var player: MusaPlayer
     @State private var reporter: TidalPlayReporter
     @State private var navigation = AppNavigation()
+    @State private var recents: RecentContexts
+    @State private var artworkColors = ArtworkColors()
     @State private var catalog: TidalCatalog
     @Environment(\.scenePhase) private var scenePhase
 
@@ -22,6 +24,7 @@ struct MusaApp: App {
         _player = State(initialValue: player)
         _reporter = State(initialValue: TidalPlayReporter(auth: auth, settings: settings, events: player.events))
         _catalog = State(initialValue: TidalCatalog(auth: auth))
+        _recents = State(initialValue: RecentContexts(events: player.events))
     }
 
     var body: some Scene {
@@ -34,6 +37,8 @@ struct MusaApp: App {
                 .environment(reporter)
                 .environment(navigation)
                 .environment(catalog)
+                .environment(recents)
+                .environment(artworkColors)
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { reporter.flush() }

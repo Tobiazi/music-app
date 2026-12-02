@@ -27,6 +27,12 @@ final class MusaPlayer {
     var shuffle: Bool { queue.shuffle }
     var repeatMode: RepeatMode { queue.repeatMode }
 
+    /// When the sleep timer pauses playback. Nil when no timed sleep is set.
+    private(set) var sleepTimerEnd: Date?
+    /// True when playback pauses as soon as the current track ends.
+    private(set) var sleepsAtEndOfTrack = false
+    @ObservationIgnored private var sleepTask: Task<Void, Never>?
+
     /// Playback events for the play recorder and the Tidal reporter.
     let events = PlaybackEventHub()
 
@@ -218,6 +224,35 @@ final class MusaPlayer {
     func clearUpNext() {
         queue.clearUpNext()
         prepareNext()
+    }
+
+    // MARK: - Sleep timer
+
+    /// Pauses playback after the given number of minutes.
+    func setSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        let seconds = Double(minutes) * 60
+        sleepTimerEnd = Date().addingTimeInterval(seconds)
+        sleepTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(seconds))
+            guard !Task.isCancelled, let self else { return }
+            self.sleepTimerEnd = nil
+            self.sleepTask = nil
+            self.pause()
+        }
+    }
+
+    /// Pauses playback when the current track ends.
+    func setSleepAtEndOfTrack() {
+        cancelSleepTimer()
+        sleepsAtEndOfTrack = true
+    }
+
+    func cancelSleepTimer() {
+        sleepTask?.cancel()
+        sleepTask = nil
+        sleepTimerEnd = nil
+        sleepsAtEndOfTrack = false
     }
 
     /// Stops playback and empties the queue, for example on logout.
@@ -741,6 +776,10 @@ final class MusaPlayer {
         guard let session, session.itemID == ObjectIdentifier(item) else { return }
         endSession(reason: .finished, position: duration)
         resumePosition = 0
+        if sleepsAtEndOfTrack {
+            sleepsAtEndOfTrack = false
+            pause()
+        }
     }
 
     // MARK: - System integration

@@ -39,7 +39,7 @@ def main():
     parser.add_argument("--build", required=True)
     parser.add_argument("--ipa", type=Path, required=True)
     parser.add_argument("--download-url", required=True)
-    parser.add_argument("--min-os", default="17.0")
+    parser.add_argument("--min-os", default="26.0")
     parser.add_argument("--notes", default="")
     parser.add_argument("--keep", type=int, default=3)
     args = parser.parse_args()

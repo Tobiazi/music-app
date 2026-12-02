@@ -1,11 +1,199 @@
 import SwiftUI
+import UIKit
 
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(NetworkMonitor.self) private var network
     @Environment(TidalAuth.self) private var auth
-    @Environment(MusaPlayer.self) private var player
-    @Environment(TidalPlayReporter.self) private var reporter
+
+    var body: some View {
+        List {
+            Section {
+                AccountCard()
+            }
+
+            Section {
+                NavigationLink {
+                    AppearanceSettingsView()
+                } label: {
+                    SettingsRow(title: "Appearance", systemImage: "paintpalette.fill", color: .purple, detail: settings.theme.title)
+                }
+                NavigationLink {
+                    PlaybackSettingsView()
+                } label: {
+                    SettingsRow(
+                        title: "Playback",
+                        systemImage: "play.circle.fill",
+                        color: .blue,
+                        detail: settings.quality(cellular: network.usesCellularQuality).title
+                    )
+                }
+                NavigationLink {
+                    ReportingSettingsView()
+                } label: {
+                    SettingsRow(
+                        title: "Tidal reporting",
+                        systemImage: "dot.radiowaves.up.forward",
+                        color: .orange,
+                        detail: settings.reportPlays ? "On" : "Off"
+                    )
+                }
+            }
+
+            Section {
+                NavigationLink {
+                    AccountSettingsView()
+                } label: {
+                    SettingsRow(title: "Tidal account", systemImage: "person.crop.circle.fill", color: .teal, detail: auth.session?.countryCode)
+                }
+                NavigationLink {
+                    AboutView()
+                } label: {
+                    SettingsRow(title: "About Musa", systemImage: "info.circle.fill", color: .gray, detail: appVersion)
+                }
+            }
+        }
+        .navigationTitle("Settings")
+    }
+}
+
+/// An iOS Settings style row: a coloured rounded icon, a title and a value.
+private struct SettingsRow: View {
+    let title: String
+    let systemImage: String
+    let color: Color
+    var detail: String?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(color.gradient, in: RoundedRectangle(cornerRadius: 8))
+            Text(title)
+            Spacer(minLength: 8)
+            if let detail {
+                Text(detail)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+/// The logged-in Tidal account at the top of Settings.
+private struct AccountCard: View {
+    @Environment(TidalAuth.self) private var auth
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "waveform")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(.tint, in: Circle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Musa").font(.title3.bold())
+                if let session = auth.session {
+                    Text("Tidal user \(session.userId) · \(session.countryCode)")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+private var appVersion: String {
+    let info = Bundle.main.infoDictionary
+    let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+    let build = info?["CFBundleVersion"] as? String ?? "?"
+    return "\(version) (\(build))"
+}
+
+// MARK: - Appearance
+
+private struct AppearanceSettingsView: View {
+    @Environment(AppSettings.self) private var settings
+
+    private let columns = [GridItem(.adaptive(minimum: 64), spacing: 16)]
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
+            Section {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(AccentTheme.allCases) { theme in
+                        Button {
+                            withAnimation { settings.theme = theme }
+                        } label: {
+                            VStack(spacing: 6) {
+                                ThemeSwatch(theme: theme, isSelected: settings.theme == theme)
+                                Text(theme.title)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.center)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(theme.title)
+                        .accessibilityAddTraits(settings.theme == theme ? .isSelected : [])
+                    }
+                }
+                .padding(.vertical, 8)
+            } header: {
+                Text("Accent colour")
+            } footer: {
+                Text("The colour of buttons, the playing track and artist names. \"From cover art\" takes it from the track that plays.")
+            }
+
+            Section {
+                Picker("Mode", selection: $settings.appearance) {
+                    ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                Toggle("Colours from cover art", isOn: $settings.tintsFromArtwork)
+            } header: {
+                Text("Look")
+            } footer: {
+                Text("Album, playlist and artist pages and the Home tiles take their background colour from the cover. Now Playing is always dark.")
+            }
+        }
+        .navigationTitle("Appearance")
+    }
+}
+
+private struct ThemeSwatch: View {
+    let theme: AccentTheme
+    let isSelected: Bool
+
+    var body: some View {
+        ZStack {
+            if let color = theme.color {
+                Circle().fill(color)
+            } else {
+                Circle().fill(AngularGradient(colors: [.purple, .blue, .teal, .green, .orange, .pink, .purple], center: .center))
+                Image(systemName: "photo")
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(.white)
+            }
+            if isSelected {
+                Circle().strokeBorder(.primary, lineWidth: 3).padding(-5)
+            }
+        }
+        .frame(width: 44, height: 44)
+        .padding(5)
+    }
+}
+
+// MARK: - Playback
+
+private struct PlaybackSettingsView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(NetworkMonitor.self) private var network
 
     var body: some View {
         @Bindable var settings = settings
@@ -14,18 +202,45 @@ struct SettingsView: View {
                 Picker("Wi-Fi", selection: $settings.wifiQuality) {
                     ForEach(StreamQuality.allCases) { Text($0.title).tag($0) }
                 }
-                Picker("Cellular", selection: $settings.cellularQuality) {
+                Picker("Mobile data", selection: $settings.cellularQuality) {
                     ForEach(StreamQuality.allCases) { Text($0.title).tag($0) }
                 }
-                LabeledContent("Network now", value: networkText)
             } header: {
                 Text("Streaming quality")
             } footer: {
-                Text("Lossless FLAC uses about 450 MB an hour, and hi-res uses more. A change applies from the next track. A metered network, such as a phone hotspot, uses the cellular setting.")
+                Text("Lossless FLAC uses about 450 MB an hour, and hi-res uses more. A change applies from the next track. A metered network, such as a phone hotspot, uses the mobile data setting.")
             }
 
+            Section("Right now") {
+                LabeledContent("Network", value: networkText)
+                LabeledContent("Quality used", value: settings.quality(cellular: network.usesCellularQuality).title)
+            }
+        }
+        .navigationTitle("Playback")
+    }
+
+    private var networkText: String {
+        var text = network.kind.title
+        if network.isExpensive { text += ", metered" }
+        return text
+    }
+}
+
+// MARK: - Tidal reporting
+
+private struct ReportingSettingsView: View {
+    @Environment(AppSettings.self) private var settings
+    @Environment(TidalPlayReporter.self) private var reporter
+
+    var body: some View {
+        @Bindable var settings = settings
+        Form {
             Section {
                 Toggle("Report plays to Tidal", isOn: $settings.reportPlays)
+            } footer: {
+                Text("Tidal's own apps report every play. Tidal pays artists and builds recommendations from these reports.")
+            }
+            Section {
                 NavigationLink {
                     ArtistOverridesView()
                 } label: {
@@ -36,42 +251,63 @@ struct SettingsView: View {
                 } label: {
                     LabeledContent("Report log", value: reporter.pendingCount > 0 ? "\(reporter.pendingCount) waiting" : "")
                 }
-            } header: {
-                Text("Tidal reporting")
             } footer: {
-                Text("Tidal's own apps report every play. Tidal pays artists and builds recommendations from these reports. An artist page can override this switch. For a track with several artists, the first listed artist decides.")
+                Text("An artist page can override the switch above. For a track with several artists, the first listed artist decides.")
             }
+        }
+        .navigationTitle("Tidal reporting")
+    }
+}
 
-            Section("Tidal account") {
+// MARK: - Account and about
+
+private struct AccountSettingsView: View {
+    @Environment(TidalAuth.self) private var auth
+    @Environment(MusaPlayer.self) private var player
+
+    var body: some View {
+        Form {
+            Section {
                 if let session = auth.session {
                     LabeledContent("User", value: String(session.userId))
                     LabeledContent("Country", value: session.countryCode)
                 }
+            }
+            Section {
                 Button("Log out", role: .destructive) {
                     player.stop()
                     auth.logout()
                 }
-            }
-
-            Section("About") {
-                LabeledContent("Version", value: appVersion)
+            } footer: {
+                Text("Logging out removes the Tidal login from this phone. Your settings stay.")
             }
         }
-        .navigationTitle("Settings")
+        .navigationTitle("Tidal account")
     }
+}
 
-    private var networkText: String {
-        var text = network.kind.title
-        if network.isExpensive { text += ", metered" }
-        let quality = settings.quality(cellular: network.usesCellularQuality)
-        return "\(text), \(quality.title)"
-    }
+private struct AboutView: View {
+    private let sourceURL = "https://raw.githubusercontent.com/Tobiazi/musa-releases/main/source.json"
 
-    private var appVersion: String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(version) (\(build))"
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("Version", value: appVersion)
+            }
+            Section {
+                Text(sourceURL)
+                    .font(.footnote.monospaced())
+                    .textSelection(.enabled)
+                Button("Copy source address") {
+                    UIPasteboard.general.string = sourceURL
+                }
+            } header: {
+                Text("Updates")
+            } footer: {
+                Text("New versions come through this SideStore source. Refresh it in SideStore to see updates.")
+            }
+        }
+        .navigationTitle("About Musa")
     }
 }
 
