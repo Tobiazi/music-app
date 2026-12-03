@@ -65,7 +65,7 @@ final class DownloadStore {
 
     private static let maxRunning = 2
 
-    static let folder: URL = {
+    nonisolated static let folder: URL = {
         var folder = URL.applicationSupportDirectory.appending(path: "Musa/Downloads", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var values = URLResourceValues()

@@ -32,29 +32,37 @@ private struct MainView: View {
     /// The height of the mini player and tab bar. Every page's scroll views
     /// get this much room at the bottom, so nothing ends up behind them.
     @State private var dockHeight: CGFloat = 140
-    /// The dock hides while the keyboard is up, as if the keyboard covered it.
-    @State private var keyboardIsShown = false
 
     var body: some View {
         @Bindable var navigation = navigation
-        ScrollView(.horizontal) {
-            HStack(spacing: 0) {
-                ForEach(AppTab.allCases) { tab in
-                    page(tab)
-                        .contentMargins(.bottom, dockHeight + 8, for: .scrollContent)
-                        .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
-                        .containerRelativeFrame(.horizontal)
-                        .id(tab)
+        ZStack(alignment: .bottom) {
+            ScrollView(.horizontal) {
+                HStack(spacing: 0) {
+                    ForEach(AppTab.allCases) { tab in
+                        page(tab)
+                            .contentMargins(.bottom, dockHeight + 8, for: .scrollContent)
+                            .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
+                            .containerRelativeFrame(.horizontal)
+                            .id(tab)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.paging)
+            .scrollPosition(id: $scrolledTab)
+            .scrollIndicators(.hidden)
+            .scrollDisabled(!navigation.canSwipeTabs)
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+            .onScrollPhaseChange { _, phase in
+                if phase == .idle, navigation.tab != landedTab {
+                    landedTab = navigation.tab
+                    landTick += 1
                 }
             }
-            .scrollTargetLayout()
-        }
-        .scrollTargetBehavior(.paging)
-        .scrollPosition(id: $scrolledTab)
-        .scrollIndicators(.hidden)
-        .scrollDisabled(!navigation.canSwipeTabs)
-        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
-        .overlay(alignment: .bottom) {
+
+            // The dock stays where it is and the keyboard slides over it. Its
+            // layer fills the screen and ignores the keyboard's safe area, so
+            // the keyboard never pushes it up.
             VStack(spacing: 8) {
                 MiniPlayerView()
                 MusaTabBar()
@@ -64,32 +72,15 @@ private struct MainView: View {
             // system tab bar of other apps sits.
             .padding(.bottom, -10)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
-            // The keyboard covers the dock instead of pushing it up.
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .ignoresSafeArea(.keyboard, edges: .bottom)
-            .opacity(keyboardIsShown ? 0 : 1)
-            .allowsHitTesting(!keyboardIsShown)
         }
-        // The dock goes at once when the keyboard starts to rise, so it never
-        // seems to ride up with it, and fades back once the keyboard is gone.
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
-            var transaction = Transaction()
-            transaction.disablesAnimations = true
-            withTransaction(transaction) { keyboardIsShown = true }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
-            withAnimation(.easeOut(duration: 0.2)) { keyboardIsShown = false }
-        }
+        .background(KeyboardDismissal())
         .overlay(alignment: .top) { ToastView() }
         .onChange(of: scrolledTab) { _, new in
             if let new, new != navigation.tab {
                 navigation.tab = new
                 swipeTick += 1
-            }
-        }
-        .onScrollPhaseChange { _, phase in
-            if phase == .idle, navigation.tab != landedTab {
-                landedTab = navigation.tab
-                landTick += 1
             }
         }
         .sensoryFeedback(.selection, trigger: navigation.tab) { _, _ in settings.tabHaptics == .once }
@@ -513,6 +504,48 @@ struct LoginView: View {
                 self.error = error.localizedDescription
             }
             pending = nil
+        }
+    }
+}
+
+/// Closes the keyboard when anything other than a text field or search bar is
+/// tapped. The tap still reaches what was tapped, so a button works on the
+/// same tap that closes the keyboard.
+private struct KeyboardDismissal: UIViewRepresentable {
+    func makeUIView(context: Context) -> InstallerView { InstallerView() }
+    func updateUIView(_ uiView: InstallerView, context: Context) {}
+
+    final class InstallerView: UIView, UIGestureRecognizerDelegate {
+        private lazy var tap: UITapGestureRecognizer = {
+            let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+            tap.cancelsTouchesInView = false
+            tap.delaysTouchesBegan = false
+            tap.delaysTouchesEnded = false
+            tap.delegate = self
+            return tap
+        }()
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            tap.view?.removeGestureRecognizer(tap)
+            window?.addGestureRecognizer(tap)
+        }
+
+        @objc private func tapped() {
+            window?.endEditing(true)
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            var view = touch.view
+            while let current = view {
+                if current is UITextField || current is UITextView || current is UISearchBar { return false }
+                view = current.superview
+            }
+            return true
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
         }
     }
 }

@@ -12,7 +12,7 @@ final class ImageStore {
     private let memory = NSCache<NSURL, UIImage>()
 
     /// Covers saved for downloaded tracks, named by a hash of their URL.
-    static let coversFolder: URL = {
+    nonisolated static let coversFolder: URL = {
         let folder = DownloadStore.folder.appending(path: "covers", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder
