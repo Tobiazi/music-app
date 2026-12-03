@@ -1,0 +1,114 @@
+name: Musa UI replay
+
+# Plays back a session recorded with Musa's developer options in the iOS
+# Simulator and keeps a screenshot of every step. Start it with
+# musa/uitest/replay.sh, which uploads the session to the ui-sessions release.
+# macOS minutes count 10x on the free plan; a replay takes about 10 to 15.
+on:
+  workflow_dispatch:
+    inputs:
+      session:
+        description: "Session file in the ui-sessions release, for example 2026-12-04_101500.jsonl.gz"
+        required: true
+      limit:
+        description: "Replay only the first N steps; 0 replays all"
+        default: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      SESSION: ${{ inputs.session }}
+      LIMIT: ${{ inputs.limit }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Set the output folder
+        run: echo "OUT=$RUNNER_TEMP/replay" >> "$GITHUB_ENV"
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Download the session
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/session" "$OUT"
+          gh release download ui-sessions --pattern "$SESSION" --dir "$RUNNER_TEMP/session"
+
+      - name: Prepare the steps
+        run: python3 musa/uitest/prepare.py "$RUNNER_TEMP/session/$SESSION" --out "$OUT" --limit "$LIMIT" >> "$GITHUB_ENV"
+
+      - name: Start the fake Tidal server and musa-stats with sample data
+        run: |
+          nohup python3 musa/uitest/fake_tidal.py "$RUNNER_TEMP/session/$SESSION" --port 8765 \
+            --log "$OUT/requests.jsonl" > "$OUT/fake_tidal.log" 2>&1 &
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet flask==3.1.3
+          cd musa-stats
+          "$RUNNER_TEMP/venv/bin/python" scripts/sample_data.py --db "$RUNNER_TEMP/stats.db"
+          MUSA_DB="$RUNNER_TEMP/stats.db" MUSA_TOKEN=replay-token MUSA_SESSIONS="$RUNNER_TEMP/sessions" \
+            nohup "$RUNNER_TEMP/venv/bin/python" server.py > "$OUT/musa_stats.log" 2>&1 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:5007/health
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8765/__musa/health
+
+      - name: Boot a simulator with the recorded screen size
+        run: python3 musa/uitest/simulator.py "$DEVICE_CANDIDATES" >> "$GITHUB_ENV"
+
+      - name: Build for testing
+        working-directory: musa
+        run: |
+          xcodegen generate
+          xcodebuild build-for-testing \
+            -project Musa.xcodeproj -scheme Musa -configuration Debug \
+            -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+            CODE_SIGNING_ALLOWED=NO -quiet
+
+      - name: Install Musa with the recorded settings
+        run: |
+          xcrun simctl install "$SIM_UDID" musa/build/derived/Build/Products/Debug-iphonesimulator/Musa.app
+          DATA=$(xcrun simctl get_app_container "$SIM_UDID" io.github.tobiazi.musa data)
+          mkdir -p "$DATA/Library/Preferences"
+          cp "$OUT/defaults.plist" "$DATA/Library/Preferences/io.github.tobiazi.musa.plist"
+
+      - name: Replay
+        working-directory: musa
+        env:
+          TEST_RUNNER_MUSA_REPLAY_EVENTS: ${{ runner.temp }}/replay/events.json
+          TEST_RUNNER_MUSA_FAKE_TIDAL: http://127.0.0.1:8765
+          TEST_RUNNER_MUSA_STATS_ADDRESS: http://127.0.0.1:5007
+          TEST_RUNNER_MUSA_STATS_TOKEN: replay-token
+        run: |
+          export TEST_RUNNER_MUSA_USER_ID="$MUSA_USER_ID" TEST_RUNNER_MUSA_COUNTRY="$MUSA_COUNTRY"
+          xcodebuild test-without-building \
+            -project Musa.xcodeproj -scheme Musa \
+            -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+            -only-testing:MusaUITests/ReplayTests/testReplay \
+            -resultBundlePath "$RUNNER_TEMP/Replay.xcresult" \
+            | tee "$OUT/xcodebuild.log" | grep -E "error|failed|passed|Test Case" || true
+
+      - name: Export screenshots and logs
+        if: always()
+        run: |
+          python3 musa/uitest/export_shots.py "$RUNNER_TEMP/Replay.xcresult" "$OUT/screenshots" || true
+          xcrun simctl spawn "$SIM_UDID" log show --last 30m --style compact \
+            --predicate 'process == "Musa"' > "$OUT/musa_system.log" 2>/dev/null || true
+          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i musa && \
+            cp ~/Library/Logs/DiagnosticReports/*Musa* "$OUT/" || true
+
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: replay-${{ inputs.session }}
+          path: ${{ runner.temp }}/replay
+          retention-days: 7
