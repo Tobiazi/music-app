@@ -11,11 +11,15 @@ Env:
   MUSA_PORT   default 5007
   MUSA_ALLOW  comma-separated networks that may read stats, default
               192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128
+  MUSA_SESSIONS  folder for recorded app sessions (default: ./debug-sessions)
 """
+import gzip
 import ipaddress
 import json
 import os
+import re
 import secrets
+import zlib
 from datetime import datetime
 from pathlib import Path
 
@@ -27,6 +31,8 @@ import stats
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_ALLOW = "192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128"
+SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MAX_SESSION_BYTES = 200 * 1024 * 1024
 
 
 def load_token():
@@ -61,7 +67,7 @@ def view_scripts():
     return sorted(p.name for p in (HERE / "static" / "views").glob("*.js"))
 
 
-def create_app(db_path=None, token=None, today=None, allow=None):
+def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=None):
     """Build the app. Tests pass their own database, token, date and networks."""
     app = Flask(__name__)
     app.json.sort_keys = False
@@ -70,6 +76,7 @@ def create_app(db_path=None, token=None, today=None, allow=None):
     token = token or load_token()
     networks = parse_networks(allow or os.environ.get("MUSA_ALLOW") or DEFAULT_ALLOW)
     today = today or db.local_today
+    sessions_dir = Path(sessions_dir or os.environ.get("MUSA_SESSIONS") or HERE / "debug-sessions")
     db.init_db(db_path)
 
     def conn():
@@ -87,11 +94,11 @@ def create_app(db_path=None, token=None, today=None, allow=None):
     def check_access():
         if request.endpoint == "health":
             return
-        if request.method == "POST" and request.endpoint in ("submit_plays", "submit_tracks", "reset_stats"):
+        if request.method == "POST" and request.endpoint in ("submit_plays", "submit_tracks", "reset_stats", "submit_session"):
             auth = request.headers.get("Authorization", "")
             if not secrets.compare_digest(auth.encode(), f"Bearer {token}".encode()):
                 abort(401, description="missing or invalid token")
-            if request.endpoint in ("submit_plays", "submit_tracks"):
+            if request.endpoint in ("submit_plays", "submit_tracks", "submit_session"):
                 return
         if not address_allowed(request.remote_addr, networks):
             abort(403, description="only the home network and the tailnet can read stats")
@@ -142,6 +149,31 @@ def create_app(db_path=None, token=None, today=None, allow=None):
         no_genres (Tidal has no genre for the track or its album), not_found
         (Tidal didn't return the track) and missing (not looked up yet)."""
         return jsonify(db.details_counts(conn()))
+
+    @app.route("/api/debug/sessions/<session_id>", methods=["POST"])
+    def submit_session(session_id):
+        """A session recorded with Musa's developer options: Tidal's answers,
+        taps, swipes and screens, one JSON object per line. The body may be
+        compressed with raw deflate (X-Musa-Compression: deflate). Sending the
+        same id again replaces the file, so the app can send a session as it grows."""
+        if not SESSION_ID.fullmatch(session_id):
+            abort(400, description="the session id may only have letters, digits, - and _")
+        if (request.content_length or 0) > MAX_SESSION_BYTES:
+            abort(413, description="the session is larger than 200 MB")
+        body = request.get_data()
+        if request.headers.get("X-Musa-Compression") == "deflate":
+            try:
+                body = zlib.decompress(body, -15)
+            except zlib.error:
+                abort(400, description="the body isn't raw deflate data")
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        path = sessions_dir / f"{session_id}.jsonl.gz"
+        partial = path.with_suffix(".part")
+        with gzip.open(partial, "wb") as out:
+            out.write(body)
+        partial.replace(path)
+        lines = body.count(b"\n") + (1 if body and not body.endswith(b"\n") else 0)
+        return jsonify(stored=session_id, bytes=len(body), lines=lines)
 
     @app.route("/api/reset", methods=["POST"])
     def reset_stats():

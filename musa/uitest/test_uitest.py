@@ -1,0 +1,135 @@
+"""Tests for the replay scripts. Run: uv run --with pytest pytest musa/uitest -q"""
+import base64
+import gzip
+import json
+import plistlib
+import subprocess
+import sys
+import threading
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import fake_tidal  # noqa: E402
+import prepare  # noqa: E402
+
+DEFAULTS = {"theme": "violet", "stats.homeAddress": "http://192.168.1.72:5007"}
+
+
+def session_lines():
+    return [
+        {"kind": "start", "t": 0, "width": 390, "height": 844, "userId": 42, "countryCode": "FI",
+         "app": "0.7.1", "defaults": base64.b64encode(plistlib.dumps(DEFAULTS, fmt=plistlib.FMT_BINARY)).decode()},
+        {"kind": "screen", "t": 0.1, "screen": "home"},
+        {"kind": "http", "t": 0.2, "method": "GET", "url": "https://openapi.tidal.com/v2/albums/1?include=items&countryCode=FI",
+         "status": 200, "body": '{"data": {"id": "1"}}', "contentType": "application/vnd.api+json"},
+        {"kind": "http", "t": 0.3, "method": "GET", "url": "https://openapi.tidal.com/v2/userCollections/42?page%5Bcursor%5D=a",
+         "status": 200, "body": '{"page": 1}'},
+        {"kind": "http", "t": 0.4, "method": "GET", "url": "https://openapi.tidal.com/v2/userCollections/42?page%5Bcursor%5D=a",
+         "status": 200, "body": '{"page": 2}'},
+        {"kind": "tap", "t": 1.0, "x": 100, "y": 200, "duration": 0.08},
+        {"kind": "screen", "t": 1.1, "screen": "home > album 1"},
+        {"kind": "drag", "t": 2.5, "x": 200, "y": 700, "duration": 0.3, "points": [[200, 700, 0], [200, 300, 0.3]]},
+        {"kind": "tap", "t": 3.0, "x": 50, "y": 800, "duration": 0.05},
+        {"kind": "text", "t": 3.5, "text": "da"},
+        {"kind": "text", "t": 3.7, "text": "daft"},
+        {"kind": "textEnd", "t": 4.0},
+        {"kind": "tap", "t": 5.0, "x": 50, "y": 300, "duration": 0.05},
+        {"kind": "text", "t": 5.5, "text": "x"},
+        {"kind": "tap", "t": 6.0, "x": 10, "y": 10, "duration": 0.05},
+        {"kind": "textEnd", "t": 6.01},
+        {"kind": "longPress", "t": 7.0, "x": 10, "y": 10, "duration": 0.9},
+        {"kind": "phase", "t": 8.0, "phase": "inactive"},
+        {"kind": "phase", "t": 8.1, "phase": "background"},
+        {"kind": "phase", "t": 9.0, "phase": "active"},
+        '{"kind": "tap", "t": 9.5',  # cut off at the end of a growing recording
+    ]
+
+
+@pytest.fixture
+def session(tmp_path):
+    path = tmp_path / "s.jsonl.gz"
+    text = "\n".join(line if isinstance(line, str) else json.dumps(line) for line in session_lines())
+    path.write_bytes(gzip.compress(text.encode()))
+    return path
+
+
+def test_steps_merge_text_and_find_submits(session):
+    events = prepare.build_events(prepare.sessionfile.read(session))
+    assert [e["kind"] for e in events] == [
+        "tap", "drag", "tap", "text", "submit", "tap", "text", "tap", "longPress", "background", "foreground"]
+    assert events[0]["screen"] == "home" and events[0]["gap"] == 1.0
+    assert events[1]["screen"] == "home > album 1"
+    assert events[3]["text"] == "daft"
+    assert events[6]["text"] == "x"
+
+
+def test_prepare_writes_steps_defaults_and_env(session, tmp_path):
+    out = tmp_path / "out"
+    result = subprocess.run([sys.executable, str(HERE / "prepare.py"), str(session), "--out", str(out), "--limit", "3"],
+                            capture_output=True, text=True, check=True)
+    assert "MUSA_USER_ID=42" in result.stdout
+    assert "DEVICE_CANDIDATES=iPhone 13,iPhone 14,iPhone 16e" in result.stdout
+    replay = json.loads((out / "events.json").read_text())
+    assert replay["width"] == 390 and len(replay["events"]) == 3
+    assert plistlib.loads((out / "defaults.plist").read_bytes()) == {"theme": "violet"}
+
+
+@pytest.fixture
+def server(session, tmp_path):
+    log_path = tmp_path / "requests.jsonl"
+    log = open(log_path, "w")
+    srv = fake_tidal.make_server(session, port=0, log=log)
+    port = srv.server_address[1]
+    srv.RequestHandlerClass = fake_tidal.make_handler(fake_tidal.Recording(fake_tidal.sessionfile.read(session)), port, log)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{port}", log_path
+    srv.shutdown()
+
+
+def get(url, method="GET", headers=None):
+    request = urllib.request.Request(url, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(request) as response:
+            return response.status, response.read(), dict(response.headers)
+    except urllib.error.HTTPError as error:
+        return error.code, error.read(), dict(error.headers)
+
+
+def test_fake_tidal_answers_from_the_recording(server):
+    base, log = server
+    # Same query in another order still matches exactly.
+    assert get(f"{base}/openapi.tidal.com/v2/albums/1?countryCode=FI&include=items")[1] == b'{"data": {"id": "1"}}'
+    # Repeated requests get the recorded answers in order, then the last again.
+    url = f"{base}/openapi.tidal.com/v2/userCollections/42?page%5Bcursor%5D=a"
+    assert [get(url)[1] for _ in range(3)] == [b'{"page": 1}', b'{"page": 2}', b'{"page": 2}']
+    # Another query on a recorded path gets the nearest recorded answer.
+    assert get(f"{base}/openapi.tidal.com/v2/albums/1?countryCode=SE")[0] == 200
+    assert get(f"{base}/openapi.tidal.com/v2/artists/9")[0] == 404
+    assert get(f"{base}/et.tidal.com/api/events", method="POST")[0] == 200
+    assert get(f"{base}/openapi.tidal.com/v2/userCollections/42/relationships/tracks", method="POST")[0] == 204
+    sessions = json.loads(get(f"{base}/api.tidal.com/v1/sessions")[1])
+    assert sessions == {"userId": 42, "countryCode": "FI"}
+    outcomes = [json.loads(line)["outcome"] for line in log.read_text().splitlines()]
+    assert outcomes == ["exact", "exact", "exact", "exact", "near", "missing", "report", "write", "made"]
+
+
+def test_fake_tidal_streams_silence(server):
+    base, _ = server
+    manifest = json.loads(get(f"{base}/openapi.tidal.com/v2/trackManifests/77?formats=FLAC")[1])
+    uri = manifest["data"]["attributes"]["uri"]
+    assert uri.endswith("/__musa/silence.wav")
+    status, body, headers = get(base + "/__musa/silence.wav", headers={"Range": "bytes=0-1"})
+    assert status == 206 and body == b"RI" and headers["Content-Range"].startswith("bytes 0-1/")
+
+
+def test_scrub_removes_emails_and_stream_urls(tmp_path):
+    import scrub
+    entry = {"kind": "http", "url": "https://openapi.tidal.com/v2/users/me",
+             "body": json.dumps({"data": {"attributes": {"email": "a@b.fi", "firstName": "T"}}})}
+    assert json.loads(scrub.scrub(entry)["body"])["data"]["attributes"] == {"email": "user@example.com", "firstName": "T"}
+    manifest = {"kind": "http", "url": "https://openapi.tidal.com/v2/trackManifests/1", "body": '{"uri": "https://signed"}'}
+    assert scrub.scrub(manifest)["body"] == "{}"

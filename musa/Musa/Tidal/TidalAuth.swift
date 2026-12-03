@@ -57,6 +57,10 @@ final class TidalAuth {
     private var refreshTask: Task<String, Error>?
 
     init() {
+        if let session = TestMode.session {
+            self.session = session
+            return
+        }
         if let data = Keychain.load(account: Self.keychainAccount) {
             session = try? JSONDecoder().decode(TidalSession.self, from: data)
         }

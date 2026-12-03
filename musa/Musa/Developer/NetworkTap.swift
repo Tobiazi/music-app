@@ -1,0 +1,102 @@
+import Foundation
+
+/// Sees the requests that go through URLSession.shared. While a session is
+/// recorded, it writes Tidal's answers into it. In test mode it sends Tidal
+/// requests to the fake Tidal server instead. It never records auth.tidal.com,
+/// whose answers hold the login tokens, nor the request headers, which hold
+/// the token too. Images from resources.tidal.com pass by untouched.
+final class NetworkTap: URLProtocol {
+    private static let handledKey = "io.github.tobiazi.musa.networkTap"
+
+    /// Runs the requests this class takes over. It must not be
+    /// URLSession.shared, or the requests would come back here.
+    private static let session = URLSession(configuration: .default)
+
+    private var task: URLSessionDataTask?
+
+    static func install() {
+        URLProtocol.registerClass(NetworkTap.self)
+    }
+
+    /// The API hosts whose answers a session keeps.
+    static func isRecorded(_ host: String) -> Bool {
+        host == "openapi.tidal.com" || host == "api.tidal.com"
+    }
+
+    /// The hosts that test mode sends to the fake Tidal server.
+    static func isRedirected(_ host: String) -> Bool {
+        (host == "tidal.com" || host.hasSuffix(".tidal.com")) && host != "resources.tidal.com"
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        guard URLProtocol.property(forKey: handledKey, in: request) == nil,
+              let host = request.url?.host()
+        else { return false }
+        if TestMode.isOn { return isRedirected(host) }
+        return isRecorded(host) && SessionLog.shared.isRecording
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+        request
+    }
+
+    override func startLoading() {
+        guard let forwarded = (request as NSURLRequest).mutableCopy() as? NSMutableURLRequest else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        URLProtocol.setProperty(true, forKey: Self.handledKey, in: forwarded)
+        // Inside a URLProtocol the body arrives as a stream. Read it once, so
+        // it can be both sent and recorded.
+        let body = request.httpBody ?? request.httpBodyStream.map(Self.read)
+        forwarded.httpBodyStream = nil
+        forwarded.httpBody = body
+        if let server = TestMode.tidalServer, let url = request.url, let redirected = TestMode.redirect(url, to: server) {
+            forwarded.url = redirected
+        }
+        let original = request
+        let started = Date()
+        task = Self.session.dataTask(with: forwarded as URLRequest) { [weak self] data, response, error in
+            guard let self else { return }
+            if let error {
+                self.client?.urlProtocol(self, didFailWithError: error)
+            } else {
+                if let response {
+                    self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                }
+                if let data, !data.isEmpty {
+                    self.client?.urlProtocol(self, didLoad: data)
+                }
+                self.client?.urlProtocolDidFinishLoading(self)
+            }
+            if !TestMode.isOn {
+                SessionLog.shared.recordHTTP(
+                    request: original,
+                    requestBody: body,
+                    response: response as? HTTPURLResponse,
+                    data: data,
+                    error: error,
+                    started: started
+                )
+            }
+        }
+        task?.resume()
+    }
+
+    override func stopLoading() {
+        task?.cancel()
+    }
+
+    private static func read(_ stream: InputStream) -> Data {
+        var data = Data()
+        stream.open()
+        defer { stream.close() }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+}

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(NetworkMonitor.self) private var network
     @Environment(PlayRecorder.self) private var recorder
+    @Environment(SessionRecorder.self) private var sessionRecorder
 
     var body: some View {
         List {
@@ -64,6 +65,16 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    DeveloperSettingsView()
+                } label: {
+                    SettingsRow(
+                        title: "Developer options",
+                        systemImage: "hammer.fill",
+                        color: .gray,
+                        detail: sessionRecorder.isRecording ? "Recording" : nil
+                    )
+                }
                 NavigationLink {
                     AboutView()
                 } label: {

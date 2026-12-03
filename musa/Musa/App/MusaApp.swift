@@ -19,9 +19,12 @@ struct MusaApp: App {
     @State private var catalog: TidalCatalog
     @State private var updates: UpdatesStore
     @State private var downloads: DownloadStore
+    @State private var sessionRecorder: SessionRecorder
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // Before any request, so a recorded session or the replay test sees them all.
+        NetworkTap.install()
         DiskCache.configureImageCache()
         let auth = TidalAuth()
         let settings = AppSettings()
@@ -42,6 +45,7 @@ struct MusaApp: App {
         _library = State(initialValue: LibraryState(catalog: catalog))
         _lyrics = State(initialValue: LyricsController(player: player, catalog: catalog, settings: settings))
         _statsConnection = State(initialValue: statsConnection)
+        _sessionRecorder = State(initialValue: SessionRecorder(connection: statsConnection, auth: auth))
         let trackDetails = TrackDetailsStore(catalog: catalog, downloads: downloads)
         _trackDetails = State(initialValue: trackDetails)
         _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection, details: trackDetails))
@@ -71,8 +75,10 @@ struct MusaApp: App {
                 .environment(trackDetails)
                 .environment(updates)
                 .environment(downloads)
+                .environment(sessionRecorder)
         }
         .onChange(of: scenePhase) { _, phase in
+            sessionRecorder.phaseChanged(to: phase)
             if phase == .active {
                 reporter.flush()
                 recorder.flush()

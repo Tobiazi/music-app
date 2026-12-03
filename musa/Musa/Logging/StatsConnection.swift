@@ -49,9 +49,11 @@ final class StatsConnection {
 
     init() {
         let defaults = UserDefaults.standard
-        homeAddress = defaults.string(forKey: Keys.home) ?? "http://192.168.1.72:5007"
-        remoteAddress = defaults.string(forKey: Keys.remote) ?? "http://100.77.136.80:5007"
-        token = Self.clean(Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? "")
+        homeAddress = TestMode.statsAddress ?? defaults.string(forKey: Keys.home) ?? "http://192.168.1.72:5007"
+        remoteAddress = TestMode.isOn ? "" : defaults.string(forKey: Keys.remote) ?? "http://100.77.136.80:5007"
+        // The simulator in CI has no Keychain entitlement, so the token comes
+        // from the launch environment there.
+        token = TestMode.statsToken ?? Self.clean(Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? "")
     }
 
     private static func clean(_ text: String) -> String {
@@ -71,7 +73,15 @@ final class StatsConnection {
 
     /// Sends a request to the first address that answers. An HTTP error from a
     /// reachable server is final; only unreachable addresses fall through.
-    func data(_ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil) async throws -> Data {
+    func data(
+        _ path: String,
+        query: [URLQueryItem] = [],
+        method: String = "GET",
+        body: Data? = nil,
+        contentType: String = "application/json",
+        headers: [String: String] = [:],
+        timeout: TimeInterval? = nil
+    ) async throws -> Data {
         let bases = candidates
         guard !bases.isEmpty else { throw StatsError.notConfigured }
         if method != "GET", token.isEmpty { throw StatsError.noToken }
@@ -80,12 +90,15 @@ final class StatsConnection {
             guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else { continue }
             if !query.isEmpty { components.queryItems = query }
             guard let url = components.url else { continue }
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: base == activeBase ? 8 : 4)
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? (base == activeBase ? 8 : 4))
             request.httpMethod = method
             if method != "GET" {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue(contentType, forHTTPHeaderField: "Content-Type")
                 request.httpBody = body
+            }
+            for (name, value) in headers {
+                request.setValue(value, forHTTPHeaderField: name)
             }
             let data: Data
             let response: URLResponse

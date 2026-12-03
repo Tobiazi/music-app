@@ -24,6 +24,7 @@ private struct MainView: View {
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
     @Environment(AppSettings.self) private var settings
+    @Environment(SessionRecorder.self) private var sessionRecorder
     /// Counters that trigger the tab haptics. See `TabHaptics`.
     @State private var swipeTick = 0
     @State private var landTick = 0
@@ -76,6 +77,22 @@ private struct MainView: View {
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
         .background(KeyboardDismissal())
+        .background(TouchRecording())
+        .onChange(of: navigation.screenDescription, initial: true) { _, screen in
+            sessionRecorder.screenChanged(to: screen)
+        }
+        // A small red dot under the notch while a session is recorded.
+        .overlay(alignment: .top) {
+            if sessionRecorder.isRecording {
+                Circle()
+                    .fill(.red)
+                    .frame(width: 7, height: 7)
+                    .padding(.top, 36)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .accessibilityLabel("Recording a session")
+            }
+        }
         .overlay(alignment: .top) { ToastView() }
         .onChange(of: scrolledTab) { _, new in
             if let new, new != navigation.tab {

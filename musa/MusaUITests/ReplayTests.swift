@@ -1,0 +1,127 @@
+import XCTest
+
+/// The steps from musa/uitest/prepare.py.
+private struct Replay: Decodable {
+    let width: Double
+    let height: Double
+    let events: [Step]
+
+    struct Step: Decodable {
+        let index: Int
+        let kind: String
+        let gap: Double
+        let screen: String
+        var x: Double?
+        var y: Double?
+        var duration: Double?
+        var points: [[Double]]?
+        var text: String?
+        var label: String?
+    }
+}
+
+/// Plays back a session recorded on the phone and takes a screenshot after
+/// every step. Musa runs in test mode against the fake Tidal server, so it
+/// shows the recorded data. Runs only in the UI replay workflow, which sets
+/// MUSA_REPLAY_EVENTS.
+final class ReplayTests: XCTestCase {
+    private var app: XCUIApplication!
+    private var scaleX = 1.0
+    private var scaleY = 1.0
+
+    func testReplay() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let path = environment["MUSA_REPLAY_EVENTS"] else {
+            throw XCTSkip("MUSA_REPLAY_EVENTS isn't set. The UI replay workflow sets it.")
+        }
+        let replay = try JSONDecoder().decode(Replay.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        // A step that fails, such as typing with no field focused, shouldn't
+        // stop the replay. The screenshots show what happened.
+        continueAfterFailure = true
+
+        app = XCUIApplication()
+        for key in ["MUSA_FAKE_TIDAL", "MUSA_USER_ID", "MUSA_COUNTRY", "MUSA_STATS_ADDRESS", "MUSA_STATS_TOKEN"] {
+            app.launchEnvironment[key] = environment[key]
+        }
+        app.launch()
+        pause(4)
+        let frame = app.windows.firstMatch.frame
+        if frame.width > 0, frame.height > 0 {
+            scaleX = frame.width / replay.width
+            scaleY = frame.height / replay.height
+        }
+        screenshot("0000 launch")
+
+        for step in replay.events {
+            // A screenshot and its settle time come after each step, so wait
+            // only for the rest of the recorded pause, up to 3 seconds.
+            pause(min(max(step.gap - 1, 0.1), 3))
+            perform(step)
+            pause(1)
+            let label = step.label.map { " [\($0)]" } ?? ""
+            screenshot(String(format: "%04d ", step.index) + "\(step.kind)\(label) on \(step.screen)")
+        }
+    }
+
+    private func perform(_ step: Replay.Step) {
+        switch step.kind {
+        case "tap":
+            point(step.x, step.y).tap()
+        case "longPress":
+            point(step.x, step.y).press(forDuration: step.duration ?? 0.6)
+        case "drag":
+            guard let points = step.points, let first = points.first, let last = points.last, points.count > 1 else { return }
+            let distance = hypot((last[0] - first[0]) * scaleX, (last[1] - first[1]) * scaleY)
+            let seconds = max(last[2], 0.05)
+            point(first[0], first[1]).press(
+                forDuration: 0.02,
+                thenDragTo: point(last[0], last[1]),
+                withVelocity: XCUIGestureVelocity(distance / seconds),
+                thenHoldForDuration: 0
+            )
+        case "text":
+            type(step.text ?? "")
+        case "submit":
+            app.typeText("\n")
+        case "background":
+            XCUIDevice.shared.press(.home)
+        case "foreground":
+            app.activate()
+        case "relaunch":
+            app.terminate()
+            app.launch()
+            pause(3)
+        default:
+            break
+        }
+    }
+
+    /// Changes the focused field's text to `text`: deletes back to the part
+    /// they share, then types the rest.
+    private func type(_ text: String) {
+        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
+        let current = (focused.exists ? focused.value as? String : nil) ?? ""
+        let shared = zip(current, text).prefix { $0 == $1 }.count
+        let deletions = current.count - shared
+        var keys = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deletions)
+        keys += String(text.dropFirst(shared))
+        if !keys.isEmpty { app.typeText(keys) }
+    }
+
+    /// A point recorded on the phone, scaled to the simulator's screen.
+    private func point(_ x: Double?, _ y: Double?) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: (x ?? 0) * scaleX, dy: (y ?? 0) * scaleY))
+    }
+
+    private func screenshot(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func pause(_ seconds: Double) {
+        Thread.sleep(forTimeInterval: seconds)
+    }
+}

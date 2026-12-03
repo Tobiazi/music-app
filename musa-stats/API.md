@@ -360,3 +360,8 @@ MUSA_DB=sample.db uv run python server.py              # http://localhost:5007
 | `MUSA_ALLOW` | `192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128` |
 
 The sample script refuses a database that holds real plays.
+
+## Recorded sessions
+
+`POST /api/debug/sessions/<id>` stores a session recorded with Musa's developer options as `debug-sessions/<id>.jsonl.gz`. It needs the token, like `POST /api/plays`. The id may have letters, digits, `-` and `_`. With the header `X-Musa-Compression: deflate` the body is raw deflate data. Sending the same id again replaces the file, so Musa can send a recording as it grows. The answer: `{"stored": "<id>", "bytes": 81234, "lines": 412}`. The session format is in `musa/uitest/README.md`.
+

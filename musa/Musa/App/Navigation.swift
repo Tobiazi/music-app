@@ -72,6 +72,31 @@ final class AppNavigation {
     private(set) var toast: String?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
 
+    /// The screen showing, such as "home > album 123 | nowPlaying", for
+    /// recorded sessions.
+    var screenDescription: String {
+        let path: [Route] = switch tab {
+        case .stats: statsPath
+        case .library: libraryPath
+        case .home: homePath
+        case .search: searchPath
+        case .settings: []
+        }
+        var text = ([tab.rawValue] + path.map(Self.describe)).joined(separator: " > ")
+        if showsNowPlaying { text += " | nowPlaying" }
+        if addToPlaylist != nil { text += " | addToPlaylist" }
+        return text
+    }
+
+    private static func describe(_ route: Route) -> String {
+        switch route {
+        case let .album(album): "album \(album.id)"
+        case let .artist(artist): "artist \(artist.id)"
+        case let .playlist(playlist): "playlist \(playlist.id)"
+        default: String(describing: route)
+        }
+    }
+
     var canSwipeTabs: Bool {
         visibleRoots.contains(tab) && !(tab == .search && searchLocksPaging)
     }

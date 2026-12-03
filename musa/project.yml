@@ -37,4 +37,22 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: "NO"
-    scheme: {}
+    scheme:
+      testTargets:
+        - MusaUITests
+  # Plays back a session recorded with Musa's developer options in the iOS
+  # Simulator. Run by .github/workflows/ui-replay.yml; see uitest/README.md.
+  MusaUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: MusaUITests
+    dependencies:
+      - target: Musa
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.tobiazi.musa.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: Musa
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
