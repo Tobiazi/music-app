@@ -199,3 +199,27 @@ def test_stats_come_from_the_recording_then_the_fallback(session, tmp_path):
     finally:
         srv.shutdown()
         fallback.shutdown()
+
+
+def test_scrub_finds_short_names_and_encoded_emails_and_keeps_clean_binary(tmp_path):
+    import scrub
+    me = {"kind": "http", "url": "https://openapi.tidal.com/v2/users/me",
+          "body": json.dumps({"data": {"attributes": {"firstName": "Eva", "email": "eva.k@mail.fi"}}})}
+    mix = {"kind": "http", "url": "https://openapi.tidal.com/v2/playlists/2?owner=eva.k%40mail.fi",
+           "body": json.dumps({"description": "Mix for Eva", "other": "Evanescence"})}
+    # Binary without text stays. Random binary can look like an address
+    # here and there, and such a body is left out: the replay loses an
+    # answer, while a missed address would reach GitHub.
+    noise = base64.b64encode(bytes(range(128, 256)) * 1000).decode()
+    blob = {"kind": "http", "url": "https://api.tidal.com/v1/blob", "bodyBase64": noise}
+    source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl.gz"
+    source.write_text("\n".join(json.dumps(e) for e in [me, mix, blob]))
+    subprocess.run([sys.executable, str(HERE / "scrub.py"), str(source), str(target)], check=True, capture_output=True)
+    entries = [json.loads(line) for line in gzip.decompress(target.read_bytes()).decode().splitlines()]
+    body = json.loads(entries[1]["body"])
+    assert body == {"description": "Mix for Test", "other": "Evanescence"}
+    assert "eva.k" not in entries[1]["url"]
+    assert entries[2]["bodyBase64"] == noise
+    # The check also sees a short name inside a JSON body.
+    leftover = {"kind": "http", "url": "x", "body": json.dumps({"d": "Mix for Eva"})}
+    assert scrub.found_in(scrub.texts_of(leftover), {"Eva": "Test"}) == {"Eva"}

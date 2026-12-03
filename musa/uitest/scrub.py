@@ -14,12 +14,16 @@ import json
 import plistlib
 import re
 import sys
+from urllib.parse import quote, unquote
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import sessionfile  # noqa: E402
 
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+# For bytes read as text: random binary read as UTF-16 gives letters of every
+# script, which the pattern above takes for email addresses.
+ASCII_EMAIL = re.compile(r"[A-Za-z0-9.+_-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]+")
 STAND_INS = {
     "email": "user@example.com",
     "firstName": "Test",
@@ -59,6 +63,18 @@ def account_values(entries):
     return found
 
 
+def pattern(original):
+    """How a real value is found inside longer text. Emails and values of 5 or
+    more letters anywhere; names of 3 or 4 letters as whole words, so "Eva"
+    is found in "Mix for Eva" but not in "Evanescence"; shorter ones only as
+    a whole string."""
+    if "@" in original or len(original) >= 5:
+        return re.compile(re.escape(original))
+    if len(original) >= 3:
+        return re.compile(r"(?<!\w)" + re.escape(original) + r"(?!\w)")
+    return None
+
+
 def replace(value, real):
     if isinstance(value, dict):
         out = {}
@@ -76,9 +92,13 @@ def replace(value, real):
         if value in real:
             return real[value]
         for original, stand_in in real.items():
-            # Emails and usernames inside longer text, such as a description.
-            if "@" in original or len(original) >= 5:
-                value = value.replace(original, stand_in)
+            # In URLs and form bodies, such as real%40mail.fi.
+            encoded = quote(original, safe="")
+            if encoded != original:
+                value = value.replace(encoded, quote(stand_in, safe=""))
+            found = pattern(original)
+            if found:
+                value = found.sub(lambda _: stand_in, value)
         return EMAIL.sub("user@example.com", value)
     return value
 
@@ -103,8 +123,8 @@ def scrub(entry, real=None):
         # Bodies that aren't UTF-8 text. They can't be edited safely, so a
         # body that holds an account value, or any email, is left out.
         if isinstance(entry.get(key), str):
-            data = base64.b64decode(entry[key])
-            if binary_leftovers(data, real) or any(EMAIL.search(t) for t in decodings(data)):
+            texts = decodings(base64.b64decode(entry[key]))
+            if found_in(texts, real) or emails_in(texts, ASCII_EMAIL):
                 entry[key] = ""
     return entry
 
@@ -136,37 +156,76 @@ def decodings(data):
     return texts
 
 
-def binary_leftovers(data, real):
-    return sorted({value for text in decodings(data) for value in leftovers(text, real)})
+def texts_of(entry):
+    """Every piece of text in a scrubbed entry: its strings, the strings in
+    JSON bodies, and its base64 data read as text."""
+    texts = []
+
+    def walk(value):
+        if isinstance(value, dict):
+            for key, inner in value.items():
+                texts.append(str(key))
+                walk(inner)
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner)
+        elif isinstance(value, bytes):
+            texts.extend(decodings(value))
+            try:
+                walk(json.loads(value))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+        elif isinstance(value, str):
+            texts.append(value)
+            texts.append(unquote(value))
+            if value[:1] in "{[":
+                try:
+                    walk(json.loads(value))
+                except json.JSONDecodeError:
+                    pass
+
+    for key, value in entry.items():
+        if key == "defaults" and value:
+            data = base64.b64decode(value)
+            texts.extend(decodings(data))
+            walk(plistlib.loads(data))
+        elif key in ("bodyBase64", "requestBodyBase64") and value:
+            texts.extend(decodings(base64.b64decode(value)))
+        else:
+            walk(value)
+    return texts
 
 
-def leftovers(text, real):
-    """Real values still in the scrubbed text. Short names count only as whole JSON strings."""
-    left = []
+def found_in(texts, real):
+    """The real values in the texts."""
+    left = set()
     for original in real:
-        needle = original if ("@" in original or len(original) >= 5) else json.dumps(original)
-        if needle in text:
-            left.append(original)
+        found = pattern(original)
+        for text in texts:
+            if text == original or (found and found.search(text)):
+                left.add(original)
+                break
     return left
+
+
+def emails_in(texts, email=EMAIL):
+    return {m for text in texts for m in email.findall(text) if m != "user@example.com"}
 
 
 def main():
     entries = sessionfile.read(sys.argv[1])
     real = account_values(entries)
     scrubbed = [scrub(e, real) for e in entries]
-    text = "\n".join(json.dumps(e, ensure_ascii=False) for e in scrubbed) + "\n"
-    left = leftovers(text, real)
-    # The settings and binary bodies are base64 inside the text; check them
-    # decoded too.
+    left, emails = set(), set()
     for e in scrubbed:
-        for key in ("defaults", "bodyBase64", "requestBodyBase64"):
-            if e.get(key):
-                data = base64.b64decode(e[key])
-                left += binary_leftovers(data, real)
-                if key != "defaults" and any(EMAIL.search(t) for t in decodings(data)):
-                    left.append("email")
-    if left or EMAIL.search(text.replace("user@example.com", "")):
-        sys.exit(f"Scrub failed: {len(left)} account values or an email address are still in the session.")
+        texts = texts_of(e)
+        left |= found_in(texts, real)
+        # Decoded bytes only count ASCII addresses; see ASCII_EMAIL.
+        emails |= emails_in(texts, ASCII_EMAIL)
+    text = "\n".join(json.dumps(e, ensure_ascii=False) for e in scrubbed) + "\n"
+    emails |= emails_in([text])
+    if left or emails:
+        sys.exit(f"Scrub failed: {len(left)} account values and {len(emails)} email addresses are still in the session.")
     Path(sys.argv[2]).write_bytes(gzip.compress(text.encode()))
     print(f"Scrubbed {len(entries)} entries, replaced {len(real)} account values", file=sys.stderr)
 
