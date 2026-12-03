@@ -135,7 +135,6 @@ final class PlayRecorder {
 
     private struct OpenPlay {
         let start: PlaybackStart
-        let reported: Bool
         var events: [PlayUpload.Event] = []
     }
 
@@ -172,7 +171,7 @@ final class PlayRecorder {
     private func handle(_ event: PlaybackEvent) {
         switch event {
         case let .started(start):
-            open[start.playID] = OpenPlay(start: start, reported: settings.shouldReport(start.track))
+            open[start.playID] = OpenPlay(start: start)
             // Ready by the time the play ends, so the play carries them.
             details.prefetch([start.track.id])
         case let .paused(id, position, _):
@@ -216,7 +215,8 @@ final class PlayRecorder {
             repeatMode: start.repeatMode.rawValue,
             outputRoute: start.outputRoute.name,
             network: start.network == .wifi || start.network == .cellular ? start.network.rawValue : (start.network == .offline ? "offline" : "other"),
-            reportedToTidal: play.reported,
+            // The same test TidalPlayReporter makes when the play ends.
+            reportedToTidal: start.stream != nil && end.firstAudioAt != nil && settings.shouldReport(end.track),
             context: .init(type: start.context.kind.rawValue, id: start.context.id, name: start.context.name),
             events: play.events,
             track: .init(

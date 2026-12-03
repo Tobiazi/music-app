@@ -41,7 +41,9 @@ def account_values(entries):
     def walk(value):
         if isinstance(value, dict):
             for key, inner in value.items():
-                if key in STAND_INS and isinstance(inner, str) and len(inner) >= 2:
+                # A session scrubbed before holds the stand-ins already.
+                if (key in STAND_INS and isinstance(inner, str) and len(inner) >= 2
+                        and inner not in STAND_INS.values()):
                     found[inner] = STAND_INS[key]
                 walk(inner)
         elif isinstance(value, list):
@@ -97,6 +99,13 @@ def scrub(entry, real=None):
     for key in ("url", "requestBody", "text", "label"):
         if isinstance(entry.get(key), str):
             entry[key] = replace(entry[key], real)
+    for key in ("bodyBase64", "requestBodyBase64"):
+        # Bodies that aren't UTF-8 text. They can't be edited safely, so a
+        # body that holds an account value, or any email, is left out.
+        if isinstance(entry.get(key), str):
+            data = base64.b64decode(entry[key])
+            if binary_leftovers(data, real) or any(EMAIL.search(t) for t in decodings(data)):
+                entry[key] = ""
     return entry
 
 
@@ -116,6 +125,21 @@ def scrub_plist(value, real):
     return value
 
 
+def decodings(data):
+    """The bytes read as UTF-8 and as UTF-16, which binary plists use for
+    text that isn't ASCII."""
+    texts = [data.decode("utf-8", errors="ignore")]
+    for encoding in ("utf-16-be", "utf-16-le"):
+        for start in (0, 1):
+            chunk = data[start:]
+            texts.append(chunk[: len(chunk) // 2 * 2].decode(encoding, errors="ignore"))
+    return texts
+
+
+def binary_leftovers(data, real):
+    return sorted({value for text in decodings(data) for value in leftovers(text, real)})
+
+
 def leftovers(text, real):
     """Real values still in the scrubbed text. Short names count only as whole JSON strings."""
     left = []
@@ -131,10 +155,16 @@ def main():
     real = account_values(entries)
     scrubbed = [scrub(e, real) for e in entries]
     text = "\n".join(json.dumps(e, ensure_ascii=False) for e in scrubbed) + "\n"
-    # The settings are base64 inside the text; check them decoded too.
-    decoded = "".join(base64.b64decode(e["defaults"]).decode("latin-1")
-                      for e in scrubbed if e.get("defaults"))
-    left = leftovers(text + decoded, real)
+    left = leftovers(text, real)
+    # The settings and binary bodies are base64 inside the text; check them
+    # decoded too.
+    for e in scrubbed:
+        for key in ("defaults", "bodyBase64", "requestBodyBase64"):
+            if e.get(key):
+                data = base64.b64decode(e[key])
+                left += binary_leftovers(data, real)
+                if key != "defaults" and any(EMAIL.search(t) for t in decodings(data)):
+                    left.append("email")
     if left or EMAIL.search(text.replace("user@example.com", "")):
         sys.exit(f"Scrub failed: {len(left)} account values or an email address are still in the session.")
     Path(sys.argv[2]).write_bytes(gzip.compress(text.encode()))

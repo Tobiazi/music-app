@@ -8,7 +8,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 REMOTE=koodailu-redi/musa-stats/debug-sessions
-ID=${1:-$(ssh macbook "ls -t $REMOTE | head -1" | sed 's/\.jsonl\.gz$//')}
+# Only finished uploads: the server writes to a .part file first.
+ID=${1:-$(ssh macbook "cd $REMOTE && ls -t -- *.jsonl.gz | head -1" | sed 's/\.jsonl\.gz$//')}
 LIMIT=${2:-0}
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

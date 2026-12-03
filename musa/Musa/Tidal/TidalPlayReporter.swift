@@ -142,47 +142,55 @@ final class TidalPlayReporter {
 
     // MARK: - Sending
 
-    /// Sends the waiting reports. Called after each play and when the app becomes active.
+    /// Sends the waiting reports, 50 at a time, until all are sent or one
+    /// batch fails. Called after each play and when the app becomes active.
     func flush() {
         guard !isSending, !pending.isEmpty else { return }
         isSending = true
         Task {
             defer { isSending = false }
-            let batch = Array(pending.prefix(50))
-            let endpoint = settings.reportEndpoint
-            do {
-                let token = try await auth.validAccessToken()
-                guard let userID = auth.session?.userId else { throw TidalError.notLoggedIn }
-                let request = try makeRequest(batch, endpoint: endpoint, token: token, userID: userID)
-                let preview = try previewPayload(batch, endpoint: endpoint, userID: userID, token: token)
-                let (data, response) = try await URLSession.shared.data(for: request)
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                let body = String(decoding: data.prefix(2000), as: UTF8.self)
-                let sent = (200..<300).contains(status)
-                // Retrying can't fix a rejected request, except an expired token or rate limiting.
-                let rejected = (400..<500).contains(status) && status != 401 && status != 429
-                for report in batch {
-                    updateLog(report.id) { entry in
-                        entry.outcome = sent ? "Sent, Tidal accepted it" : (rejected ? "Sent, Tidal rejected it" : "Sending failed, will retry")
-                        entry.endpoint = endpoint.title
-                        entry.httpStatus = status
-                        entry.response = body.isEmpty ? "(empty response)" : body
-                        entry.payload = preview
-                    }
-                }
-                if sent || rejected {
-                    let ids = Set(batch.map(\.id))
-                    pending.removeAll { ids.contains($0.id) }
-                    savePending()
-                }
-            } catch {
-                for report in batch {
-                    updateLog(report.id) { entry in
-                        entry.outcome = "Sending failed, will retry: \(error.localizedDescription)"
-                        entry.endpoint = endpoint.title
-                    }
+            while await sendBatch() {}
+        }
+    }
+
+    /// Sends the next 50 reports. True when they left the queue and more wait.
+    private func sendBatch() async -> Bool {
+        guard !pending.isEmpty else { return false }
+        let batch = Array(pending.prefix(50))
+        let endpoint = settings.reportEndpoint
+        do {
+            let token = try await auth.validAccessToken()
+            guard let userID = auth.session?.userId else { throw TidalError.notLoggedIn }
+            let request = try makeRequest(batch, endpoint: endpoint, token: token, userID: userID)
+            let preview = try previewPayload(batch, endpoint: endpoint, userID: userID, token: token)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let body = String(decoding: data.prefix(2000), as: UTF8.self)
+            let sent = (200..<300).contains(status)
+            // Retrying can't fix a rejected request, except an expired token or rate limiting.
+            let rejected = (400..<500).contains(status) && status != 401 && status != 429
+            for report in batch {
+                updateLog(report.id) { entry in
+                    entry.outcome = sent ? "Sent, Tidal accepted it" : (rejected ? "Sent, Tidal rejected it" : "Sending failed, will retry")
+                    entry.endpoint = endpoint.title
+                    entry.httpStatus = status
+                    entry.response = body.isEmpty ? "(empty response)" : body
+                    entry.payload = preview
                 }
             }
+            guard sent || rejected else { return false }
+            let ids = Set(batch.map(\.id))
+            pending.removeAll { ids.contains($0.id) }
+            savePending()
+            return !pending.isEmpty
+        } catch {
+            for report in batch {
+                updateLog(report.id) { entry in
+                    entry.outcome = "Sending failed, will retry: \(error.localizedDescription)"
+                    entry.endpoint = endpoint.title
+                }
+            }
+            return false
         }
     }
 

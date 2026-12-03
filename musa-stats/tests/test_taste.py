@@ -6,6 +6,7 @@ With the genres below that is pop 4, jazz 2.5 and soul 0.5 weighted listens,
 and 6000 has no genre. The week before has t1 and t2 once: pop 1.5 and
 electronic 0.5.
 """
+import json
 import sqlite3
 
 import pytest
@@ -216,3 +217,16 @@ def test_an_older_database_gets_the_new_column(tmp_path):
     assert [dict(r) for r in conn.execute("SELECT id, title, details_at FROM tracks")] == [
         {"id": "x", "title": "Old", "details_at": None}]
     conn.close()
+
+
+def test_details_keep_the_play_snapshot(client, tmp_path):
+    from tests import sample
+    play = sample.plays()[0]
+    play["track"] = {**play["track"], "mediaTags": ["LOSSLESS"]}
+    client.post("/api/plays", json={"plays": [play]}, headers=AUTH)
+    track_id = play["track"]["id"]
+    details = {"id": track_id, "detailsStatus": "complete", "genres": ["Pop"], "bpm": 120}
+    assert client.post("/api/tracks", json={"tracks": [details]}, headers=AUTH).status_code == 200
+    conn = sqlite3.connect(tmp_path / "test.db")
+    raw = json.loads(conn.execute("SELECT raw FROM tracks WHERE id = ?", (track_id,)).fetchone()[0])
+    assert raw["mediaTags"] == ["LOSSLESS"] and raw["bpm"] == 120

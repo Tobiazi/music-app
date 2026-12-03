@@ -142,8 +142,10 @@ def test_scrub_removes_account_details_everywhere(tmp_path):
     defaults = base64.b64encode(plistlib.dumps({"history": json.dumps(["realuser42"]).encode()},
                                                fmt=plistlib.FMT_BINARY)).decode()
     start = {"kind": "start", "defaults": defaults}
+    binary = {"kind": "http", "url": "https://api.tidal.com/v1/blob",
+              "bodyBase64": base64.b64encode(b"\xff\xfe" + "Realname".encode("utf-16-le")).decode()}
     source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl.gz"
-    source.write_text("\n".join(json.dumps(e) for e in [start, me, sub, owned, manifest]))
+    source.write_text("\n".join(json.dumps(e) for e in [start, me, sub, owned, manifest, binary]))
     subprocess.run([sys.executable, str(HERE / "scrub.py"), str(source), str(target)], check=True, capture_output=True)
     text = gzip.decompress(target.read_bytes()).decode()
     for real in ("real.person@mail.fi", "Realname", "realuser42", "CARD", "2027-03-03", "https://signed"):
@@ -153,6 +155,18 @@ def test_scrub_removes_account_details_everywhere(tmp_path):
     assert json.loads(entries[2]["body"])["status"] == "ACTIVE"
     saved = plistlib.loads(base64.b64decode(entries[0]["defaults"]))
     assert json.loads(saved["history"]) == ["testuser"]
+    assert entries[5]["bodyBase64"] == ""
+
+
+def test_scrub_stops_on_utf16_account_text_in_defaults(tmp_path):
+    me = {"kind": "http", "url": "https://openapi.tidal.com/v2/users/me",
+          "body": json.dumps({"data": {"attributes": {"firstName": "Äijänpoika"}}})}
+    # A key the scrubber doesn't edit, holding the name as UTF-16 plist text.
+    defaults = base64.b64encode(plistlib.dumps({"Äijänpoika's mix": 1}, fmt=plistlib.FMT_BINARY)).decode()
+    source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl.gz"
+    source.write_text("\n".join(json.dumps(e) for e in [{"kind": "start", "defaults": defaults}, me]))
+    result = subprocess.run([sys.executable, str(HERE / "scrub.py"), str(source), str(target)], capture_output=True)
+    assert result.returncode != 0 and not target.exists()
 
 
 def test_stats_come_from_the_recording_then_the_fallback(session, tmp_path):

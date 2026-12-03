@@ -186,7 +186,7 @@ The SQL views `listens` and `all_plays` apply these rules. Every stat reads one 
 
 ## Recent plays
 
-`GET /api/plays?limit=50&before=<unix seconds>` returns plays newest first, with metadata. `limit` is 1 to 500. For the next page, pass the response's `next_before` as `before`. `next_before` is null on the last page.
+`GET /api/plays?limit=50&before=<unix seconds>&after_id=<play id>` returns plays newest first, with metadata. `limit` is 1 to 500. For the next page, pass the response's `next_before` as `before` and `next_after_id` as `after_id`. Plays that started at the same moment are ordered by id, and `after_id` keeps the next page from skipping them. Both are null on the last page.
 
 ```json
 {
@@ -200,7 +200,8 @@ The SQL views `listens` and `all_plays` apply these rules. Every stat reads one 
      "quality": "LOSSLESS", "output_route": "AirPods Pro", "network": "wifi",
      "context": {"type": "album", "id": "20115563"}}
   ],
-  "next_before": 1764680000.125
+  "next_before": 1764680000.125,
+  "next_after_id": "6f1c0e2a-…"
 }
 ```
 

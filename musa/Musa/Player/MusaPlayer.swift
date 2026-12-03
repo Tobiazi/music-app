@@ -882,6 +882,7 @@ final class MusaPlayer {
             // The queue player ran out of items.
             guard !isLoading, queue.current != nil else { return }
             endSession(reason: .finished, position: duration)
+            pauseIfSleepingAtEndOfTrack()
             if let index = queue.nextIndex(automatic: true), !(queue.repeatMode == .off && index == queue.currentIndex) {
                 // The next track wasn't prepared in time, so load it now. It
                 // stays paused when the sleep timer paused at the track's end.
@@ -908,6 +909,9 @@ final class MusaPlayer {
         if isReplay { useUpRepeatOnce() }
         beginSession(next, startPosition: 0)
         prepareNext()
+        // This change can arrive before the end notification of the track
+        // that finished, so the sleep timer is checked here too.
+        pauseIfSleepingAtEndOfTrack()
     }
 
     /// Repeat once has replayed the track, so the queue continues after this play.
@@ -957,10 +961,14 @@ final class MusaPlayer {
         guard let session, session.itemID == ObjectIdentifier(item) else { return }
         endSession(reason: .finished, position: duration)
         resumePosition = 0
-        if sleepsAtEndOfTrack {
-            sleepsAtEndOfTrack = false
-            pause()
-        }
+        pauseIfSleepingAtEndOfTrack()
+    }
+
+    /// Pauses once the track that "End of track" waited for has ended.
+    private func pauseIfSleepingAtEndOfTrack() {
+        guard sleepsAtEndOfTrack else { return }
+        sleepsAtEndOfTrack = false
+        pause()
     }
 
     // MARK: - System integration

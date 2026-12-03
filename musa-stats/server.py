@@ -158,13 +158,24 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
         same id again replaces the file, so the app can send a session as it grows."""
         if not SESSION_ID.fullmatch(session_id):
             abort(400, description="the session id may only have letters, digits, - and _")
+        too_large = "the session is larger than 200 MB"
         if (request.content_length or 0) > MAX_SESSION_BYTES:
-            abort(413, description="the session is larger than 200 MB")
-        body = request.get_data()
+            abort(413, description=too_large)
+        # A chunked body has no length, so the read itself stops at the limit.
+        body = request.stream.read(MAX_SESSION_BYTES + 1)
+        if len(body) > MAX_SESSION_BYTES:
+            abort(413, description=too_large)
         if request.headers.get("X-Musa-Compression") == "deflate":
+            # The limit holds for the unpacked session too, so a small body
+            # can't unpack to gigabytes.
+            inflater = zlib.decompressobj(-15)
             try:
-                body = zlib.decompress(body, -15)
+                body = inflater.decompress(body, MAX_SESSION_BYTES + 1)
             except zlib.error:
+                abort(400, description="the body isn't raw deflate data")
+            if len(body) > MAX_SESSION_BYTES or inflater.unconsumed_tail:
+                abort(413, description=too_large)
+            if not inflater.eof:
                 abort(400, description="the body isn't raw deflate data")
         sessions_dir.mkdir(parents=True, exist_ok=True)
         path = sessions_dir / f"{session_id}.jsonl.gz"
@@ -190,6 +201,15 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
             before = float(request.args["before"]) if request.args.get("before") else None
         except ValueError:
             abort(400, description="limit must be an integer and before a number of Unix seconds")
+        # Plays that started at the same moment are ordered by id, so the
+        # next page starts after the last id too and skips none of them.
+        after_id = request.args.get("after_id")
+        if before is None:
+            where, params = "", []
+        elif after_id:
+            where, params = "WHERE p.started_at < ? OR (p.started_at = ? AND p.id > ?)", [before, before, after_id]
+        else:
+            where, params = "WHERE p.started_at < ?", [before]
         rows = conn().execute(
             f"""SELECT p.id, p.started_at, p.ended_at, p.local_date, p.ms_played, p.duration_ms,
                        p.end_reason, p.is_listen, p.is_skip, p.track_id,
@@ -199,9 +219,9 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
                 FROM all_plays p
                 LEFT JOIN tracks t ON t.id = p.track_id
                 LEFT JOIN albums al ON al.id = t.album_id
-                {'WHERE p.started_at < ?' if before is not None else ''}
+                {where}
                 ORDER BY p.started_at DESC, p.id LIMIT ?""",
-            [*([before] if before is not None else []), limit],
+            [*params, limit],
         ).fetchall()
         items = []
         for r in rows:
@@ -212,8 +232,10 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
                 if item[key]:
                     item[key] = json.loads(item[key])
             items.append(item)
-        next_before = items[-1]["started_at"] if len(items) == limit else None
-        return jsonify(tz=db.TZ_NAME, items=items, next_before=next_before)
+        more = len(items) == limit
+        return jsonify(tz=db.TZ_NAME, items=items,
+                       next_before=items[-1]["started_at"] if more else None,
+                       next_after_id=items[-1]["id"] if more else None)
 
     @app.route("/api/stats")
     def catalog():

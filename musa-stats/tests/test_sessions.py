@@ -40,3 +40,16 @@ def test_sessions_need_the_token_and_a_safe_id(setup):
     assert client.post("/api/debug/sessions/a.b", data=b"x", headers=AUTH).status_code == 400
     assert client.post("/api/debug/sessions/a", data=b"x", headers={**AUTH, "X-Musa-Compression": "deflate"}).status_code == 400
     assert not folder.exists() or not list(folder.iterdir())
+
+
+def test_a_body_that_unpacks_past_the_limit_is_refused(setup, monkeypatch):
+    import server
+    monkeypatch.setattr(server, "MAX_SESSION_BYTES", 1000)
+    client, folder = setup
+    packer = zlib.compressobj(wbits=-15)
+    packed = packer.compress(b"x" * 5000) + packer.flush()
+    assert len(packed) < 1000
+    res = client.post("/api/debug/sessions/big", data=packed, headers={**AUTH, "X-Musa-Compression": "deflate"})
+    assert res.status_code == 413
+    assert client.post("/api/debug/sessions/big", data=b"y" * 1001, headers=AUTH).status_code == 413
+    assert not (folder / "big.jsonl.gz").exists()

@@ -182,3 +182,14 @@ def test_recent_plays_are_paged_newest_first(client):
     assert [p["id"] for p in last["items"]] == ["play-0000"]
     assert last["next_before"] is None
     assert client.get("/api/plays?limit=x").status_code == 400
+
+
+def test_plays_that_start_together_are_not_skipped_between_pages(client):
+    post(client, [play(i, started_at=1_781_500_000) for i in range(3)])
+    seen, query = [], "/api/plays?limit=2"
+    while query:
+        page = client.get(query).json
+        seen += [p["id"] for p in page["items"]]
+        query = (f"/api/plays?limit=2&before={page['next_before']}&after_id={page['next_after_id']}"
+                 if page["next_before"] is not None else None)
+    assert sorted(seen) == ["play-0000", "play-0001", "play-0002"] and len(seen) == 3

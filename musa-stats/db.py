@@ -395,13 +395,23 @@ def parse_artists(artists, what):
 
 
 def upsert(conn, table, row, now):
-    """Insert or update one metadata row. A missing value keeps the stored one."""
+    """Insert or update one metadata row. A missing value keeps the stored one.
+
+    The raw JSON is merged into the stored one, so a smaller snapshot, such as
+    the details sent after a play, doesn't erase fields like mediaTags.
+    """
     row = {**row, "updated_at": now}
     cols = list(row)
+
+    def update(c):
+        if c == "raw":
+            return ("raw=CASE WHEN json_valid(raw) AND json_valid(excluded.raw) "
+                    "THEN json_patch(raw, excluded.raw) ELSE COALESCE(excluded.raw, raw) END")
+        return f"{c}=COALESCE(excluded.{c}, {c})"
+
     conn.execute(
         f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
-        f"ON CONFLICT(id) DO UPDATE SET "
-        + ", ".join(f"{c}=COALESCE(excluded.{c}, {c})" for c in cols[1:]),
+        f"ON CONFLICT(id) DO UPDATE SET " + ", ".join(update(c) for c in cols[1:]),
         [row[c] for c in cols],
     )
 

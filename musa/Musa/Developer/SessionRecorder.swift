@@ -73,8 +73,9 @@ final class SessionRecorder {
     /// Sends the session as it is now. A recording keeps going, and sending
     /// it again later replaces the copy on the server.
     func send() async {
+        guard !isSending else { return }
         let status = SessionLog.shared.status
-        guard !isSending, let id = status.id, let data = SessionLog.shared.contents(), !data.isEmpty else {
+        guard let id = status.id, let data = SessionLog.shared.contents(), !data.isEmpty else {
             lastResult = "There is no recording to send."
             return
         }

@@ -138,7 +138,10 @@ final class ReplayTests: XCTestCase {
         // The recorded tap may have missed the field, for example when the
         // screen loaded more slowly than on the phone. Skip rather than stop.
         guard focused.exists else { return }
-        let current = focused.value as? String ?? ""
+        // An empty field reports its prompt, such as "Tracks, albums,
+        // artists", as its value.
+        var current = focused.value as? String ?? ""
+        if current == focused.placeholderValue { current = "" }
         let shared = zip(current, text).prefix { $0 == $1 }.count
         let deletions = current.count - shared
         var keys = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deletions)
