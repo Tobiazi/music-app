@@ -67,6 +67,8 @@ final class AppNavigation {
     var searchLocksPaging = false
     /// Goes up when Search should focus its field and bring up the keyboard.
     var searchFocusRequest = 0
+    /// Goes up when Settings should go back to its first screen.
+    private(set) var settingsRootID = 0
 
     /// A short message at the top of the screen, such as "Added to Road trip".
     private(set) var toast: String?
@@ -140,7 +142,7 @@ final class AppNavigation {
         case .library: libraryPath = []
         case .home: homePath = []
         case .search: searchPath = []
-        case .settings: break
+        case .settings: settingsRootID += 1
         }
     }
 

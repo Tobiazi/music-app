@@ -30,6 +30,8 @@ def session_lines():
          "status": 200, "body": '{"page": 1}'},
         {"kind": "http", "t": 0.4, "method": "GET", "url": "https://openapi.tidal.com/v2/userCollections/42?page%5Bcursor%5D=a",
          "status": 200, "body": '{"page": 2}'},
+        {"kind": "http", "t": 0.5, "method": "GET", "url": "http://192.168.1.72:5007/api/stats/overview?period=30d",
+         "status": 200, "body": '{"listens": 5}', "contentType": "application/json"},
         {"kind": "tap", "t": 1.0, "x": 100, "y": 200, "duration": 0.08},
         {"kind": "screen", "t": 1.1, "screen": "home > album 1"},
         {"kind": "drag", "t": 2.5, "x": 200, "y": 700, "duration": 0.3, "points": [[200, 700, 0], [200, 300, 0.3]]},
@@ -42,6 +44,7 @@ def session_lines():
         {"kind": "tap", "t": 6.0, "x": 10, "y": 10, "duration": 0.05},
         {"kind": "textEnd", "t": 6.01},
         {"kind": "longPress", "t": 7.0, "x": 10, "y": 10, "duration": 0.9},
+        {"kind": "tap", "t": 7.5, "x": 20, "y": 20, "duration": 0, "cancelled": True},
         {"kind": "phase", "t": 8.0, "phase": "inactive"},
         {"kind": "phase", "t": 8.1, "phase": "background"},
         {"kind": "phase", "t": 9.0, "phase": "active"},
@@ -60,7 +63,7 @@ def session(tmp_path):
 def test_steps_merge_text_and_find_submits(session):
     events = prepare.build_events(prepare.sessionfile.read(session))
     assert [e["kind"] for e in events] == [
-        "tap", "drag", "tap", "text", "submit", "tap", "text", "tap", "longPress", "background", "foreground"]
+        "tap", "drag", "tap", "text", "submit", "tap", "text", "tap", "longPress", "longPress", "background", "foreground"]
     assert events[0]["screen"] == "home" and events[0]["gap"] == 1.0
     assert events[1]["screen"] == "home > album 1"
     assert events[3]["text"] == "daft"
@@ -150,3 +153,35 @@ def test_scrub_removes_account_details_everywhere(tmp_path):
     assert json.loads(entries[2]["body"])["status"] == "ACTIVE"
     saved = plistlib.loads(base64.b64decode(entries[0]["defaults"]))
     assert json.loads(saved["history"]) == ["testuser"]
+
+
+def test_stats_come_from_the_recording_then_the_fallback(session, tmp_path):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Stats(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            body = json.dumps({"from": "fallback", "path": self.path}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_POST = do_GET
+
+    fallback = ThreadingHTTPServer(("127.0.0.1", 0), Stats)
+    threading.Thread(target=fallback.serve_forever, daemon=True).start()
+    srv = fake_tidal.make_server(session, port=0, log=None,
+                                 stats_fallback=f"http://127.0.0.1:{fallback.server_address[1]}")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{srv.server_address[1]}/__stats"
+    try:
+        assert get(f"{base}/api/stats/overview?period=30d")[1] == b'{"listens": 5}'
+        other = json.loads(get(f"{base}/api/stats/hours?period=7d")[1])
+        assert other == {"from": "fallback", "path": "/api/stats/hours?period=7d"}
+        assert json.loads(get(f"{base}/api/plays", method="POST")[1])["from"] == "fallback"
+    finally:
+        srv.shutdown()
+        fallback.shutdown()

@@ -264,7 +264,11 @@ final class TouchWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
         if let touch = touches.first, !points.isEmpty {
-            points.append(sample(touch))
+            // A cancelled touch keeps the timestamp of its last move, so the
+            // time comes from the clock. A long press that opens a menu ends this way.
+            var last = sample(touch)
+            last[2] = max(last[2], ProcessInfo.processInfo.systemUptime - startTime)
+            points.append(last)
             write(cancelled: true)
         }
         state = .failed

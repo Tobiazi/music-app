@@ -1,10 +1,11 @@
 import Foundation
+import os
 
 /// Sees the requests that go through URLSession.shared. While a session is
 /// recorded, it writes Tidal's answers into it. In test mode it sends Tidal
 /// requests to the fake Tidal server instead. It never records auth.tidal.com,
 /// whose answers hold the login tokens, nor the request headers, which hold
-/// the token too. Images from resources.tidal.com pass by untouched.
+/// the token too. Images from resources.tidal.com and images.tidal.com pass by untouched.
 final class NetworkTap: URLProtocol {
     private static let handledKey = "io.github.tobiazi.musa.networkTap"
 
@@ -13,6 +14,21 @@ final class NetworkTap: URLProtocol {
     private static let session = URLSession(configuration: .default)
 
     private var forwardedTask: URLSessionDataTask?
+
+    /// The hosts of the musa-stats addresses, whose answers a session keeps
+    /// too, so the replay shows the same stats. StatsConnection sets them.
+    private static let statsHosts = OSAllocatedUnfairLock(initialState: Set<String>())
+
+    static func setStatsAddresses(_ addresses: [String]) {
+        let hosts = Set(addresses.compactMap { URL(string: $0)?.host() })
+        statsHosts.withLock { $0 = hosts }
+    }
+
+    /// A musa-stats request worth keeping. Sending the session itself isn't.
+    static func isStats(_ url: URL) -> Bool {
+        guard let host = url.host() else { return false }
+        return statsHosts.withLock { $0.contains(host) } && !url.path.hasPrefix("/api/debug")
+    }
 
     static func install() {
         URLProtocol.registerClass(NetworkTap.self)
@@ -25,7 +41,7 @@ final class NetworkTap: URLProtocol {
 
     /// The hosts that test mode sends to the fake Tidal server.
     static func isRedirected(_ host: String) -> Bool {
-        (host == "tidal.com" || host.hasSuffix(".tidal.com")) && host != "resources.tidal.com"
+        (host == "tidal.com" || host.hasSuffix(".tidal.com")) && host != "resources.tidal.com" && host != "images.tidal.com"
     }
 
     override class func canInit(with request: URLRequest) -> Bool {
@@ -33,7 +49,8 @@ final class NetworkTap: URLProtocol {
               let host = request.url?.host()
         else { return false }
         if TestMode.isOn { return isRedirected(host) }
-        return isRecorded(host) && SessionLog.shared.isRecording
+        guard SessionLog.shared.isRecording else { return false }
+        return isRecorded(host) || (request.url.map(isStats) ?? false)
     }
 
     override class func canonicalRequest(for request: URLRequest) -> URLRequest {
@@ -70,9 +87,11 @@ final class NetworkTap: URLProtocol {
                 self.client?.urlProtocolDidFinishLoading(self)
             }
             if !TestMode.isOn {
+                // Plays sent to musa-stats aren't needed to replay a session.
+                let isStats = original.url.map(Self.isStats) ?? false
                 SessionLog.shared.recordHTTP(
                     request: original,
-                    requestBody: body,
+                    requestBody: isStats ? nil : body,
                     response: response as? HTTPURLResponse,
                     data: data,
                     error: error,

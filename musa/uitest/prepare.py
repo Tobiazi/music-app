@@ -68,6 +68,12 @@ def build_events(entries):
         elif kind in ACTIONS:
             flush_text()
             fields = {k: entry[k] for k in ("x", "y", "duration", "points", "label") if k in entry}
+            # A touch that something else took over without moving was a long
+            # press that opened a menu. Recordings from 0.7.1 have no length
+            # for it, so the press lasts long enough to open one.
+            if kind == "tap" and entry.get("cancelled") and entry.get("duration", 0) < 0.05:
+                kind = "longPress"
+                fields["duration"] = 0.8
             add(kind, entry, **fields)
         elif kind == "text":
             pending_text = (entry, entry.get("text", ""))

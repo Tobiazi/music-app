@@ -94,6 +94,19 @@ private struct MainView: View {
             }
         }
         .overlay(alignment: .top) { ToastView() }
+        // In the replay test, the screen's name for the test to read, so it
+        // can tell when the replay went somewhere the recording didn't.
+        .overlay(alignment: .topLeading) {
+            if TestMode.isOn {
+                Text(navigation.screenDescription)
+                    .font(.system(size: 1))
+                    .opacity(0.02)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(navigation.screenDescription)
+                    .accessibilityIdentifier("musa.screen")
+            }
+        }
         .onChange(of: scrolledTab) { _, new in
             if let new, new != navigation.tab {
                 navigation.tab = new
@@ -141,9 +154,12 @@ private struct MainView: View {
                 SearchView().tabRoot(.search).musaDestinations()
             }
         case .settings:
+            // Settings' pages open with plain navigation links, so going back
+            // to its first screen builds the stack anew.
             NavigationStack {
                 SettingsView().tabRoot(.settings)
             }
+            .id(navigation.settingsRootID)
         }
     }
 }
@@ -180,6 +196,7 @@ private struct MusaTabBar: View {
                     }
                     .accessibilityElement()
                     .accessibilityLabel(tab.title)
+                    .accessibilityIdentifier("tab.\(tab.rawValue)")
                     .accessibilityAddTraits(navigation.tab == tab ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { open(tab) }
             }

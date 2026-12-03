@@ -11,10 +11,14 @@ host as the first part of the path: http://127.0.0.1:8765/openapi.tidal.com/v2/.
   stream URLs expire after an hour.
 - Play reports (et.tidal.com, ec.tidal.com) and writes that weren't recorded
   get an empty success. Other unknown requests get 404.
+- Musa's musa-stats address points at /__stats here. Recorded musa-stats
+  answers are served like Tidal's. Anything else under /__stats goes to
+  --stats-fallback, a real musa-stats with sample data, if given.
 
 Every request and how it was answered goes into --log as JSON lines.
 
 Usage: python3 fake_tidal.py SESSION [--port 8765] [--log requests.jsonl]
+                             [--stats-fallback http://127.0.0.1:5007]
 """
 import argparse
 import base64
@@ -23,6 +27,8 @@ import json
 import re
 import sys
 import threading
+import urllib.error
+import urllib.request
 import wave
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -32,14 +38,17 @@ sys.path.insert(0, __import__("os").path.dirname(__file__))
 import sessionfile  # noqa: E402
 
 SILENCE_SECONDS = 600
+STATS = "__stats"
 REPORT_HOSTS = {"et.tidal.com", "ec.tidal.com"}
 MANIFEST = re.compile(r"^/v2/trackManifests/([^/]+)$")
 
 
 def split(url):
-    """('GET', 'openapi.tidal.com', '/v2/tracks', (('a', '1'),)) style key parts."""
+    """('openapi.tidal.com', '/v2/tracks', (('a', '1'),)) style key parts. Any
+    host that isn't Tidal's is musa-stats, whatever its address was."""
     parts = urlsplit(url)
-    return parts.netloc, parts.path, tuple(sorted(parse_qsl(parts.query, keep_blank_values=True)))
+    host = parts.netloc if parts.hostname and parts.hostname.endswith("tidal.com") else STATS
+    return host, parts.path, tuple(sorted(parse_qsl(parts.query, keep_blank_values=True)))
 
 
 class Recording:
@@ -83,7 +92,7 @@ def silence_wav():
     return out.getvalue()
 
 
-def make_handler(recording, port, log):
+def make_handler(recording, port, log, stats_fallback=None):
     silence = silence_wav()
     log_lock = threading.Lock()
 
@@ -118,8 +127,7 @@ def make_handler(recording, port, log):
 
         def handle_any(self):
             length = int(self.headers.get("Content-Length") or 0)
-            if length:
-                self.rfile.read(length)
+            body = self.rfile.read(length) if length else b""
             parts = urlsplit(self.path)
             if parts.path == "/__musa/health":
                 return self.send_json(200, {"ok": True})
@@ -149,6 +157,8 @@ def make_handler(recording, port, log):
                 }})
 
             entry, outcome = recording.find(self.command, host, path, query)
+            if host == STATS and (entry is None or self.command != "GET"):
+                return self.forward_stats(path, parts.query, body)
             if entry is None and host == "api.tidal.com" and path == "/v1/sessions":
                 self.note("made", 200)
                 return self.send_json(200, {
@@ -171,6 +181,23 @@ def make_handler(recording, port, log):
                 body = b""
             self.send(status, body, entry.get("contentType") or "application/vnd.api+json")
 
+        def forward_stats(self, path, query, body):
+            if not stats_fallback:
+                self.note("missing", 404)
+                return self.send_json(404, {"error": "not in the recorded session"})
+            url = stats_fallback.rstrip("/") + path + (f"?{query}" if query else "")
+            headers = {k: v for k, v in self.headers.items() if k.lower() in ("authorization", "content-type")}
+            request = urllib.request.Request(url, data=body or None, method=self.command, headers=headers)
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    status, data, kind = response.status, response.read(), response.headers.get("Content-Type", "application/json")
+            except urllib.error.HTTPError as error:
+                status, data, kind = error.code, error.read(), error.headers.get("Content-Type", "application/json")
+            except OSError:
+                status, data, kind = 502, b'{"error": "the stats fallback is unreachable"}', "application/json"
+            self.note("stats-fallback", status)
+            self.send(status, data, kind)
+
         def serve_silence(self):
             size = len(silence)
             match = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
@@ -191,9 +218,9 @@ def make_handler(recording, port, log):
     return Handler
 
 
-def make_server(session_path, port=8765, log=None):
+def make_server(session_path, port=8765, log=None, stats_fallback=None):
     recording = Recording(sessionfile.read(session_path))
-    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(recording, port, log))
+    return ThreadingHTTPServer(("127.0.0.1", port), make_handler(recording, port, log, stats_fallback))
 
 
 def main():
@@ -201,9 +228,10 @@ def main():
     parser.add_argument("session")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--log")
+    parser.add_argument("--stats-fallback")
     args = parser.parse_args()
     log = open(args.log, "a") if args.log else None
-    server = make_server(args.session, args.port, log)
+    server = make_server(args.session, args.port, log, args.stats_fallback)
     print(f"Fake Tidal on http://127.0.0.1:{args.port}", flush=True)
     server.serve_forever()
 

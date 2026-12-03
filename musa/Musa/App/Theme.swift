@@ -74,6 +74,7 @@ private struct MusaThemeModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .tint(accent)
+            .environment(\.musaAccent, accent)
             .preferredColorScheme(settings.appearance.colorScheme)
             .task(id: "\(settings.theme.rawValue) \(coverURL?.absoluteString ?? "")") {
                 if settings.theme == .artwork { await colors.load(coverURL) }
@@ -90,6 +91,12 @@ private struct MusaThemeModifier: ViewModifier {
         }
         return AccentTheme.fallback
     }
+}
+
+extension EnvironmentValues {
+    /// The accent as a colour, for Swift Charts: a chart may draw `.tint` in
+    /// a colour scale with the system's accent instead of Musa's.
+    @Entry var musaAccent: Color = AccentTheme.fallback
 }
 
 extension View {

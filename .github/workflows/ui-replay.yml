@@ -52,6 +52,7 @@ jobs:
       - name: Start the fake Tidal server and musa-stats with sample data
         run: |
           nohup python3 musa/uitest/fake_tidal.py "$RUNNER_TEMP/session/$SESSION" --port 8765 \
+            --stats-fallback http://127.0.0.1:5007 \
             --log "$OUT/requests.jsonl" > "$OUT/fake_tidal.log" 2>&1 &
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet flask==3.1.3
@@ -86,7 +87,8 @@ jobs:
         env:
           TEST_RUNNER_MUSA_REPLAY_EVENTS: ${{ runner.temp }}/replay/events.json
           TEST_RUNNER_MUSA_FAKE_TIDAL: http://127.0.0.1:8765
-          TEST_RUNNER_MUSA_STATS_ADDRESS: http://127.0.0.1:5007
+          # Recorded musa-stats answers first, then musa-stats with sample data.
+          TEST_RUNNER_MUSA_STATS_ADDRESS: http://127.0.0.1:8765/__stats
           TEST_RUNNER_MUSA_STATS_TOKEN: replay-token
         run: |
           export TEST_RUNNER_MUSA_USER_ID="$MUSA_USER_ID" TEST_RUNNER_MUSA_COUNTRY="$MUSA_COUNTRY"

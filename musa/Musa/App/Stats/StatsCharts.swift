@@ -75,15 +75,20 @@ struct RollingNumber: View, Animatable {
 
 /// The colours for charts with several series: the theme's tint first.
 enum StatsPalette {
-    static let colors: [Color] = [.orange, .teal, .pink, .yellow, .mint, .indigo, .brown, .cyan]
+    /// Far enough apart to tell genres apart in a legend: teal, mint and
+    /// cyan together looked alike.
+    static let colors: [Color] = [.orange, .teal, .pink, .yellow, .indigo, .green, .brown, .red]
 
-    static func style(_ index: Int) -> AnyShapeStyle {
-        index == 0 ? AnyShapeStyle(.tint) : AnyShapeStyle(colors[(index - 1) % colors.count])
+    /// The first colour is the accent, passed as a colour from the
+    /// environment's `musaAccent`, not as `.tint`, which a chart's colour
+    /// scale may draw in the system's accent.
+    static func style(_ index: Int, accent: Color) -> AnyShapeStyle {
+        index == 0 ? AnyShapeStyle(accent) : AnyShapeStyle(colors[(index - 1) % colors.count])
     }
 
-    static func styles(for names: [String]) -> [AnyShapeStyle] {
+    static func styles(for names: [String], accent: Color) -> [AnyShapeStyle] {
         names.enumerated().map { index, name in
-            name == "Other" ? AnyShapeStyle(Color.gray.opacity(0.5)) : style(index)
+            name == "Other" ? AnyShapeStyle(Color.gray.opacity(0.5)) : style(index, accent: accent)
         }
     }
 }
@@ -277,7 +282,9 @@ private struct EntryCarousel: View {
                 }
             }
         }
-        .scrollClipDisabled()
+        // The cards reach the card's edges, not past them to the screen's.
+        .contentMargins(.horizontal, 16, for: .scrollContent)
+        .padding(.horizontal, -16)
     }
 }
 
@@ -312,6 +319,7 @@ private struct HorizontalBars: View {
 }
 
 private struct EntryColumns: View {
+    @Environment(\.musaAccent) private var accent
     let entries: [StatEntry]
     let shown: Bool
 
@@ -321,7 +329,7 @@ private struct EntryColumns: View {
         let labels = entries.enumerated().filter { $0.offset % every == 0 }.map(\.element.label)
         Chart(entries) { entry in
             BarMark(x: .value("Item", entry.label), y: .value("Value", shown ? entry.value : 0))
-                .foregroundStyle(.tint)
+                .foregroundStyle(accent)
                 .cornerRadius(3)
         }
         .chartYScale(domain: 0...peak)
@@ -337,6 +345,7 @@ private struct EntryColumns: View {
 }
 
 private struct EntryLine: View {
+    @Environment(\.musaAccent) private var accent
     let entries: [StatEntry]
     let area: Bool
     let shown: Bool
@@ -348,11 +357,11 @@ private struct EntryLine: View {
         Chart(entries) { entry in
             if area {
                 AreaMark(x: .value("Item", entry.label), y: .value("Value", shown ? entry.value : 0))
-                    .foregroundStyle(.tint.opacity(0.35))
+                    .foregroundStyle(accent.opacity(0.35))
                     .interpolationMethod(.catmullRom)
             }
             LineMark(x: .value("Item", entry.label), y: .value("Value", shown ? entry.value : 0))
-                .foregroundStyle(.tint)
+                .foregroundStyle(accent)
                 .interpolationMethod(.catmullRom)
         }
         .chartYScale(domain: 0...peak)
@@ -369,6 +378,7 @@ private struct EntryLine: View {
 
 /// A donut or pie of the six largest items and "Other", with a legend.
 private struct ShareDonut: View {
+    @Environment(\.musaAccent) private var accent
     let entries: [StatEntry]
     let hole: Bool
     let shown: Bool
@@ -390,7 +400,7 @@ private struct ShareDonut: View {
                     .foregroundStyle(by: .value("Name", part.label))
                     .cornerRadius(4)
             }
-            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names))
+            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names, accent: accent))
             .chartLegend(.hidden)
             .frame(width: 130, height: 130)
             .rotationEffect(.degrees(shown ? 0 : -160))
@@ -400,7 +410,7 @@ private struct ShareDonut: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
                     HStack(spacing: 6) {
-                        Circle().fill(StatsPalette.styles(for: names)[index]).frame(width: 8, height: 8)
+                        Circle().fill(StatsPalette.styles(for: names, accent: accent)[index]).frame(width: 8, height: 8)
                         Text(part.label).lineLimit(1)
                         Spacer()
                         Text(StatsFormat.percent(part.value / total))
@@ -420,6 +430,7 @@ private struct ShareDonut: View {
 // MARK: - Time charts
 
 private struct SeriesChart: View {
+    @Environment(\.musaAccent) private var accent
     let series: [StatSeries]
     let bucket: Calendar.Component
     let percent: Bool
@@ -439,7 +450,7 @@ private struct SeriesChart: View {
                     }
                 }
             }
-            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names))
+            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names, accent: accent))
             .chartLegend(.hidden)
             .chartYScale(domain: 0...peak)
             .chartYAxis {
@@ -452,11 +463,22 @@ private struct SeriesChart: View {
                     }
                 }
             }
+            .chartXAxis { Self.dateAxis }
             .frame(height: 180)
             .animation(.smooth(duration: StatsMotion.duration), value: shown)
             if series.count > 1 {
                 Legend(names: names)
             }
+        }
+    }
+
+    /// Dates along the bottom. Aligned marks keep the first and last label
+    /// inside the chart; centred, the last one was cut to "Nov...".
+    static var dateAxis: some AxisContent {
+        AxisMarks(preset: .aligned) { _ in
+            AxisGridLine()
+            AxisTick()
+            AxisValueLabel()
         }
     }
 
@@ -493,6 +515,7 @@ private struct SeriesChart: View {
 
 /// Each bucket's shares, such as the genre mix of each week.
 private struct MixChart: View {
+    @Environment(\.musaAccent) private var accent
     let columns: [MixColumn]
     let names: [String]
     let bucket: Calendar.Component
@@ -508,7 +531,7 @@ private struct MixChart: View {
                     }
                 }
             }
-            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names))
+            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names, accent: accent))
             .chartLegend(.hidden)
             .chartYScale(domain: 0...1)
             .chartYAxis {
@@ -519,6 +542,7 @@ private struct MixChart: View {
                     }
                 }
             }
+            .chartXAxis { SeriesChart.dateAxis }
             .frame(height: 200)
             .animation(.smooth(duration: StatsMotion.duration), value: shown)
             Legend(names: names)
@@ -545,10 +569,11 @@ private struct MixChart: View {
 }
 
 private struct Legend: View {
+    @Environment(\.musaAccent) private var accent
     let names: [String]
 
     var body: some View {
-        let styles = StatsPalette.styles(for: names)
+        let styles = StatsPalette.styles(for: names, accent: accent)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) { items(styles) }
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 90), alignment: .leading)], alignment: .leading, spacing: 4) {

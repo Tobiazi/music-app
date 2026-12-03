@@ -21,6 +21,8 @@ struct DetailPage<Header: View, Rows: View>: View {
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
     @State private var topInset: CGFloat = 0
+    /// True once the cover has mostly scrolled away under the bar.
+    @State private var isPastHero = false
 
     var body: some View {
         ScrollView {
@@ -56,13 +58,21 @@ struct DetailPage<Header: View, Rows: View>: View {
         } action: { inset in
             topInset = inset
         }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            // The cover is as tall as the page is wide.
+            geometry.contentOffset.y + geometry.contentInsets.top > geometry.containerSize.width * 0.75
+        } action: { _, isPast in
+            isPastHero = isPast
+        }
         .background {
             BackdropGradient(color: backdrop)
                 .animation(.easeInOut(duration: 0.5), value: backdrop)
         }
         // iOS 26 dims content under the navigation bar. Over the cover and
-        // its colour that looked like the colour went away.
-        .scrollEdgeEffectHidden(true, for: .top)
+        // its colour that looked like the colour went away, so the dimming
+        // shows only once the rows reach the bar; without it the rows ran
+        // under the title and the back button.
+        .scrollEdgeEffectHidden(!isPastHero, for: .top)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -470,13 +480,20 @@ struct ArtistView: View {
             }
 
             if !albums.items.isEmpty {
+                let shown = AlbumEdition.distinct(albums.items)
                 Carousel(title: "Albums and singles") {
-                    ForEach(Array(albums.items.enumerated()), id: \.element.id) { index, album in
+                    ForEach(shown) { edition in
+                        let album = edition.album
                         NavigationLink(value: Route.album(album.ref)) {
                             CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: albumSubtitle(album))
                         }
                         .buttonStyle(.plain)
-                        .onAppear { albums.loadMoreIfNeeded(at: index, catalog) }
+                        .onAppear {
+                            // The last card asks for more, even when the
+                            // last albums loaded were hidden as editions.
+                            let index = edition.id == shown.last?.id ? albums.items.count - 1 : edition.index
+                            albums.loadMoreIfNeeded(at: index, catalog)
+                        }
                     }
                 }
                 .padding(.top, 24)
@@ -803,5 +820,34 @@ struct FavoriteTracksView: View {
     private func playAll(shuffle: Bool) async {
         await loader.loadAll(catalog)
         player.play(loader.items, context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
+    }
+}
+
+/// One album on an artist page. Tidal lists every edition of a release as an
+/// album of its own, such as the clean and explicit versions and regional
+/// ones: GNX came six times. The page shows each title and kind once, the
+/// explicit edition when there is one.
+struct AlbumEdition: Identifiable {
+    /// The album's place in the loaded list.
+    let index: Int
+    let album: Album
+
+    var id: String { album.id }
+
+    static func distinct(_ albums: [Album]) -> [AlbumEdition] {
+        var positions: [String: Int] = [:]
+        var editions: [AlbumEdition] = []
+        for (index, album) in albums.enumerated() {
+            let key = album.title.lowercased() + "|" + (album.albumType ?? "")
+            if let position = positions[key] {
+                if album.explicit, !editions[position].album.explicit {
+                    editions[position] = AlbumEdition(index: editions[position].index, album: album)
+                }
+            } else {
+                positions[key] = editions.count
+                editions.append(AlbumEdition(index: index, album: album))
+            }
+        }
+        return editions
     }
 }

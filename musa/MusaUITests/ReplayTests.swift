@@ -52,15 +52,49 @@ final class ReplayTests: XCTestCase {
         }
         screenshot("0000 launch")
 
+        var drifted = 0
         for step in replay.events {
             // A screenshot and its settle time come after each step, so wait
             // only for the rest of the recorded pause, up to 3 seconds.
             pause(min(max(step.gap - 1, 0.1), 3))
+            var note = ""
+            if let actual = currentScreen(), actual != step.screen {
+                drifted += 1
+                note = resync(from: actual, to: step.screen) ? " (back from \(actual))" : " (DRIFTED, showing \(actual))"
+            }
             perform(step)
             pause(1)
             let label = step.label.map { " [\($0)]" } ?? ""
-            screenshot(String(format: "%04d ", step.index) + "\(step.kind)\(label) on \(step.screen)")
+            screenshot(String(format: "%04d ", step.index) + "\(step.kind)\(label) on \(step.screen)\(note)")
         }
+        print("Replay: \(drifted) of \(replay.events.count) steps started on another screen than recorded.")
+    }
+
+    /// The screen Musa shows, as ContentView names it in test mode. Nil while
+    /// a sheet covers it, since the name is behind the sheet then.
+    private func currentScreen() -> String? {
+        let element = app.staticTexts["musa.screen"]
+        return element.exists ? element.label : nil
+    }
+
+    /// Goes back to the recorded tab, or to the tab's first screen, when the
+    /// replay ended up elsewhere. Deeper paths can't be rebuilt by tapping.
+    private func resync(from actual: String, to recorded: String) -> Bool {
+        guard !actual.contains("|"), !recorded.contains("|") else { return false }
+        let actualTab = actual.components(separatedBy: " > ")[0]
+        let recordedTab = recorded.components(separatedBy: " > ")[0]
+        let recordedIsRoot = !recorded.contains(" > ")
+        guard actualTab != recordedTab || recordedIsRoot else { return false }
+        let tab = app.descendants(matching: .any)["tab.\(recordedTab)"]
+        guard tab.exists else { return false }
+        tab.tap()
+        pause(1.2)
+        if actualTab == recordedTab || recordedIsRoot, currentScreen() != recorded, tab.exists {
+            // Tapping the selected tab again goes back to its first screen.
+            tab.tap()
+            pause(1.2)
+        }
+        return currentScreen() == recorded
     }
 
     private func perform(_ step: Replay.Step) {

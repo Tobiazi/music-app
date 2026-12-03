@@ -22,11 +22,17 @@ enum StatsError: LocalizedError {
 @Observable
 final class StatsConnection {
     var homeAddress: String {
-        didSet { UserDefaults.standard.set(homeAddress, forKey: Keys.home) }
+        didSet {
+            UserDefaults.standard.set(homeAddress, forKey: Keys.home)
+            NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
+        }
     }
 
     var remoteAddress: String {
-        didSet { UserDefaults.standard.set(remoteAddress, forKey: Keys.remote) }
+        didSet {
+            UserDefaults.standard.set(remoteAddress, forKey: Keys.remote)
+            NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
+        }
     }
 
     /// The upload token from token.txt on the server. Stored in the Keychain.
@@ -54,6 +60,7 @@ final class StatsConnection {
         // The simulator in CI has no Keychain entitlement, so the token comes
         // from the launch environment there.
         token = TestMode.statsToken ?? Self.clean(Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? "")
+        NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
     }
 
     private static func clean(_ text: String) -> String {
