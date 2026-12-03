@@ -126,10 +126,27 @@ def test_fake_tidal_streams_silence(server):
     assert status == 206 and body == b"RI" and headers["Content-Range"].startswith("bytes 0-1/")
 
 
-def test_scrub_removes_emails_and_stream_urls(tmp_path):
+def test_scrub_removes_account_details_everywhere(tmp_path):
     import scrub
-    entry = {"kind": "http", "url": "https://openapi.tidal.com/v2/users/me",
-             "body": json.dumps({"data": {"attributes": {"email": "a@b.fi", "firstName": "T"}}})}
-    assert json.loads(scrub.scrub(entry)["body"])["data"]["attributes"] == {"email": "user@example.com", "firstName": "T"}
+    me = {"kind": "http", "url": "https://openapi.tidal.com/v2/users/me",
+          "body": json.dumps({"data": {"attributes": {"email": "real.person@mail.fi", "firstName": "Realname",
+                                                       "username": "realuser42", "country": "FI"}}})}
+    sub = {"kind": "http", "url": "https://api.tidal.com/v1/users/1/subscription",
+           "body": json.dumps({"paymentType": "CARD", "validUntil": "2027-03-03", "status": "ACTIVE"})}
+    owned = {"kind": "http", "url": "https://openapi.tidal.com/v2/playlists/1",
+             "body": json.dumps({"owner": "Realname", "note": "by realuser42"})}
     manifest = {"kind": "http", "url": "https://openapi.tidal.com/v2/trackManifests/1", "body": '{"uri": "https://signed"}'}
-    assert scrub.scrub(manifest)["body"] == "{}"
+    defaults = base64.b64encode(plistlib.dumps({"history": json.dumps(["realuser42"]).encode()},
+                                               fmt=plistlib.FMT_BINARY)).decode()
+    start = {"kind": "start", "defaults": defaults}
+    source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl.gz"
+    source.write_text("\n".join(json.dumps(e) for e in [start, me, sub, owned, manifest]))
+    subprocess.run([sys.executable, str(HERE / "scrub.py"), str(source), str(target)], check=True, capture_output=True)
+    text = gzip.decompress(target.read_bytes()).decode()
+    for real in ("real.person@mail.fi", "Realname", "realuser42", "CARD", "2027-03-03", "https://signed"):
+        assert real not in text
+    entries = [json.loads(line) for line in text.splitlines()]
+    assert json.loads(entries[1]["body"])["data"]["attributes"]["country"] == "FI"
+    assert json.loads(entries[2]["body"])["status"] == "ACTIVE"
+    saved = plistlib.loads(base64.b64decode(entries[0]["defaults"]))
+    assert json.loads(saved["history"]) == ["testuser"]

@@ -82,7 +82,8 @@ final class ReplayTests: XCTestCase {
         case "text":
             type(step.text ?? "")
         case "submit":
-            app.typeText("\n")
+            // XCTest stops the whole test when it types with no field focused.
+            if focusedField().exists { app.typeText("\n") }
         case "background":
             XCUIDevice.shared.press(.home)
         case "foreground":
@@ -99,13 +100,20 @@ final class ReplayTests: XCTestCase {
     /// Changes the focused field's text to `text`: deletes back to the part
     /// they share, then types the rest.
     private func type(_ text: String) {
-        let focused = app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
-        let current = (focused.exists ? focused.value as? String : nil) ?? ""
+        let focused = focusedField()
+        // The recorded tap may have missed the field, for example when the
+        // screen loaded more slowly than on the phone. Skip rather than stop.
+        guard focused.exists else { return }
+        let current = focused.value as? String ?? ""
         let shared = zip(current, text).prefix { $0 == $1 }.count
         let deletions = current.count - shared
         var keys = String(repeating: XCUIKeyboardKey.delete.rawValue, count: deletions)
         keys += String(text.dropFirst(shared))
         if !keys.isEmpty { app.typeText(keys) }
+    }
+
+    private func focusedField() -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "hasKeyboardFocus == true")).firstMatch
     }
 
     /// A point recorded on the phone, scaled to the simulator's screen.

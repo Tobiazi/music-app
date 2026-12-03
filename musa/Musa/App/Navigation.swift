@@ -106,14 +106,21 @@ final class AppNavigation {
     func open(_ route: Route) {
         showsNowPlaying = false
         switch tab {
-        case .stats: statsPath.append(route)
-        case .library: libraryPath.append(route)
-        case .home: homePath.append(route)
-        case .search: searchPath.append(route)
+        case .stats: push(route, onto: &statsPath)
+        case .library: push(route, onto: &libraryPath)
+        case .home: push(route, onto: &homePath)
+        case .search: push(route, onto: &searchPath)
         case .settings:
             tab = .library
-            libraryPath.append(route)
+            push(route, onto: &libraryPath)
         }
+    }
+
+    /// Opening the page that is already showing, such as by tapping the mini
+    /// player's cover again, leaves the path as it is.
+    private func push(_ route: Route, onto path: inout [Route]) {
+        guard path.last != route else { return }
+        path.append(route)
     }
 
     /// Tapping the selected tab again goes back to its first screen. On

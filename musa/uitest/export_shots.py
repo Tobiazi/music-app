@@ -26,7 +26,12 @@ def main():
                 name = attachment.get("suggestedHumanReadableName") or source.stem
                 # XCTest adds "_0_<uuid>" to the names; drop it and unsafe characters.
                 name = re.sub(r"_\d+_[0-9A-F-]{36}$", "", Path(name).stem)
-                name = re.sub(r"[^\w >.|-]+", "_", name).strip()[:120]
+                # Only the replay's own screenshots, which start with the step number.
+                if not re.match(r"\d{4} ", name):
+                    continue
+                # Artifacts refuse " : < > | * ? in file names.
+                name = name.replace(" > ", " - ").replace(" | ", " + ")
+                name = re.sub(r"[^\w .+\[\]-]+", "_", name).strip()[:120]
                 target = out / f"{name}.jpg"
                 if source.suffix.lower() in (".png", ".jpg", ".jpeg", ".heic"):
                     subprocess.run(["sips", "-s", "format", "jpeg", "-s", "formatOptions", "70",
