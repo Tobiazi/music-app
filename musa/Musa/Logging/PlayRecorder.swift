@@ -203,7 +203,7 @@ final class PlayRecorder {
 
     func flush() {
         flushTask?.cancel()
-        flushTask = Task { [weak self] in await self?.upload() }
+        flushTask = Task { [weak self] in await self?.uploadUncancelled() }
     }
 
     private func scheduleFlush() {
@@ -211,26 +211,46 @@ final class PlayRecorder {
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
             guard !Task.isCancelled else { return }
-            await self?.upload()
+            await self?.uploadUncancelled()
         }
+    }
+
+    /// Runs the upload in its own task, so a newer flush cancels only the
+    /// wait before it and not a request on its way to the server.
+    private func uploadUncancelled() async {
+        await Task { await self.upload() }.value
     }
 
     private func upload() async {
         guard !isUploading, !pending.isEmpty else { return }
         isUploading = true
         defer { isUploading = false }
+        var dropped = 0
         do {
             while !pending.isEmpty {
                 let batch = Array(pending.prefix(500))
                 let body = try JSONEncoder().encode(["plays": batch])
-                let data = try await connection.data("api/plays", method: "POST", body: body)
+                let data: Data
+                do {
+                    data = try await connection.data("api/plays", method: "POST", body: body)
+                } catch StatsError.http(400, let message) {
+                    // One invalid play makes the server store none of the batch.
+                    // It names that play, so leave it out and send the rest.
+                    guard let bad = batch.first(where: { message.contains($0.id) }) else { throw StatsError.http(400, message) }
+                    pending.removeAll { $0.id == bad.id }
+                    dropped += 1
+                    save()
+                    continue
+                }
                 let stored = Set((try? JSONDecoder().decode([String: [String]].self, from: data))?["stored"] ?? [])
                 guard !stored.isEmpty else { break }
                 pending.removeAll { stored.contains($0.id) }
                 save()
+                lastUpload = Date()
             }
-            lastResult = "Sent. Nothing is waiting."
-            lastUpload = Date()
+            var result = pending.isEmpty ? "Sent. Nothing is waiting." : "musa-stats stored only part of the plays. \(pending.count) wait."
+            if dropped > 0 { result += " Left out \(dropped) play\(dropped == 1 ? "" : "s") that musa-stats refused." }
+            lastResult = result
         } catch {
             lastResult = error.localizedDescription
         }

@@ -565,6 +565,8 @@ final class PagedLoader<Item> {
     private(set) var isLoading = false
     private(set) var isComplete = false
     private(set) var error: String?
+    /// True while the items are a saved list from `show(cached:)`.
+    private(set) var isFromCache = false
 
     @ObservationIgnored private var cursor: String?
     @ObservationIgnored private let fetch: Fetch
@@ -579,6 +581,7 @@ final class PagedLoader<Item> {
         guard items.isEmpty else { return }
         items = cached
         isComplete = true
+        isFromCache = true
         cursor = nil
     }
 
@@ -588,10 +591,11 @@ final class PagedLoader<Item> {
         await loadMore(catalog)
     }
 
+    /// Loads the first page again. When that fails, the items shown before
+    /// stay, with their cursor, so later pages don't append to the wrong list.
     func reload(_ catalog: TidalCatalog) async {
         guard !isLoading else { return }
-        cursor = nil
-        isComplete = false
+        let previous = (cursor: cursor, isComplete: isComplete)
         error = nil
         isLoading = true
         do {
@@ -599,7 +603,10 @@ final class PagedLoader<Item> {
             items = page.items
             cursor = page.nextCursor
             isComplete = page.nextCursor == nil
+            isFromCache = false
         } catch {
+            cursor = previous.cursor
+            isComplete = previous.isComplete
             if !Self.isCancellation(error) { self.error = error.localizedDescription }
         }
         isLoading = false
@@ -611,6 +618,7 @@ final class PagedLoader<Item> {
         do {
             let page = try await fetch(catalog, cursor)
             items += page.items
+            isFromCache = false
             cursor = page.nextCursor
             isComplete = page.nextCursor == nil
             error = nil

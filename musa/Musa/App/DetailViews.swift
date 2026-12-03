@@ -154,8 +154,10 @@ private struct CollectionDownloadItems: View {
     let id: String
     let name: String
     let cover: Artwork?
-    /// Loads every track, for playlists longer than the loaded pages.
-    let allTracks: () async -> [Track]
+    /// Loads every track, for playlists longer than the loaded pages. Nil
+    /// when the whole list couldn't be loaded, since a partial list would
+    /// remove the missing tracks from the download.
+    let allTracks: () async -> [Track]?
 
     @Environment(DownloadStore.self) private var downloads
     @Environment(AppNavigation.self) private var navigation
@@ -164,7 +166,11 @@ private struct CollectionDownloadItems: View {
         if let collection = downloads.collection(kind, id: id) {
             Button {
                 Task {
-                    downloads.download(kind, id: id, name: name, cover: cover, tracks: await allTracks())
+                    guard let tracks = await allTracks() else {
+                        navigation.showToast("Couldn't load all of \(name). Try again online.")
+                        return
+                    }
+                    downloads.download(kind, id: id, name: name, cover: cover, tracks: tracks)
                     navigation.showToast("Updating the download of \(name)")
                 }
             } label: {
@@ -179,7 +185,11 @@ private struct CollectionDownloadItems: View {
         } else {
             Button {
                 Task {
-                    downloads.download(kind, id: id, name: name, cover: cover, tracks: await allTracks())
+                    guard let tracks = await allTracks() else {
+                        navigation.showToast("Couldn't load all of \(name). Try again online.")
+                        return
+                    }
+                    downloads.download(kind, id: id, name: name, cover: cover, tracks: tracks)
                     navigation.showToast("Downloading \(name)")
                 }
             } label: {
@@ -289,7 +299,7 @@ struct AlbumView: View {
                 } label: {
                     Label("Add to playlist", systemImage: "text.badge.plus")
                 }
-                CollectionDownloadItems(kind: .album, id: summary.id, name: album?.title ?? summary.title, cover: cover) { tracks }
+                CollectionDownloadItems(kind: .album, id: summary.id, name: album?.title ?? summary.title, cover: cover) { tracks.isEmpty ? nil : tracks }
                 if let url = URL(string: "https://tidal.com/album/\(summary.id)") {
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
@@ -647,7 +657,7 @@ struct PlaylistView: View {
                 }
                 CollectionDownloadItems(kind: .playlist, id: summary.id, name: shown.name, cover: shown.cover) {
                     await loader.loadAll(catalog)
-                    return loader.items
+                    return loader.isComplete ? loader.items : nil
                 }
                 if let url = URL(string: "https://tidal.com/playlist/\(summary.id)") {
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
@@ -716,13 +726,14 @@ struct PlaylistView: View {
         }
         if cached == nil || fresh != nil {
             await loader.reload(catalog)
-            tracksAreCurrent = loader.error == nil
+            tracksAreCurrent = loader.error == nil && !loader.isFromCache
             saveCache()
         }
     }
 
     private func saveCache() {
-        guard let playlist, !loader.items.isEmpty else { return }
+        // The saved list is already on disk, and it may be only the first pages.
+        guard let playlist, !loader.items.isEmpty, !loader.isFromCache else { return }
         DiskCache.save(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: loader.isComplete), key: cacheKey)
         // A downloaded playlist follows changes made in Tidal.
         if tracksAreCurrent, loader.isComplete, let downloaded = downloads.collection(.playlist, id: summary.id),
@@ -733,7 +744,7 @@ struct PlaylistView: View {
 
     private func reload() async {
         await loader.reload(catalog)
-        tracksAreCurrent = loader.error == nil
+        tracksAreCurrent = loader.error == nil && !loader.isFromCache
         if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
         saveCache()
     }

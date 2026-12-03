@@ -8,6 +8,28 @@ private struct StatsResponse<Item: Decodable>: Decodable {
     let items: [Item]?
     let bucket: String?
     let seriesBucket: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case item, items, bucket, seriesBucket
+    }
+
+    /// An item the app can't read is left out, so one odd row doesn't empty a whole card.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        item = try container.decodeIfPresent(Item.self, forKey: .item)
+        items = try container.decodeIfPresent([Lossy<Item>].self, forKey: .items)?.compactMap(\.value)
+        bucket = try? container.decodeIfPresent(String.self, forKey: .bucket)
+        seriesBucket = try? container.decodeIfPresent(String.self, forKey: .seriesBucket)
+    }
+}
+
+/// Decodes to nil instead of throwing.
+private struct Lossy<Value: Decodable>: Decodable {
+    let value: Value?
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
 }
 
 private struct SummaryNumbers: Decodable {

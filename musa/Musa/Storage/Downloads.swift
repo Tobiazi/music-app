@@ -58,7 +58,9 @@ final class DownloadStore {
     @ObservationIgnored private let network: NetworkMonitor
     @ObservationIgnored private var queue: [(track: Track, isSingle: Bool)] = []
     @ObservationIgnored private var running = 0
-    @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    /// The running download of each track. The run ID tells a cancelled run
+    /// apart from a newer run of the same track.
+    @ObservationIgnored private var tasks: [String: (runID: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var retryTask: Task<Void, Never>?
 
     private static let maxRunning = 2
@@ -77,7 +79,18 @@ final class DownloadStore {
     private struct Index: Codable {
         var tracks: [String: DownloadedTrack]
         var collections: [DownloadedCollection]
+        /// Tracks still to download, so the queue goes on after the app quits.
+        /// Optional, since indexes from 0.6.3 and earlier don't have it.
+        var pending: [PendingDownload]?
     }
+
+    private struct PendingDownload: Codable {
+        let track: Track
+        let isSingle: Bool
+    }
+
+    /// Every track queued, running or failed, in the order they were asked for.
+    @ObservationIgnored private var pending: [PendingDownload] = []
 
     init(auth: TidalAuth, settings: AppSettings, network: NetworkMonitor) {
         self.auth = auth
@@ -88,6 +101,17 @@ final class DownloadStore {
             // A file deleted outside Musa drops out of the index.
             tracks = index.tracks.filter { FileManager.default.fileExists(atPath: Self.folder.appending(path: $0.value.fileName).path) }
             collections = index.collections
+            for item in index.pending ?? [] where tracks[item.track.id] == nil {
+                enqueue(item.track, isSingle: item.isSingle)
+            }
+        }
+        // Parts of downloads that stopped when the app quit.
+        let files = (try? FileManager.default.contentsOfDirectory(at: Self.folder, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.pathExtension == "part" {
+            try? FileManager.default.removeItem(at: file)
+        }
+        if !queue.isEmpty {
+            Task { [weak self] in self?.pump() }
         }
     }
 
@@ -150,7 +174,7 @@ final class DownloadStore {
             // Tracks taken out of a playlist leave the phone too, unless
             // something else still wants them.
             let stillWanted = Set(collections.flatMap(\.trackIDs))
-            for trackID in dropped where !stillWanted.contains(trackID) && self.tracks[trackID]?.isSingle != true {
+            for trackID in dropped where !stillWanted.contains(trackID) && !isWantedAlone(trackID) {
                 cancel(trackID)
                 deleteFile(of: trackID)
             }
@@ -173,6 +197,7 @@ final class DownloadStore {
             active[id] = nil
             enqueue(track, isSingle: singleRequests.contains(id))
         }
+        save()
         pump()
     }
 
@@ -189,6 +214,11 @@ final class DownloadStore {
         failedTracks[track.id] = nil
         active[track.id] = .queued
         queue.append((track, isSingle))
+        if let index = pending.firstIndex(where: { $0.track.id == track.id }) {
+            if isSingle { pending[index] = PendingDownload(track: track, isSingle: true) }
+        } else {
+            pending.append(PendingDownload(track: track, isSingle: isSingle))
+        }
     }
 
     /// Starts queued downloads while fewer than two run.
@@ -209,9 +239,10 @@ final class DownloadStore {
             guard active[next.track.id] == .queued else { continue }
             running += 1
             active[next.track.id] = .downloading(0)
-            tasks[next.track.id] = Task { [weak self] in
-                await self?.run(next.track, isSingle: next.isSingle)
-            }
+            let runID = UUID()
+            tasks[next.track.id] = (runID, Task { [weak self] in
+                await self?.run(next.track, isSingle: next.isSingle, runID: runID)
+            })
         }
     }
 
@@ -225,11 +256,15 @@ final class DownloadStore {
         }
     }
 
-    private func run(_ track: Track, isSingle: Bool) async {
+    private func run(_ track: Track, isSingle: Bool, runID: UUID) async {
         defer {
             running -= 1
-            tasks[track.id] = nil
+            if tasks[track.id]?.runID == runID { tasks[track.id] = nil }
             pump()
+        }
+        /// False once this run was cancelled, also when a newer run of the track started.
+        func isCurrent() -> Bool {
+            !Task.isCancelled && tasks[track.id]?.runID == runID && active[track.id] != nil
         }
         do {
             let token = try await auth.validAccessToken()
@@ -237,32 +272,43 @@ final class DownloadStore {
             guard !stream.hasDRM else { throw DownloadError.message("Tidal sent this track with DRM, which Musa can't save.") }
             guard stream.presentation == "FULL" else { throw DownloadError.message("Tidal sent only a preview of this track.") }
             let fileName = "\(track.id).mp4"
-            let bytes = try await saveSegments(of: stream.url, to: Self.folder.appending(path: fileName)) { [weak self] fraction in
-                self?.active[track.id] = .downloading(fraction)
+            let partial = Self.folder.appending(path: "\(track.id)-\(runID.uuidString).part")
+            let bytes = try await saveSegments(of: stream.url, to: partial) { [weak self] fraction in
+                guard let self, self.tasks[track.id]?.runID == runID, self.active[track.id] != nil else { return }
+                self.active[track.id] = .downloading(fraction)
             }
-            guard active[track.id] != nil else {
-                // Cancelled while it downloaded.
-                try? FileManager.default.removeItem(at: Self.folder.appending(path: fileName))
+            await Self.saveCovers([track.coverURL(width: 160), track.coverURL(width: 640), track.coverURL(width: 1080)])
+            guard isCurrent() else {
+                // Cancelled or removed while it downloaded.
+                try? FileManager.default.removeItem(at: partial)
                 return
             }
+            let destination = Self.folder.appending(path: fileName)
+            try? FileManager.default.removeItem(at: destination)
+            do {
+                try FileManager.default.moveItem(at: partial, to: destination)
+            } catch {
+                try? FileManager.default.removeItem(at: partial)
+                throw error
+            }
             active[track.id] = nil
-            await Self.saveCovers([track.coverURL(width: 160), track.coverURL(width: 640), track.coverURL(width: 1080)])
             tracks[track.id] = DownloadedTrack(
                 track: track, fileName: fileName, bytes: bytes, formats: stream.formats,
                 downloadedAt: Date(), isSingle: isSingle || singleRequests.contains(track.id)
             )
             singleRequests.remove(track.id)
+            pending.removeAll { $0.track.id == track.id }
             save()
         } catch {
-            guard active[track.id] != nil, !Task.isCancelled else { return }
+            guard isCurrent() else { return }
             active[track.id] = .failed(error.localizedDescription)
             failedTracks[track.id] = track
         }
     }
 
     /// Reads the HLS playlists and writes the header and the segments, in
-    /// order, into one file. Returns the file's size.
-    private func saveSegments(of master: URL, to destination: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> Int64 {
+    /// order, into one file at `partial`. Returns the file's size.
+    private func saveSegments(of master: URL, to partial: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> Int64 {
         let masterText = try await Self.text(at: master)
         guard let mediaURL = Self.uris(in: masterText, relativeTo: master).first else {
             throw DownloadError.message("The stream has no media playlist.")
@@ -279,7 +325,6 @@ final class DownloadStore {
         parts += Self.uris(in: mediaText, relativeTo: mediaURL)
         guard parts.count > 1 else { throw DownloadError.message("The stream has no segments.") }
 
-        let partial = destination.appendingPathExtension("part")
         try? FileManager.default.removeItem(at: partial)
         FileManager.default.createFile(atPath: partial.path, contents: nil)
         let handle = try FileHandle(forWritingTo: partial)
@@ -298,8 +343,6 @@ final class DownloadStore {
             try? FileManager.default.removeItem(at: partial)
             throw error
         }
-        try? FileManager.default.removeItem(at: destination)
-        try FileManager.default.moveItem(at: partial, to: destination)
         return written
     }
 
@@ -359,7 +402,7 @@ final class DownloadStore {
         guard let collection = collections.first(where: { $0.id == collectionID }) else { return }
         collections.removeAll { $0.id == collectionID }
         let stillWanted = Set(collections.flatMap(\.trackIDs))
-        for id in collection.trackIDs where !stillWanted.contains(id) && tracks[id]?.isSingle != true {
+        for id in collection.trackIDs where !stillWanted.contains(id) && !isWantedAlone(id) {
             cancel(id)
             deleteFile(of: id)
         }
@@ -371,6 +414,7 @@ final class DownloadStore {
         queue.removeAll()
         active.removeAll()
         failedTracks.removeAll()
+        pending.removeAll()
         for id in Array(tracks.keys) { deleteFile(of: id) }
         collections.removeAll()
         ImageStore.removeSavedCovers()
@@ -382,13 +426,21 @@ final class DownloadStore {
         for id in Array(active.keys) { cancel(id) }
         queue.removeAll()
         failedTracks.removeAll()
+        pending.removeAll()
         pausedReason = nil
+        save()
+    }
+
+    /// Downloaded or queued on its own, not only with an album or playlist.
+    private func isWantedAlone(_ trackID: String) -> Bool {
+        tracks[trackID]?.isSingle == true || singleRequests.contains(trackID)
     }
 
     private func cancel(_ trackID: String) {
-        tasks[trackID]?.cancel()
+        tasks[trackID]?.task.cancel()
         active[trackID] = nil
         queue.removeAll { $0.track.id == trackID }
+        pending.removeAll { $0.track.id == trackID }
         singleRequests.remove(trackID)
     }
 
@@ -399,7 +451,7 @@ final class DownloadStore {
     }
 
     private func save() {
-        let index = Index(tracks: tracks, collections: collections)
+        let index = Index(tracks: tracks, collections: collections, pending: pending)
         if let data = try? JSONEncoder().encode(index) {
             try? data.write(to: Self.indexURL, options: .atomic)
         }

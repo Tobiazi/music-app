@@ -69,6 +69,9 @@ final class MusaPlayer {
     @ObservationIgnored private var userPaused = false
     @ObservationIgnored private var resumePosition: Double = 0
     @ObservationIgnored private var tickCount = 0
+    /// Set when Musa empties the player on purpose, so the next empty
+    /// currentItem doesn't count as the queue running out.
+    @ObservationIgnored private var emptiedOnPurpose = false
 
     /// Crossfade: a second player plays the end of the old track while the
     /// queue player starts the next one. See `checkCrossfade(position:)`.
@@ -555,6 +558,7 @@ final class MusaPlayer {
         prefetchTask?.cancel()
         prefetchEntryID = nil
         player.pause()
+        if player.currentItem != nil { emptiedOnPurpose = true }
         player.removeAllItems()
         prepared.removeAll()
         isPlaying = false
@@ -871,14 +875,19 @@ final class MusaPlayer {
         prepared = prepared.filter { live.contains($0.key) }
 
         guard let item = player.currentItem else {
+            if emptiedOnPurpose {
+                emptiedOnPurpose = false
+                return
+            }
             // The queue player ran out of items.
             guard !isLoading, queue.current != nil else { return }
             endSession(reason: .finished, position: duration)
             if let index = queue.nextIndex(automatic: true), !(queue.repeatMode == .off && index == queue.currentIndex) {
-                // The next track wasn't prepared in time, so load it now.
+                // The next track wasn't prepared in time, so load it now. It
+                // stays paused when the sleep timer paused at the track's end.
                 if index == queue.currentIndex { useUpRepeatOnce() }
                 queue.setCurrent(index)
-                loadCurrent(at: 0, autoPlay: true)
+                loadCurrent(at: 0, autoPlay: !userPaused)
             } else {
                 isPlaying = false
                 elapsed = 0
@@ -887,6 +896,7 @@ final class MusaPlayer {
             }
             return
         }
+        emptiedOnPurpose = false
         let id = ObjectIdentifier(item)
         guard id != session?.itemID, let next = prepared[id] else { return }
         // The queue player moved on by itself, so the previous track finished.

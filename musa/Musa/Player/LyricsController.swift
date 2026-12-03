@@ -127,7 +127,16 @@ final class LyricsController {
         state = .loading
         loadTask = Task { [weak self] in
             guard let self else { return }
-            let found = (try? await self.catalog.lyrics(trackID: id)) ?? nil
+            let found: Lyrics?
+            do {
+                found = try await self.catalog.lyrics(trackID: id)
+            } catch {
+                // Offline or a failed request: try again when the track plays next,
+                // instead of remembering it as a track without lyrics.
+                guard !Task.isCancelled, self.trackID == id else { return }
+                self.state = .none
+                return
+            }
             guard !Task.isCancelled, self.trackID == id else { return }
             if let found, found.isSynced || found.text?.isEmpty == false {
                 self.cache[id] = found

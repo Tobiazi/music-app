@@ -175,13 +175,14 @@ struct PlayQueue {
         guard let currentIndex, !entries.isEmpty else { return nil }
         if automatic && repeatMode == .one { return currentIndex }
         if currentIndex + 1 < entries.count { return currentIndex + 1 }
-        return repeatMode == .off ? nil : 0
+        // Only repeat all wraps around. Repeat once ends with the queue.
+        return repeatMode == .all ? 0 : nil
     }
 
     func previousIndex() -> Int? {
         guard let currentIndex, !entries.isEmpty else { return nil }
         if currentIndex > 0 { return currentIndex - 1 }
-        return repeatMode == .off ? nil : entries.count - 1
+        return repeatMode == .all ? entries.count - 1 : nil
     }
 
     func index(of entryID: UUID) -> Int? {
