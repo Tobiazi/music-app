@@ -151,6 +151,51 @@ final class TidalCatalog {
         return track
     }
 
+    /// Details of up to 20 tracks for musa-stats: genres, moods (tone tags),
+    /// tempo, key, popularity and the album's release date. A track Tidal
+    /// doesn't return comes back with the status `notFound`, so it's looked
+    /// up once and flagged instead of asked about again.
+    func trackDetails(ids: [String]) async throws -> [TrackDetails] {
+        let ids = Array(ids.prefix(20))
+        guard !ids.isEmpty else { return [] }
+        let query = ids.map { ("filter[id]", $0) } + [("include", "genres,albums,albums.genres")]
+        let document = try await get("tracks", query)
+        var found: [String: TrackDetails] = [:]
+        for (resource, _) in document.primaryResources(ofType: "tracks") {
+            guard let id = resource["id"] as? String else { continue }
+            let attributes = resource["attributes"] as? [String: Any] ?? [:]
+            let album = document.related(resource, "albums").first
+            // A track without genres of its own takes its album's.
+            var genres = Self.genreNames(document.related(resource, "genres"))
+            if genres.isEmpty, let album { genres = Self.genreNames(document.related(album, "genres")) }
+            let albumAttributes = album?["attributes"] as? [String: Any] ?? [:]
+            found[id] = TrackDetails(
+                id: id,
+                status: genres.isEmpty ? .noGenres : .complete,
+                genres: genres,
+                toneTags: attributes["toneTags"] as? [String] ?? [],
+                bpm: Self.number(attributes["bpm"]),
+                key: attributes["key"] as? String,
+                keyScale: attributes["keyScale"] as? String,
+                popularity: Self.number(attributes["popularity"]),
+                album: (album?["id"] as? String).map {
+                    TrackDetails.AlbumPart(id: $0, releaseDate: albumAttributes["releaseDate"] as? String)
+                }
+            )
+        }
+        return ids.map { found[$0] ?? TrackDetails(id: $0, status: .notFound) }
+    }
+
+    private static func genreNames(_ resources: [[String: Any]]) -> [String] {
+        resources.compactMap { ($0["attributes"] as? [String: Any])?["genreName"] as? String }
+    }
+
+    /// A JSON number, but not a JSON true or false, which also arrive as NSNumber.
+    private static func number(_ value: Any?) -> Double? {
+        guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
+        return value.doubleValue
+    }
+
     func album(id: String) async throws -> Album {
         let document = try await get("albums/\(id)", [("include", "artists,coverArt")])
         guard let resource = document.primary.first, let album = document.album(resource) else {
@@ -232,12 +277,42 @@ final class TidalCatalog {
 
     // MARK: - Account
 
-    /// The user's first name, or the username when there is no first name.
-    func displayName() async throws -> String? {
+    /// The profile from v2 users/me and the subscription from v1. When only
+    /// the subscription fails, the account comes back without it.
+    func account() async throws -> TidalAccount {
         let document = try await get("users/me", [])
-        guard let attributes = document.primary.first?["attributes"] as? [String: Any] else { return nil }
-        let first = (attributes["firstName"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return first ?? (attributes["username"] as? String)
+        let attributes = document.primary.first?["attributes"] as? [String: Any] ?? [:]
+        func text(_ key: String) -> String? {
+            (attributes[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        }
+        var account = TidalAccount(
+            username: text("username"),
+            firstName: text("firstName"),
+            lastName: text("lastName"),
+            email: text("email"),
+            emailVerified: attributes["emailVerified"] as? Bool,
+            country: text("country")
+        )
+        account.subscription = try? await subscription()
+        return account
+    }
+
+    private func subscription() async throws -> TidalSubscription {
+        let token = try await auth.validAccessToken()
+        guard let session = auth.session else { throw TidalError.notLoggedIn }
+        let json = try await TidalAPI.getV1(
+            "users/\(session.userId)/subscription",
+            token: token,
+            query: [("countryCode", session.countryCode)]
+        )
+        return TidalSubscription(
+            type: (json["subscription"] as? [String: Any])?["type"] as? String,
+            status: json["status"] as? String,
+            startDate: TidalSubscription.date(json["startDate"]),
+            validUntil: TidalSubscription.date(json["validUntil"]),
+            highestSoundQuality: json["highestSoundQuality"] as? String,
+            paymentType: json["paymentType"] as? String
+        )
     }
 
     // MARK: - Liked tracks

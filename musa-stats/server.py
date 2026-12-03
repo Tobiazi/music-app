@@ -87,11 +87,11 @@ def create_app(db_path=None, token=None, today=None, allow=None):
     def check_access():
         if request.endpoint == "health":
             return
-        if request.method == "POST" and request.endpoint in ("submit_plays", "reset_stats"):
+        if request.method == "POST" and request.endpoint in ("submit_plays", "submit_tracks", "reset_stats"):
             auth = request.headers.get("Authorization", "")
             if not secrets.compare_digest(auth.encode(), f"Bearer {token}".encode()):
                 abort(401, description="missing or invalid token")
-            if request.endpoint == "submit_plays":
+            if request.endpoint in ("submit_plays", "submit_tracks"):
                 return
         if not address_allowed(request.remote_addr, networks):
             abort(403, description="only the home network and the tailnet can read stats")
@@ -114,6 +114,34 @@ def create_app(db_path=None, token=None, today=None, allow=None):
             abort(400, description=str(e))
         # The client deletes exactly these ids from its queue.
         return jsonify(stored=stored)
+
+    @app.route("/api/tracks", methods=["POST"])
+    def submit_tracks():
+        """Track details that the client looked up on Tidal after the plays:
+        genres, moods, bpm, key, popularity and the album's release date."""
+        body = request.get_json(silent=True)
+        tracks = body.get("tracks") if isinstance(body, dict) else None
+        try:
+            stored = db.store_details(conn(), tracks)
+        except ValueError as e:
+            abort(400, description=str(e))
+        return jsonify(stored=stored)
+
+    @app.route("/api/tracks/missing-details")
+    def missing_details():
+        """Played tracks whose details the client hasn't sent yet."""
+        try:
+            limit = min(max(int(request.args.get("limit", 100)), 1), 1000)
+        except ValueError:
+            abort(400, description="limit must be an integer")
+        return jsonify(ids=db.tracks_without_details(conn(), limit))
+
+    @app.route("/api/tracks/details-status")
+    def details_status():
+        """How many played tracks have looked-up details, by status: complete,
+        no_genres (Tidal has no genre for the track or its album), not_found
+        (Tidal didn't return the track) and missing (not looked up yet)."""
+        return jsonify(db.details_counts(conn()))
 
     @app.route("/api/reset", methods=["POST"])
     def reset_stats():

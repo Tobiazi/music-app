@@ -59,6 +59,8 @@ Heatmap = view_type("Heatmap")
 Histogram = view_type("Histogram")
 Donut = view_type("Donut")
 Calendar = view_type("Calendar")
+# Stacked shares per bucket: series names the nested list, label and value its fields.
+Stack = view_type("Stack")
 
 
 @dataclass

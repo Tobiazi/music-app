@@ -19,6 +19,7 @@ struct PlayUpload: Codable, Identifiable {
         let id: String
         let title: String
         let image: String?
+        var releaseDate: String? = nil
     }
 
     struct ArtistSnapshot: Codable {
@@ -37,12 +38,38 @@ struct PlayUpload: Codable, Identifiable {
         let trackNumber: Int?
         let volumeNumber: Int?
         let mediaTags: [String]
-        let album: AlbumSnapshot?
+        var album: AlbumSnapshot?
         let artists: [ArtistSnapshot]
+        // Looked up on Tidal just before the upload. Nil when the lookup
+        // didn't happen, so musa-stats keeps what it has.
+        var genres: [String]? = nil
+        var toneTags: [String]? = nil
+        var bpm: Double? = nil
+        var key: String? = nil
+        var keyScale: String? = nil
+        var popularity: Double? = nil
+        /// complete, no_genres or not_found, from `TrackDetails.Status`.
+        var detailsStatus: String? = nil
 
         enum CodingKeys: String, CodingKey {
             case id, title, version, isrc, explicit, trackNumber, volumeNumber, mediaTags, album, artists
+            case genres, toneTags, bpm, key, keyScale, popularity, detailsStatus
             case durationMs = "duration_ms"
+        }
+
+        /// Takes the details looked up on Tidal. Sent genres, even an empty
+        /// list, tell musa-stats that the track was looked up.
+        mutating func apply(_ details: TrackDetails) {
+            genres = details.genres
+            toneTags = details.toneTags
+            bpm = details.bpm
+            key = details.key
+            keyScale = details.keyScale
+            popularity = details.popularity
+            detailsStatus = details.status.rawValue
+            if let releaseDate = details.album?.releaseDate {
+                album?.releaseDate = releaseDate
+            }
         }
     }
 
@@ -66,7 +93,7 @@ struct PlayUpload: Codable, Identifiable {
     let reportedToTidal: Bool
     let context: Context
     let events: [Event]
-    let track: TrackSnapshot
+    var track: TrackSnapshot
 
     enum CodingKeys: String, CodingKey {
         case id, source, device, quality, shuffle, network, context, events, track, isrc
@@ -93,9 +120,13 @@ final class PlayRecorder {
     private(set) var isUploading = false
     private(set) var lastResult: String?
     private(set) var lastUpload: Date?
+    /// What the last run of `sendTrackDetails` did, for Settings.
+    private(set) var detailsResult: String?
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let connection: StatsConnection
+    @ObservationIgnored private let details: TrackDetailsStore
+    @ObservationIgnored private var isSendingDetails = false
     @ObservationIgnored private var pending: [PlayUpload] = []
     @ObservationIgnored private var open: [UUID: OpenPlay] = [:]
     @ObservationIgnored private var listenTask: Task<Void, Never>?
@@ -114,9 +145,10 @@ final class PlayRecorder {
         return folder.appending(path: "pending-plays.json")
     }()
 
-    init(events: PlaybackEventHub, settings: AppSettings, connection: StatsConnection) {
+    init(events: PlaybackEventHub, settings: AppSettings, connection: StatsConnection, details: TrackDetailsStore) {
         self.settings = settings
         self.connection = connection
+        self.details = details
         if let data = try? Data(contentsOf: Self.fileURL),
            let stored = try? JSONDecoder().decode([PlayUpload].self, from: data) {
             pending = stored
@@ -141,6 +173,8 @@ final class PlayRecorder {
         switch event {
         case let .started(start):
             open[start.playID] = OpenPlay(start: start, reported: settings.shouldReport(start.track))
+            // Ready by the time the play ends, so the play carries them.
+            details.prefetch([start.track.id])
         case let .paused(id, position, _):
             open[id]?.events.append(.init(t: position, type: "pause"))
         case let .resumed(id, position, _):
@@ -153,7 +187,9 @@ final class PlayRecorder {
             guard let play = open.removeValue(forKey: end.playID) else { return }
             // A track that never made a sound, such as one skipped while loading, isn't a play.
             guard end.firstAudioAt != nil else { return }
-            pending.append(makeUpload(play, end))
+            var upload = makeUpload(play, end)
+            if let found = details.cached(upload.trackID) { upload.track.apply(found) }
+            pending.append(upload)
             save()
             scheduleFlush()
         }
@@ -218,13 +254,21 @@ final class PlayRecorder {
     /// Runs the upload in its own task, so a newer flush cancels only the
     /// wait before it and not a request on its way to the server.
     private func uploadUncancelled() async {
-        await Task { await self.upload() }.value
+        await Task {
+            await self.upload()
+            if self.pending.isEmpty { await self.sendTrackDetails() }
+            // Sent plays took their details along. Keep those of plays still
+            // waiting and of the tracks playing now.
+            let keep = Set(self.pending.map(\.trackID)).union(self.open.values.map(\.start.track.id))
+            self.details.prune(keeping: keep)
+        }.value
     }
 
     private func upload() async {
         guard !isUploading, !pending.isEmpty else { return }
         isUploading = true
         defer { isUploading = false }
+        await addTrackDetails()
         var dropped = 0
         do {
             while !pending.isEmpty {
@@ -253,6 +297,55 @@ final class PlayRecorder {
             lastResult = result
         } catch {
             lastResult = error.localizedDescription
+        }
+    }
+
+    // MARK: - Track details
+
+    /// Adds details to waiting plays that ended before their lookup did, such
+    /// as a track skipped at once. Plays that still don't get them go
+    /// without; `sendTrackDetails` fills those in later.
+    private func addTrackDetails() async {
+        let ids = pending.filter { $0.track.detailsStatus == nil }.map(\.trackID)
+        guard !ids.isEmpty else { return }
+        _ = try? await details.lookUp(ids)
+        var changed = false
+        for index in pending.indices where pending[index].track.detailsStatus == nil {
+            if let found = details.cached(pending[index].trackID) {
+                pending[index].track.apply(found)
+                changed = true
+            }
+        }
+        if changed { save() }
+    }
+
+    /// Catches up on tracks whose plays reached musa-stats without details:
+    /// plays from before Musa sent them, and plays sent while Tidal couldn't
+    /// be reached. Asks musa-stats which tracks those are, looks them up and
+    /// sends them. At most 200 tracks per run, so a long history fills in
+    /// over a few runs.
+    func sendTrackDetails() async {
+        guard !isSendingDetails else { return }
+        isSendingDetails = true
+        defer { isSendingDetails = false }
+        var sent = 0
+        do {
+            for _ in 0..<10 {
+                let data = try await connection.data("api/tracks/missing-details", query: [URLQueryItem(name: "limit", value: "20")])
+                let ids = (try? JSONDecoder().decode([String: [String]].self, from: data))?["ids"] ?? []
+                guard !ids.isEmpty else { break }
+                let found = try await details.lookUp(ids)
+                // Tracks whose lookup another task is running come next time.
+                guard !found.isEmpty else { break }
+                let body = try JSONEncoder().encode(["tracks": found])
+                _ = try await connection.data("api/tracks", method: "POST", body: body)
+                sent += found.count
+            }
+            if sent > 0 || detailsResult == nil {
+                detailsResult = sent > 0 ? "Sent genres and details of \(sent) tracks." : "Every played track has been looked up on Tidal."
+            }
+        } catch {
+            detailsResult = "Track details: \(error.localizedDescription)"
         }
     }
 

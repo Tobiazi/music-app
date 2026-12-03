@@ -23,6 +23,9 @@ final class NetworkMonitor {
     private(set) var kind: NetworkKind = .other
     /// True on cellular and on personal hotspots.
     private(set) var isExpensive = false
+    /// Goes up on every change of the network path, such as joining Wi-Fi or
+    /// turning a VPN like Tailscale on or off, even when `kind` stays the same.
+    private(set) var pathChanges = 0
 
     @ObservationIgnored private let monitor = NWPathMonitor()
 
@@ -33,6 +36,7 @@ final class NetworkMonitor {
             Task { @MainActor in
                 self?.kind = kind
                 self?.isExpensive = expensive
+                self?.pathChanges += 1
             }
         }
         monitor.start(queue: DispatchQueue(label: "musa.network-monitor"))

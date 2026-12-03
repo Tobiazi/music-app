@@ -9,7 +9,11 @@ final class LibraryState {
     private(set) var likedIDs: Set<String> = []
     private(set) var followedArtistIDs: Set<String> = []
     private(set) var ownPlaylists: [Playlist] = []
-    private(set) var displayName: String?
+    /// The Tidal profile and plan, for Settings. Nil until it loads.
+    private(set) var account: TidalAccount?
+
+    /// The first name for Home's greeting, or the username.
+    var displayName: String? { account?.firstName ?? account?.username }
 
     @ObservationIgnored private let catalog: TidalCatalog
 
@@ -20,12 +24,16 @@ final class LibraryState {
     func refresh() async {
         async let liked = try? catalog.likedTrackIDs()
         async let own = try? catalog.ownPlaylists()
-        async let name = try? catalog.displayName()
+        async let account = try? catalog.account()
         async let followed = try? catalog.allFollowedArtists()
         if let found = await followed { followedArtistIDs = Set(found.map(\.id)) }
         if let found = await liked { likedIDs = found }
         if let found = await own { ownPlaylists = found }
-        if let found = (await name) ?? nil { displayName = found }
+        if let found = await account { self.account = found }
+    }
+
+    func refreshAccount() async {
+        if let found = try? await catalog.account() { account = found }
     }
 
     func refreshPlaylists() async {

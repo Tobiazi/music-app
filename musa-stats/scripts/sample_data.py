@@ -189,6 +189,28 @@ def generate(rng, days, end):
     return plays
 
 
+GENRES = ["pop", "rock", "indie", "electronic", "hip hop", "jazz", "soul", "folk", "metal", "classical",
+          "r&b", "ambient"]
+MOODS = ["Happy", "Sad", "Calm", "Energetic", "Dark", "Romantic", "Dreamy"]
+
+
+def details(rng, plays):
+    """Track details as Musa sends them to POST /api/tracks: each artist has one
+    or two genres, and its tracks have those and a mood or two. Uses its own
+    random generator, so the plays stay the same for a given seed."""
+    genres, out = {}, {}
+    for play in plays:
+        track = play["track"]
+        if track["id"] in out:
+            continue
+        artist = track["album"]["artists"][0]["id"]
+        if artist not in genres:
+            genres[artist] = rng.sample(GENRES, rng.choice([1, 1, 2]))
+        out[track["id"]] = {"id": track["id"], "genres": genres[artist],
+                            "toneTags": rng.sample(MOODS, rng.choice([0, 1, 2]))}
+    return list(out.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--db", required=True, help="database file to fill, such as sample.db")
@@ -213,6 +235,9 @@ def main():
     conn = db.connect(path)
     for i in range(0, len(plays), db.MAX_BATCH):
         db.ingest(conn, plays[i:i + db.MAX_BATCH])
+    tracks = details(random.Random(args.seed + 1), plays)
+    for i in range(0, len(tracks), db.MAX_BATCH):
+        db.store_details(conn, tracks[i:i + db.MAX_BATCH])
     conn.close()
     print(f"Wrote {len(plays)} sample plays from {plays[0]['id']} to {plays[-1]['id']} into {path}")
 

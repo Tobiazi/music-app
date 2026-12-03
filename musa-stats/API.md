@@ -9,6 +9,7 @@ All responses are JSON. Errors have the form `{"error": "message"}` with status 
 | Request | Who may send it |
 |---|---|
 | `POST /api/plays` | Any address, with `Authorization: Bearer <token>` |
+| `POST /api/tracks` | Any address, with `Authorization: Bearer <token>` |
 | `POST /api/reset` | 192.168.1.0/24, 100.64.0.0/10 and localhost, with `Authorization: Bearer <token>` |
 | `GET /health` | Any address |
 | Every other request, including the stats page | 192.168.1.0/24, 100.64.0.0/10 and localhost, without a token |
@@ -142,9 +143,35 @@ The server computes `local_date`, `local_hour` and `local_weekday` (1 is Monday)
 - A snapshot updates the stored metadata. A field the snapshot leaves out keeps its stored value. A sent `artists` list replaces the track's artist list.
 - Sending the snapshot with every play is fine. A play without one still counts, and its track shows its id until a snapshot arrives.
 
+## Track details
+
+Genres, moods, tempo, key, popularity and the album's release date are not in Musa's track lists. Musa looks a track up on Tidal when it starts playing or is downloaded and puts the answer into the play's snapshot. The phone keeps it only until the play is sent, or for as long as the track is downloaded, with `genres`, `toneTags` and `detailsStatus` as described below. A play whose snapshot has `genres` marks its track as done.
+
+When the lookup fails, the play goes without. To catch up on those tracks and on plays from before Musa sent details, Musa asks which played tracks still lack them after each upload, looks those up and sends them:
+
+`GET /api/tracks/missing-details?limit=100` lists the ids of played tracks whose details were never sent, most recently played first: `{"ids": ["20115564", ...]}`. `limit` is 1 to 1000.
+
+`POST /api/tracks` stores a batch of up to 1000 track snapshots and marks each track as done. A snapshot, here or in a play, has the fields of the metadata snapshot above, plus:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `genres` | list of strings, or objects with `genreName` or `name` | The track's genres, or its album's when the track has none. Stored in lower case without repeats |
+| `toneTags` | list of strings | Tidal's moods for the track |
+| `detailsStatus` | string | What the lookup found: `complete` (at least one genre), `no_genres` (Tidal has the track but no genre for it or its album) or `not_found` (Tidal didn't return the track) |
+
+```json
+{"tracks": [{"id": "20115564", "genres": ["pop", "dance"], "toneTags": ["Happy"], "bpm": 116,
+             "key": "FSharp", "keyScale": "MINOR", "popularity": 0.81,
+             "album": {"id": "20115563", "releaseDate": "2013-05-17"}}]}
+```
+
+`GET /api/tracks/details-status` counts the played tracks by `detailsStatus`, plus `missing` for tracks not looked up yet and `unknown` for tracks sent without a status: `{"complete": 940, "no_genres": 31, "not_found": 2, "missing": 20, "unknown": 0}`.
+
+The answer lists the stored ids: `{"stored": ["20115564"]}`. Sent genres and moods replace the stored ones. A play's own snapshot has no genres, so it leaves them alone. A track Tidal no longer has can be sent as just `{"id": "..."}`, which marks it done with no genres.
+
 ## Resetting
 
-`POST /api/reset` deletes every play and the track, album and artist rows. It needs the token and a home network or tailnet address. Before deleting, the server copies the database to `backups/musa-stats-<UTC time>.db` next to it. To undo a reset, stop the service and copy that file over `musa-stats.db`.
+`POST /api/reset` deletes every play and the track, album, artist, genre and mood rows. It needs the token and a home network or tailnet address. Before deleting, the server copies the database to `backups/musa-stats-<UTC time>.db` next to it. To undo a reset, stop the service and copy that file over `musa-stats.db`.
 
 The answer is `{"deleted": <plays deleted>, "backup": "<file name>"}`.
 
@@ -249,6 +276,19 @@ Field types are `string`, `string[]`, `integer`, `number`, `date`, `url`, `objec
 | `trends` | `group=tracks\|artists\|albums`, `direction=rising\|falling`, `limit` (10) | Items with `listens`, `previous_listens`, `change`, `change_pct` and a `series` over both periods. Empty for `period=all` |
 | `skips` | `group=tracks\|artists\|albums`, `min_plays` (3), `limit` (20) | Items with `plays`, `skips`, `listens`, `skip_rate`, highest skip rate first |
 | `skip-positions` | | 10 items: `from_pct`, `to_pct`, `skips`, `share`. The position is `start_position_ms + ms_played` as a share of the track |
+| `top-genres`, `top-moods` | `limit` (20) | Genres or moods with `weighted_listens`, `minutes`, `share` and a `series`. A listen is split evenly among its track's genres, so shares add up to 1. `coverage` is the share of listens whose track has a genre |
+| `genre-timeline` | `bucket`, `top` (6) | Per bucket: `t`, `weighted_listens` and `genres`, a list of `genre`, `weighted_listens`, `share` for the period's top genres and "other". `genres` at the top level lists the names in order |
+| `genre-trends` | `direction=rising\|falling`, `limit` (10) | Genres with `share`, `previous_share` and `share_change` in percentage points against the previous period. Empty for `period=all` |
+| `taste-shifts` | `bucket` | Per bucket: `top_genre`, `top_share`, `genre_count`, `diversity` (0 for one genre, 1 for even shares) and `similarity` (cosine similarity of the genre mix with the last bucket that had listens). `switches` lists `t`, `from` and `to` where the top genre changed; `average_similarity` covers the period |
+| `release-years` | `by=decade\|year` | Per decade or year of the album's release: `value`, `listens`, `minutes`, `share`. `median_year` is the middle release year |
+| `tempo` | | 15 items: `from_bpm`, `to_bpm`, `listens`, `share` in 10 BPM buckets from 50 to 200. `average_bpm` |
+| `keys` | | Per key such as "F♯ minor": `value`, `listens`, `minutes`, `share`. `minor_share` |
+| `popularity` | `bucket` | Per bucket: `popularity`, the average Tidal popularity from 0 to 1, and `listens`. `average` covers the period |
+| `variety` | | `item`: `listens`, `tracks`, `artists`, `genre_count`, `top_artist_share`, `top5_artist_share`, `repeat_rate` (listens per track) and `diversity` |
+| `hours`, `weekdays` | | 24 or 7 items: `hour` or `weekday`, `listens`, `minutes`, `share` |
+| `sessions` | `bucket` | Per bucket: `sessions`, `minutes`, `average_minutes`. A session is a run of plays with less than 20 minutes between them. `total`, `average_minutes`, `longest_minutes` and `longest_date` cover the period |
+| `familiarity` | `bucket` | Per bucket: `new_listens` to tracks first heard in the bucket, `familiar_listens` and `new_share` |
+| `on-repeat` | `limit` (10) | Tracks with the most listens in one day, each on its busiest day: track fields, `date`, `listens` |
 | `track/<id>`, `album/<id>`, `artist/<id>` | | `item`: metadata, `listens`, `minutes`, `plays`, `skips`, `skip_rate`, `first_played`, `last_played`, `active_days`, a zero-filled `timeline` of `t`, `listens`, `minutes`, `skips`, and for albums and artists `top_tracks`. 404 for an unknown id |
 | `track/<id>/dates`, `album/<id>/dates`, `artist/<id>/dates` | | Every date with a play: `date`, `listens`, `minutes` |
 
@@ -256,7 +296,7 @@ All paths start with `/api/stats/`.
 
 ## Prebuilt views
 
-Views are optional. Each endpoint can name views in the catalog, and each view type is one JavaScript function in `static/views/`: `Tiles`, `BarList`, `Line`, `Bar`, `Heatmap`, `Histogram`, `Donut`, `Calendar` and `Table`.
+Views are optional. Each endpoint can name views in the catalog, and each view type is one JavaScript function in `static/views/`: `Tiles`, `BarList`, `Line`, `Bar`, `Heatmap`, `Histogram`, `Donut`, `Calendar`, `Stack` and `Table`.
 
 `GET /views/<endpoint>?<parameters>` returns a standalone page that fetches the endpoint with the same parameters and draws its views. Musa can show it in a web view where it has no native chart yet. Extra parameters for the page:
 

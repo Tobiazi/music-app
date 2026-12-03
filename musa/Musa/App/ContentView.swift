@@ -95,11 +95,12 @@ private struct MainView: View {
             NowPlayingView()
                 .musaTheme()
         }
-        .sheet(item: $navigation.addToPlaylist) { request in
-            AddToPlaylistView(request: request)
-                .presentationDetents([.medium, .large])
-                .musaTheme()
-        }
+        // While Now Playing is open it presents the sheet itself. From here
+        // the sheet would wait until Now Playing closed.
+        .addToPlaylistSheet(Binding(
+            get: { navigation.showsNowPlaying ? nil : navigation.addToPlaylist },
+            set: { navigation.addToPlaylist = $0 }
+        ))
         .task { await library.refresh() }
     }
 

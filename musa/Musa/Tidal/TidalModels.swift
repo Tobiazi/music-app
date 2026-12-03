@@ -195,3 +195,106 @@ struct Lyrics {
         return low
     }
 }
+
+/// The logged-in user's profile, from v2 users/me.
+struct TidalAccount {
+    var username: String?
+    var firstName: String?
+    var lastName: String?
+    var email: String?
+    var emailVerified: Bool?
+    var country: String?
+    var subscription: TidalSubscription?
+
+    /// "First Last", the first name alone, or the username.
+    var name: String? {
+        let full = [firstName, lastName].compactMap { $0 }.joined(separator: " ")
+        return full.isEmpty ? username : full
+    }
+
+    /// Up to two letters for the avatar.
+    var initials: String {
+        let parts = [firstName, lastName].compactMap { $0?.first }
+        let letters = parts.isEmpty ? (username?.first).map { [$0] } ?? [] : parts
+        return String(letters).uppercased()
+    }
+}
+
+/// The plan from v1 users/{id}/subscription.
+struct TidalSubscription {
+    var type: String?
+    var status: String?
+    var startDate: Date?
+    var validUntil: Date?
+    var highestSoundQuality: String?
+    var paymentType: String?
+
+    /// Tidal's codes such as "HI_RES_LOSSLESS" as "Hi res lossless".
+    static func readable(_ code: String?) -> String? {
+        guard let code, !code.isEmpty else { return nil }
+        let words = code.replacingOccurrences(of: "_", with: " ").lowercased()
+        return words.prefix(1).uppercased() + words.dropFirst()
+    }
+
+    /// v1 dates look like "2026-12-10T08:00:00.000+0000".
+    static func date(_ value: Any?) -> Date? {
+        guard let text = value as? String else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSZ", "yyyy-MM-dd'T'HH:mm:ssZ"] {
+            formatter.dateFormat = format
+            if let date = formatter.date(from: text) { return date }
+        }
+        return try? Date(text, strategy: .iso8601)
+    }
+}
+
+/// What Tidal knows about a track beyond Musa's track lists, for musa-stats.
+/// Encodes as a musa-stats track snapshot (see musa-stats/API.md).
+struct TrackDetails: Codable, Hashable {
+    enum Status: String, Codable {
+        /// Tidal gave at least one genre, for the track or its album.
+        case complete
+        /// Tidal has the track but no genre for it or its album.
+        case noGenres = "no_genres"
+        /// Tidal didn't return the track.
+        case notFound = "not_found"
+    }
+
+    struct AlbumPart: Codable, Hashable {
+        let id: String
+        var releaseDate: String?
+    }
+
+    let id: String
+    var status: Status
+    var genres: [String] = []
+    var toneTags: [String] = []
+    var bpm: Double?
+    var key: String?
+    var keyScale: String?
+    var popularity: Double?
+    var album: AlbumPart?
+
+    enum CodingKeys: String, CodingKey {
+        case id, genres, toneTags, bpm, key, keyScale, popularity, album
+        case status = "detailsStatus"
+    }
+
+    /// "116 BPM", or nil when Tidal has no tempo.
+    var tempoText: String? {
+        guard let bpm, bpm > 0 else { return nil }
+        return "\(Int(bpm.rounded())) BPM"
+    }
+
+    /// "F♯ minor" from Tidal's "FSharp" and "MINOR", or nil without a key.
+    var keyName: String? {
+        guard var name = key, !name.isEmpty else { return nil }
+        name = name.replacingOccurrences(of: "Sharp", with: "♯").replacingOccurrences(of: "Flat", with: "♭")
+        if name.count == 2, let last = name.last, last == "b" || last == "#" {
+            name = String(name.prefix(1)) + (last == "b" ? "♭" : "♯")
+        }
+        guard let scale = keyScale, !scale.isEmpty else { return name }
+        return "\(name) \(scale.lowercased())"
+    }
+}

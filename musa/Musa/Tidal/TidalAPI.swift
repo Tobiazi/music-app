@@ -158,6 +158,22 @@ enum TidalAPI {
         }
     }
 
+    /// GETs a path on the older api.tidal.com/v1, which still has data that
+    /// v2 lacks, such as the subscription. Uses the same token.
+    static func getV1(_ path: String, token: String, query: [(String, String)]) async throws -> [String: Any] {
+        var components = URLComponents(string: "https://api.tidal.com/v1/\(path)")!
+        components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
+        var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TidalError.unexpected("Tidal returned something other than a JSON object.")
+        }
+        return json
+    }
+
     /// Parses ISO 8601 durations such as "PT6M10S" or "PT1H2M3.5S" into seconds.
     static func parseISODuration(_ text: String?) -> Double {
         guard let text, let timePart = text.split(separator: "T").last else { return 0 }

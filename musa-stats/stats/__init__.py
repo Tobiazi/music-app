@@ -10,10 +10,10 @@ import importlib
 import pkgutil
 
 from .core import (MINUTES, REGISTRY, Bar, BarList, Calendar, Donut, Heatmap, Histogram, Line,
-                   ParamError, Query, Stat, Tiles, View, run, stat, view_type)
+                   ParamError, Query, Stack, Stat, Tiles, View, run, stat, view_type)
 from .groups import BY_KIND, GROUPS
 
-FIRST = ["overview", "top", "skips", "items"]
+FIRST = ["overview", "top", "taste", "habits", "skips", "items"]
 HELPERS = {"core", "fields", "groups"}
 
 
@@ -28,5 +28,5 @@ load()
 
 __all__ = [
     "MINUTES", "REGISTRY", "Bar", "BarList", "Calendar", "Donut", "Heatmap", "Histogram", "Line",
-    "ParamError", "Query", "Stat", "Tiles", "View", "run", "stat", "view_type", "BY_KIND", "GROUPS",
+    "ParamError", "Query", "Stack", "Stat", "Tiles", "View", "run", "stat", "view_type", "BY_KIND", "GROUPS",
 ]

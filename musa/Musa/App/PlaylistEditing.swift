@@ -1,5 +1,18 @@
 import SwiftUI
 
+extension View {
+    /// Shows the Add to playlist sheet for `request`. A view that presents a
+    /// sheet can't present a second one, so both the main view and Now Playing
+    /// attach this, and only the frontmost of them gets the request.
+    func addToPlaylistSheet(_ request: Binding<AddToPlaylistRequest?>) -> some View {
+        sheet(item: request) { request in
+            AddToPlaylistView(request: request)
+                .presentationDetents([.medium, .large])
+                .musaTheme()
+        }
+    }
+}
+
 /// Picks one of the user's playlists, or makes a new one, and adds the tracks to it.
 struct AddToPlaylistView: View {
     let request: AddToPlaylistRequest

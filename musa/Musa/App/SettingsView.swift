@@ -4,7 +4,6 @@ import UIKit
 struct SettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(NetworkMonitor.self) private var network
-    @Environment(TidalAuth.self) private var auth
     @Environment(PlayRecorder.self) private var recorder
 
     var body: some View {
@@ -16,7 +15,11 @@ struct SettingsView: View {
             }
             .listSectionSpacing(4)
             Section {
-                AccountCard()
+                NavigationLink {
+                    AccountSettingsView()
+                } label: {
+                    AccountCard()
+                }
             }
 
             Section {
@@ -62,11 +65,6 @@ struct SettingsView: View {
 
             Section {
                 NavigationLink {
-                    AccountSettingsView()
-                } label: {
-                    SettingsRow(title: "Tidal account", systemImage: "person.crop.circle.fill", color: .teal, detail: auth.session?.countryCode)
-                }
-                NavigationLink {
                     AboutView()
                 } label: {
                     SettingsRow(title: "About Musa", systemImage: "info.circle.fill", color: .gray, detail: appVersion)
@@ -102,23 +100,33 @@ private struct SettingsRow: View {
     }
 }
 
-/// The logged-in Tidal account at the top of Settings.
+/// The logged-in Tidal account at the top of Settings: the name and the
+/// email or username. Opens the account page.
 private struct AccountCard: View {
-    @Environment(TidalAuth.self) private var auth
+    @Environment(LibraryState.self) private var library
 
     var body: some View {
+        let account = library.account
         HStack(spacing: 14) {
-            Image(systemName: "waveform")
-                .font(.title2.weight(.bold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .background(.tint, in: Circle())
+            Group {
+                if let initials = account?.initials, !initials.isEmpty {
+                    Text(initials).font(.title2.weight(.semibold))
+                } else {
+                    Image(systemName: "person.fill").font(.title2)
+                }
+            }
+            .foregroundStyle(.white)
+            .frame(width: 56, height: 56)
+            .background(.tint, in: Circle())
             VStack(alignment: .leading, spacing: 3) {
-                Text("Musa").font(.title3.bold())
-                if let session = auth.session {
-                    Text("Tidal user \(session.userId) · \(session.countryCode)")
+                Text(account?.name ?? "Tidal account")
+                    .font(.title3.bold())
+                    .lineLimit(1)
+                if let detail = account?.email ?? account?.username {
+                    Text(detail)
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
         }
@@ -333,6 +341,7 @@ private struct StatsServerSettingsView: View {
     @State private var confirmsReset = false
     @State private var isResetting = false
     @State private var resetResult: String?
+    @State private var detailsCounts: [String: Int]?
 
     var body: some View {
         @Bindable var connection = connection
@@ -387,12 +396,27 @@ private struct StatsServerSettingsView: View {
                 if let result = recorder.lastResult {
                     Text(result).font(.footnote).foregroundStyle(.secondary)
                 }
+                if let result = recorder.detailsResult {
+                    Text(result).font(.footnote).foregroundStyle(.secondary)
+                }
+                if let counts = detailsCounts {
+                    LabeledContent("Tracks with genres", value: "\(counts["complete", default: 0])")
+                    LabeledContent("No genre on Tidal", value: "\(counts["no_genres", default: 0])")
+                    LabeledContent("Not found on Tidal", value: "\(counts["not_found", default: 0])")
+                    if counts["missing", default: 0] > 0 {
+                        LabeledContent("Not looked up yet", value: "\(counts["missing", default: 0])")
+                    }
+                }
                 Button(recorder.isUploading ? "Sending" : "Send now") { recorder.flush() }
                     .disabled(recorder.pendingCount == 0 || recorder.isUploading)
             } header: {
                 Text("Plays")
             } footer: {
-                Text("Musa keeps every play on the phone until the server confirms it, so nothing is lost while the server can't be reached.")
+                Text("Musa keeps every play on the phone until the server confirms it, so nothing is lost while the server can't be reached. Each play carries the track's genres, moods, tempo and key, which Musa looks up on Tidal when the track starts. They're deleted from the phone once the play is sent, except for downloaded tracks.")
+            }
+            .task(id: recorder.lastUpload) {
+                guard let data = try? await connection.data("api/tracks/details-status") else { return }
+                detailsCounts = try? JSONDecoder().decode([String: Int].self, from: data)
             }
 
             Section {
@@ -433,16 +457,47 @@ private struct StatsServerSettingsView: View {
 
 // MARK: - Account and about
 
+/// Everything Musa knows about the Tidal account, and logging out.
 private struct AccountSettingsView: View {
     @Environment(TidalAuth.self) private var auth
+    @Environment(LibraryState.self) private var library
     @Environment(MusaPlayer.self) private var player
 
     var body: some View {
+        let account = library.account
         Form {
-            Section {
-                if let session = auth.session {
-                    LabeledContent("User", value: String(session.userId))
-                    LabeledContent("Country", value: session.countryCode)
+            Section("Profile") {
+                if let account {
+                    row("Name", [account.firstName, account.lastName].compactMap { $0 }.joined(separator: " "))
+                    row("Username", account.username)
+                    row("Email", account.email)
+                    if let verified = account.emailVerified {
+                        row("Email verified", verified ? "Yes" : "No")
+                    }
+                    row("Country", account.country.map(countryName))
+                } else {
+                    Text("Loading the profile from Tidal…").foregroundStyle(.secondary)
+                }
+            }
+            if let plan = account?.subscription {
+                Section("Subscription") {
+                    row("Plan", TidalSubscription.readable(plan.type))
+                    row("Status", TidalSubscription.readable(plan.status))
+                    row("Best quality", TidalSubscription.readable(plan.highestSoundQuality))
+                    row("Started", plan.startDate?.formatted(date: .long, time: .omitted))
+                    row("Valid until", plan.validUntil?.formatted(date: .long, time: .omitted))
+                    row("Payment", TidalSubscription.readable(plan.paymentType))
+                }
+            }
+            if let session = auth.session {
+                Section {
+                    row("User ID", String(session.userId))
+                    row("Stream country", countryName(session.countryCode))
+                    row("Login renews", session.expiresAt.formatted(date: .abbreviated, time: .shortened))
+                } header: {
+                    Text("Login")
+                } footer: {
+                    Text("Musa renews the login by itself. The stream country decides which songs Tidal offers.")
                 }
             }
             Section {
@@ -454,7 +509,24 @@ private struct AccountSettingsView: View {
                 Text("Logging out removes the Tidal login from this phone. Your settings stay.")
             }
         }
-        .navigationTitle("Tidal account")
+        .navigationTitle(account?.name ?? "Tidal account")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await library.refreshAccount() }
+        .refreshable { await library.refreshAccount() }
+    }
+
+    /// A label and a selectable value. Left out when there is no value.
+    @ViewBuilder private func row(_ title: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty {
+            LabeledContent(title, value: value)
+                .textSelection(.enabled)
+        }
+    }
+
+    /// "FI" as "Finland (FI)".
+    private func countryName(_ code: String) -> String {
+        guard let name = Locale.current.localizedString(forRegionCode: code) else { return code }
+        return "\(name) (\(code))"
     }
 }
 

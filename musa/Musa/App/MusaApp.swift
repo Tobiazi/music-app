@@ -15,6 +15,7 @@ struct MusaApp: App {
     @State private var lyrics: LyricsController
     @State private var statsConnection: StatsConnection
     @State private var recorder: PlayRecorder
+    @State private var trackDetails: TrackDetailsStore
     @State private var catalog: TidalCatalog
     @State private var updates: UpdatesStore
     @State private var downloads: DownloadStore
@@ -41,7 +42,13 @@ struct MusaApp: App {
         _library = State(initialValue: LibraryState(catalog: catalog))
         _lyrics = State(initialValue: LyricsController(player: player, catalog: catalog, settings: settings))
         _statsConnection = State(initialValue: statsConnection)
-        _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection))
+        let trackDetails = TrackDetailsStore(catalog: catalog, downloads: downloads)
+        _trackDetails = State(initialValue: trackDetails)
+        _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection, details: trackDetails))
+        // A downloaded track keeps its details, so its offline plays have them.
+        downloads.onTrackSaved = { trackDetails.prefetch([$0]) }
+        // Tracks downloaded before Musa kept details.
+        trackDetails.prefetch(Array(downloads.tracks.keys))
     }
 
     var body: some Scene {
@@ -61,6 +68,7 @@ struct MusaApp: App {
                 .environment(lyrics)
                 .environment(statsConnection)
                 .environment(recorder)
+                .environment(trackDetails)
                 .environment(updates)
                 .environment(downloads)
         }

@@ -77,3 +77,33 @@ FIELDS = {
                    "items": {"id": f("string"), "title": f("string"),
                              "listens": f("integer", "listens"), "minutes": f("number", "minutes")}},
 }
+
+FIELDS.update({
+    # Genres and moods
+    "genre": f("string", description="genre name in lower case, \"other\" for the rest"),
+    "mood": f("string", description="mood from Tidal's tone tags, in lower case"),
+    "weighted_listens": f("number", "listens", "listens split evenly among the track's genres or moods"),
+    "genres": {**f("array", description="the bucket's genre mix"),
+               "items": {"genre": f("string"), "weighted_listens": f("number", "listens"),
+                         "share": f("number", "ratio")}},
+    "previous_share": f("number", "ratio", "share in the previous period of equal length"),
+    "share_change": f("number", "percentage points", "share minus previous_share"),
+    "top_genre": f("string", description="the genre with the most listens in the bucket"),
+    "top_share": f("number", "ratio", "the top genre's share of the bucket"),
+    "genre_count": f("integer", "genres", "different genres"),
+    "diversity": f("number", "ratio", "evenness of the genre mix, 0 for one genre, 1 for equal shares"),
+    "similarity": f("number", "ratio", "cosine similarity of the genre mix with the previous bucket that had listens"),
+    # Sound
+    "from_bpm": f("integer", "BPM", "bucket start"),
+    "to_bpm": f("integer", "BPM", "bucket end"),
+    "popularity": f("number", "ratio", "average Tidal popularity, 0 to 1"),
+    # Habits
+    "sessions": f("integer", "sessions", "listening sessions that started in the bucket"),
+    "average_minutes": f("number", "minutes", "average minutes per session"),
+    "new_listens": f("integer", "listens", "listens to tracks first heard in the bucket"),
+    "familiar_listens": f("integer", "listens", "listens to tracks heard before the bucket"),
+    "new_share": f("number", "ratio", "new_listens divided by all listens in the bucket"),
+    "top_artist_share": f("number", "ratio", "share of artist listens that went to the top artist"),
+    "top5_artist_share": f("number", "ratio", "share of artist listens that went to the top 5 artists"),
+    "repeat_rate": f("number", "listens", "listens per different track"),
+})

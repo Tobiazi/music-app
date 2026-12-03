@@ -118,6 +118,22 @@ CREATE TABLE IF NOT EXISTS track_artists (
 );
 CREATE INDEX IF NOT EXISTS track_artists_artist ON track_artists(artist_id);
 
+-- Genres and moods (Tidal's toneTags) of a track, lower case. The client
+-- looks them up after the play, see POST /api/tracks.
+CREATE TABLE IF NOT EXISTS track_genres (
+    track_id TEXT NOT NULL,
+    genre TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (track_id, genre)
+);
+CREATE INDEX IF NOT EXISTS track_genres_genre ON track_genres(genre);
+
+CREATE TABLE IF NOT EXISTS track_moods (
+    track_id TEXT NOT NULL,
+    mood TEXT NOT NULL,
+    PRIMARY KEY (track_id, mood)
+);
+
 -- Every play with the counting rules applied. Stats read from these two
 -- views, never from `plays`, so no endpoint applies the rules differently.
 DROP VIEW IF EXISTS listens;
@@ -155,11 +171,26 @@ def connect(path):
     return conn
 
 
+# Columns added after the first release. init_db adds them to an older database.
+ADDED_COLUMNS = {
+    "tracks": {
+        "details_at": "REAL",        # when the track's looked-up details last arrived
+        "details_status": "TEXT",    # complete, no_genres or not_found, as the client found it on Tidal
+    },
+}
+
+
 def init_db(path):
     conn = connect(path)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
+        for table, added in ADDED_COLUMNS.items():
+            present = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for name, sql_type in added.items():
+                if name not in present:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+        conn.commit()
     finally:
         conn.close()
 
@@ -188,6 +219,7 @@ TRACK_FIELDS = {
     "popularity": ("popularity", float),
     "trackNumber": ("track_number", int),
     "volumeNumber": ("volume_number", int),
+    "detailsStatus": ("details_status", str),
 }
 ALBUM_FIELDS = {
     "title": ("title", str),
@@ -295,6 +327,8 @@ def parse_track(track, what):
     track_id = entity_id(track, what)
     album = track.pop("album", None)
     artists = track.pop("artists", None)
+    genres = tag_list(track.pop("genres", None), f"{what}.genres")
+    moods = tag_list(track.pop("toneTags", None), f"{what}.toneTags")
     cols = columns(track, TRACK_FIELDS, what)
     cols["id"] = track_id
     if track.get("duration_ms") is not None:
@@ -325,7 +359,27 @@ def parse_track(track, what):
     cols["artist_names"] = (json.dumps([a["name"] for a in artist_rows], ensure_ascii=False)
                             if artist_rows is not None else None)
     cols["raw"] = json.dumps(track, ensure_ascii=False)
-    return {"track": cols, "album": album_row, "artists": artist_rows}
+    return {"track": cols, "album": album_row, "artists": artist_rows, "genres": genres, "moods": moods}
+
+
+def tag_list(value, what):
+    """Genre or mood names, lower case and without repeats, or None when not sent.
+
+    Accepts strings or objects with a `name` or `genreName`, as Tidal returns them.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError(f"{what} must be a list")
+    out = []
+    for item in value:
+        name = item.get("genreName") or item.get("name") if isinstance(item, dict) else item
+        if not isinstance(name, str):
+            raise ValueError(f"{what} must hold names")
+        name = " ".join(name.split()).lower()
+        if name and name not in out:
+            out.append(name)
+    return out
 
 
 def parse_artists(artists, what):
@@ -362,6 +416,14 @@ def store_snapshot(conn, snapshot, now):
         conn.execute("UPDATE albums SET artist_names = ? WHERE id = ? AND artist_names IS NULL",
                      (track["artist_names"], album["id"]))
     upsert(conn, "tracks", track, now)
+    if snapshot.get("genres") is not None:
+        conn.execute("DELETE FROM track_genres WHERE track_id = ?", (track["id"],))
+        conn.executemany("INSERT INTO track_genres (track_id, genre, position) VALUES (?, ?, ?)",
+                         [(track["id"], g, i) for i, g in enumerate(snapshot["genres"])])
+    if snapshot.get("moods") is not None:
+        conn.execute("DELETE FROM track_moods WHERE track_id = ?", (track["id"],))
+        conn.executemany("INSERT INTO track_moods (track_id, mood) VALUES (?, ?)",
+                         [(track["id"], m) for m in snapshot["moods"]])
     if snapshot["artists"] is not None:
         conn.execute("DELETE FROM track_artists WHERE track_id = ?", (track["id"],))
         for position, artist in enumerate(snapshot["artists"]):
@@ -388,12 +450,67 @@ def ingest(conn, plays, now=None):
             conn.execute(UPSERT_PLAY, row)
             if snapshot:
                 store_snapshot(conn, snapshot, now)
+                # A snapshot with genres carries the looked-up details, so
+                # the track needs no separate POST /api/tracks.
+                if snapshot["genres"] is not None:
+                    conn.execute("UPDATE tracks SET details_at = ? WHERE id = ?", (now, snapshot["track"]["id"]))
             else:
                 # A play without metadata still gets a track row, so stats
                 # that join on tracks keep it.
                 conn.execute("INSERT OR IGNORE INTO tracks (id, updated_at) VALUES (?, ?)",
                              (row[PLAY_COLUMNS.index("track_id")], now))
     return [row[0] for row, _ in parsed]
+
+
+def store_details(conn, tracks, now=None):
+    """Store track snapshots that the client looked up after the plays, with
+    genres, moods, bpm, key and popularity. Marks each track as looked up.
+
+    Raises ValueError for a malformed batch, before anything is written.
+    """
+    if not isinstance(tracks, list):
+        raise ValueError('body must be {"tracks": [...]}')
+    if len(tracks) > MAX_BATCH:
+        raise ValueError(f"at most {MAX_BATCH} tracks per request")
+    now = time.time() if now is None else now
+    parsed = [parse_track(t, f"tracks[{i}]") for i, t in enumerate(tracks)]
+    with conn:
+        for snapshot in parsed:
+            # A track that Tidal no longer has comes back without details,
+            # but is still marked, so the client doesn't ask again.
+            if snapshot["genres"] is None:
+                snapshot["genres"] = []
+            if snapshot["moods"] is None:
+                snapshot["moods"] = []
+            store_snapshot(conn, snapshot, now)
+            conn.execute("UPDATE tracks SET details_at = ? WHERE id = ?", (now, snapshot["track"]["id"]))
+    return [s["track"]["id"] for s in parsed]
+
+
+DETAILS_STATUSES = ("complete", "no_genres", "not_found")
+
+
+def details_counts(conn):
+    """How many played tracks have their details, by status, and how many wait for them."""
+    counts = {status: 0 for status in (*DETAILS_STATUSES, "missing", "unknown")}
+    for status, n in conn.execute(
+        """SELECT CASE WHEN t.details_at IS NULL THEN 'missing'
+                       ELSE COALESCE(t.details_status, 'unknown') END, COUNT(*)
+           FROM tracks t WHERE EXISTS (SELECT 1 FROM plays p WHERE p.track_id = t.id)
+           GROUP BY 1"""
+    ):
+        counts[status if status in counts else "unknown"] += n
+    return counts
+
+
+def tracks_without_details(conn, limit=100):
+    """Ids of played tracks whose details were never sent, most recently played first."""
+    return [r[0] for r in conn.execute(
+        """SELECT t.id FROM tracks t JOIN plays p ON p.track_id = t.id
+           WHERE t.details_at IS NULL
+           GROUP BY t.id ORDER BY MAX(p.started_at) DESC LIMIT ?""",
+        (limit,),
+    )]
 
 
 def backup(conn, folder):
@@ -414,6 +531,6 @@ def reset(conn):
     """Deletes every play and the track, album and artist rows. Returns the number of plays deleted."""
     with conn:
         deleted = conn.execute("SELECT COUNT(*) FROM plays").fetchone()[0]
-        for table in ("plays", "track_artists", "tracks", "albums", "artists"):
+        for table in ("plays", "track_artists", "track_genres", "track_moods", "tracks", "albums", "artists"):
             conn.execute(f"DELETE FROM {table}")
     return deleted

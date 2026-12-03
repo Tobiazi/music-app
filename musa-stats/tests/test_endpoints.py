@@ -290,6 +290,9 @@ def test_every_view_type_has_a_script_and_draws_declared_fields():
             fields = set(st.fields)
             if "field" in spec:
                 fields = set(st.fields[spec["field"]]["items"])
+            if "series" in spec:
+                assert spec["series"] in fields, (st.name, "series")
+                fields = set(st.fields[spec["series"]]["items"])
             for option in ("label", "sub", "value", "image", "spark", "x", "x2", "y", "date"):
                 for name in [spec[option]] if isinstance(spec.get(option), str) else spec.get(option) or []:
                     assert name in fields, (st.name, option, name)

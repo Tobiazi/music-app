@@ -113,7 +113,7 @@
   }
 
   function viewName(v, all) {
-    const names = { Bar: "Bars", Line: "Line", Tiles: "Tiles", BarList: "List", Heatmap: "Grid", Histogram: "Bars", Donut: "Donut", Calendar: "Calendar", Table: "Table" };
+    const names = { Bar: "Bars", Line: "Line", Tiles: "Tiles", BarList: "List", Heatmap: "Grid", Histogram: "Bars", Donut: "Donut", Calendar: "Calendar", Stack: "Mix", Table: "Table" };
     const base = names[v.type] || v.type;
     const same = all.filter((x) => x.type === v.type);
     return same.length > 1 ? `${base} (${v.y || v.value})` : base;

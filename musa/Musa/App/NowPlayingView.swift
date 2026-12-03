@@ -33,6 +33,7 @@ struct NowPlayingView: View {
                 .presentationDetents([.medium, .large])
                 .musaTheme()
         }
+        .addToPlaylistSheet(Bindable(navigation).addToPlaylist)
     }
 
     private func content(_ entry: QueueEntry) -> some View {
@@ -137,8 +138,9 @@ struct NowPlayingView: View {
 
             HStack(spacing: 10) {
                 QualityBadge()
+                TempoKeyBadge(trackID: track.id)
                 SleepBadge()
-                Spacer()
+                Spacer(minLength: 4)
                 // Tap shows or hides the lyrics. A long press shows them with
                 // the sync buttons, or hides the sync buttons again.
                 Image(systemName: "quote.bubble.fill")
@@ -481,6 +483,37 @@ private struct QualityBadge: View {
                 .glassEffect(.regular, in: .capsule)
                 .accessibilityLabel("Format \(stream.formatLabel), asked for \(stream.requestedQuality.title)")
         }
+    }
+}
+
+/// The tempo and key of the track, such as "116 BPM · F♯ minor", when
+/// Tidal has them. Hidden otherwise.
+private struct TempoKeyBadge: View {
+    let trackID: String
+
+    @Environment(TrackDetailsStore.self) private var store
+
+    var body: some View {
+        let details = store.cached(trackID)
+        let parts = [details?.tempoText, details?.keyName].compactMap { $0 }
+        Group {
+            if !parts.isEmpty {
+                Text(parts.joined(separator: " · "))
+                    .font(.caption.bold())
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .glassEffect(.regular, in: .capsule)
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                    .accessibilityLabel(parts.joined(separator: ", "))
+            }
+        }
+        .animation(.smooth, value: parts)
+        // The player looks the track up when it starts. This covers a track
+        // that started before the app last quit.
+        .task(id: trackID) { store.prefetch([trackID]) }
     }
 }
 

@@ -62,6 +62,8 @@ final class DownloadStore {
     /// apart from a newer run of the same track.
     @ObservationIgnored private var tasks: [String: (runID: UUID, task: Task<Void, Never>)] = [:]
     @ObservationIgnored private var retryTask: Task<Void, Never>?
+    /// Called with a track's ID when its file is saved.
+    @ObservationIgnored var onTrackSaved: ((String) -> Void)?
 
     private static let maxRunning = 2
 
@@ -299,6 +301,7 @@ final class DownloadStore {
             singleRequests.remove(track.id)
             pending.removeAll { $0.track.id == track.id }
             save()
+            onTrackSaved?(track.id)
         } catch {
             guard isCurrent() else { return }
             active[track.id] = .failed(error.localizedDescription)
