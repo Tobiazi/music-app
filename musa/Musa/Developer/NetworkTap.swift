@@ -12,7 +12,7 @@ final class NetworkTap: URLProtocol {
     /// URLSession.shared, or the requests would come back here.
     private static let session = URLSession(configuration: .default)
 
-    private var task: URLSessionDataTask?
+    private var forwardedTask: URLSessionDataTask?
 
     static func install() {
         URLProtocol.registerClass(NetworkTap.self)
@@ -56,7 +56,7 @@ final class NetworkTap: URLProtocol {
         }
         let original = request
         let started = Date()
-        task = Self.session.dataTask(with: forwarded as URLRequest) { [weak self] data, response, error in
+        forwardedTask = Self.session.dataTask(with: forwarded as URLRequest) { [weak self] data, response, error in
             guard let self else { return }
             if let error {
                 self.client?.urlProtocol(self, didFailWithError: error)
@@ -80,11 +80,11 @@ final class NetworkTap: URLProtocol {
                 )
             }
         }
-        task?.resume()
+        forwardedTask?.resume()
     }
 
     override func stopLoading() {
-        task?.cancel()
+        forwardedTask?.cancel()
     }
 
     private static func read(_ stream: InputStream) -> Data {
