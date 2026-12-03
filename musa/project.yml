@@ -26,9 +26,10 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         # musa-stats runs over plain HTTP on the home network and the tailnet.
+        # Don't add NSAllowsLocalNetworking: with it, iOS ignores
+        # NSAllowsArbitraryLoads and blocks the Tailscale (100.x) address.
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
-          NSAllowsLocalNetworking: true
         NSLocalNetworkUsageDescription: Musa sends your plays to your musa-stats server on the home network and reads your stats from it.
     settings:
       base:
