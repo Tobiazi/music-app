@@ -39,18 +39,27 @@ final class SessionLog: @unchecked Sendable {
     private enum Keys {
         static let id = "developer.session.id"
         static let started = "developer.session.started"
+        /// False once the recording stopped. The id stays, so a stopped
+        /// recording can still be sent after Musa was closed.
+        static let isRecording = "developer.session.isRecording"
     }
 
     private init() {
-        // A recording that was on when Musa quit goes on in the same file.
+        // A recording that was on when Musa quit goes on in the same file,
+        // and a stopped one can still be sent.
         let defaults = UserDefaults.standard
         guard let id = defaults.string(forKey: Keys.id),
               let started = defaults.object(forKey: Keys.started) as? Date,
               let handle = try? FileHandle(forWritingTo: Self.fileURL)
         else { return }
         let bytes = (try? handle.seekToEnd()).map { Int($0) } ?? 0
-        self.handle = handle
-        state.withLock { $0 = Status(isRecording: true, id: id, started: started, bytes: bytes) }
+        let isRecording = defaults.object(forKey: Keys.isRecording) as? Bool ?? true
+        if isRecording {
+            self.handle = handle
+        } else {
+            try? handle.close()
+        }
+        state.withLock { $0 = Status(isRecording: isRecording, id: id, started: started, bytes: bytes) }
         queue.async { [self] in
             let lines = ((try? Data(contentsOf: Self.fileURL)) ?? Data()).count(of: 0x0A)
             state.withLock { $0.lines += lines }
@@ -75,6 +84,7 @@ final class SessionLog: @unchecked Sendable {
         state.withLock { $0 = Status(isRecording: true, id: id, started: started) }
         UserDefaults.standard.set(id, forKey: Keys.id)
         UserDefaults.standard.set(started, forKey: Keys.started)
+        UserDefaults.standard.set(true, forKey: Keys.isRecording)
         write("start", header.merging(["id": id], uniquingKeysWith: { $1 }))
     }
 
@@ -88,8 +98,7 @@ final class SessionLog: @unchecked Sendable {
             $0.isRecording = false
             $0.stopReason = reason
         }
-        UserDefaults.standard.removeObject(forKey: Keys.id)
-        UserDefaults.standard.removeObject(forKey: Keys.started)
+        UserDefaults.standard.set(false, forKey: Keys.isRecording)
     }
 
     /// Stops recording and deletes the file.
@@ -97,6 +106,9 @@ final class SessionLog: @unchecked Sendable {
         stop()
         queue.sync { try? FileManager.default.removeItem(at: Self.fileURL) }
         state.withLock { $0 = Status() }
+        for key in [Keys.id, Keys.started, Keys.isRecording] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     /// The file as it is now, whole lines only.
@@ -124,8 +136,7 @@ final class SessionLog: @unchecked Sendable {
                     $0.isRecording = false
                     $0.stopReason = "The recording reached 150 MB and stopped. Send it, then start a new one."
                 }
-                UserDefaults.standard.removeObject(forKey: Keys.id)
-                UserDefaults.standard.removeObject(forKey: Keys.started)
+                UserDefaults.standard.set(false, forKey: Keys.isRecording)
                 return
             }
             do {

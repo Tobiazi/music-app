@@ -137,6 +137,9 @@ def main():
     # from the launch environment, so the recorded addresses would only confuse.
     for key in ("stats.homeAddress", "stats.remoteAddress"):
         defaults.pop(key, None)
+    # The replay itself doesn't record.
+    for key in [k for k in defaults if k.startswith("developer.session.")]:
+        defaults.pop(key)
     (out / "defaults.plist").write_bytes(plistlib.dumps(defaults, fmt=plistlib.FMT_BINARY))
 
     print(f"MUSA_USER_ID={header.get('userId', 0)}")
