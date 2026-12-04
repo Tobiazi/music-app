@@ -59,6 +59,8 @@ struct TrackRow: View {
     let context: PlayContext
     /// Album pages leave the cover out, since every track shares it.
     var showsArtwork = true
+    /// Set on the pages of the user's own playlists.
+    var removeFromPlaylist: (() -> Void)?
     let action: () -> Void
 
     @Environment(MusaPlayer.self) private var player
@@ -111,7 +113,7 @@ struct TrackRow: View {
             .disabled(!track.isStreamable)
 
             Menu {
-                TrackMenuItems(track: track, context: context)
+                TrackMenuItems(track: track, context: context, removeFromPlaylist: removeFromPlaylist)
             } label: {
                 Image(systemName: "ellipsis")
                     .font(.body.weight(.semibold))
@@ -136,7 +138,7 @@ struct TrackRow: View {
         }
         .opacity(track.isStreamable ? 1 : 0.4)
         .contextMenu {
-            TrackMenuItems(track: track, context: context)
+            TrackMenuItems(track: track, context: context, removeFromPlaylist: removeFromPlaylist)
         } preview: {
             TrackPreview(track: track)
         }
@@ -298,6 +300,8 @@ extension View {
 struct TrackMenuItems: View {
     let track: Track
     let context: PlayContext
+    /// Adds "Remove from this playlist" when set.
+    var removeFromPlaylist: (() -> Void)?
 
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
@@ -321,6 +325,11 @@ struct TrackMenuItems: View {
             navigation.addToPlaylist = AddToPlaylistRequest(tracks: [track], title: track.title)
         } label: {
             Label("Add to playlist", systemImage: "text.badge.plus")
+        }
+        if let removeFromPlaylist {
+            Button(role: .destructive, action: removeFromPlaylist) {
+                Label("Remove from this playlist", systemImage: "minus.circle")
+            }
         }
         Divider()
         Button {
@@ -626,6 +635,12 @@ final class PagedLoader<Item> {
             if !Self.isCancellation(error) { self.error = error.localizedDescription }
         }
         isLoading = false
+    }
+
+    /// Takes the item at `index` out of the list on screen, after Tidal removed it.
+    func remove(at index: Int) {
+        guard items.indices.contains(index) else { return }
+        items.remove(at: index)
     }
 
     /// Loads every page, up to `maxPages`, for example before playing the whole list.

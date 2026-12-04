@@ -242,11 +242,16 @@ private struct TrackRows: View {
     let context: PlayContext
     var showsArtwork = true
     var onAppear: ((Int) -> Void)?
+    /// Set on the pages of the user's own playlists.
+    var removeFromPlaylist: ((Track, Int) -> Void)?
     let play: (Int) -> Void
 
     var body: some View {
         ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
-            TrackRow(track: track, context: context, showsArtwork: showsArtwork) {
+            TrackRow(
+                track: track, context: context, showsArtwork: showsArtwork,
+                removeFromPlaylist: removeFromPlaylist.map { remove in { remove(track, index) } }
+            ) {
                 play(index)
             }
             .padding(.horizontal, 20)
@@ -479,24 +484,12 @@ struct ArtistView: View {
                 }
             }
 
-            if !albums.items.isEmpty {
-                let shown = AlbumEdition.distinct(albums.items)
-                Carousel(title: "Albums and singles") {
-                    ForEach(shown) { edition in
-                        let album = edition.album
-                        NavigationLink(value: Route.album(album.ref)) {
-                            CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: albumSubtitle(album))
-                        }
-                        .buttonStyle(.plain)
-                        .onAppear {
-                            // The last card asks for more, even when the
-                            // last albums loaded were hidden as editions.
-                            let index = edition.id == shown.last?.id ? albums.items.count - 1 : edition.index
-                            albums.loadMoreIfNeeded(at: index, catalog)
-                        }
-                    }
-                }
-                .padding(.top, 24)
+            let releases = ArtistReleases(AlbumEdition.distinct(albums.items))
+            if !releases.albums.isEmpty {
+                releaseCarousel("Albums", releases.albums)
+            }
+            if !releases.singles.isEmpty {
+                releaseCarousel("Singles and EPs", releases.singles)
             }
 
             LoadStateRow(isLoading: isLoading || albums.isLoading, error: error ?? albums.error) {
@@ -515,12 +508,29 @@ struct ArtistView: View {
                 }
                 await load()
             }
+            // Albums and singles come mixed, so every page loads before the
+            // two rows can be sorted by date.
             await albums.loadFirst(catalog)
+            await albums.loadAll(catalog, maxPages: 20)
         }
         .refreshable {
             await load()
             await albums.reload(catalog)
+            await albums.loadAll(catalog, maxPages: 20)
         }
+    }
+
+    private func releaseCarousel(_ title: String, _ editions: [AlbumEdition]) -> some View {
+        Carousel(title: title) {
+            ForEach(editions) { edition in
+                let album = edition.album
+                NavigationLink(value: Route.album(album.ref)) {
+                    CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: albumSubtitle(album))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 24)
     }
 
     /// The per-artist reporting setting, as a glass pill under the name.
@@ -575,8 +585,10 @@ struct ArtistView: View {
         )
     }
 
+    /// The year, and for singles and EPs also the kind.
     private func albumSubtitle(_ album: Album) -> String {
-        [album.albumType.map { $0.capitalized }, album.year].compactMap { $0 }.joined(separator: " · ")
+        let kind = album.albumType.flatMap { $0 == "ALBUM" ? nil : ($0 == "EP" ? "EP" : $0.capitalized) }
+        return [kind, album.year].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func load() async {
@@ -697,7 +709,9 @@ struct PlaylistView: View {
         } rows: {
             TrackRows(tracks: loader.items, context: context, onAppear: { index in
                 loader.loadMoreIfNeeded(at: index, catalog)
-            }) { index in
+            }, removeFromPlaylist: library.isOwn(summary.id) ? { track, index in
+                Task { await remove(track, at: index) }
+            } : nil) { index in
                 player.play(loader.items, context: context, startAt: index)
             }
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
@@ -749,8 +763,9 @@ struct PlaylistView: View {
     }
 
     private func saveCache() {
-        // The saved list is already on disk, and it may be only the first pages.
-        guard let playlist, !loader.items.isEmpty, !loader.isFromCache else { return }
+        // A saved list that Tidal hasn't confirmed is already on disk, and it
+        // may be only the first pages.
+        guard let playlist, !loader.items.isEmpty, !loader.isFromCache || tracksAreCurrent else { return }
         DiskCache.save(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: loader.isComplete), key: cacheKey)
         // A downloaded playlist follows changes made in Tidal.
         if tracksAreCurrent, loader.isComplete, let downloaded = downloads.collection(.playlist, id: summary.id),
@@ -764,6 +779,45 @@ struct PlaylistView: View {
         tracksAreCurrent = loader.error == nil && !loader.isFromCache
         if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
         saveCache()
+    }
+
+    /// Removes one row from the playlist in Tidal, then from the page.
+    private func remove(_ track: Track, at index: Int) async {
+        do {
+            guard let item = try await playlistItem(for: track, at: index) else {
+                navigation.showToast("\(track.title) isn't in \(shown.name) anymore")
+                await reload()
+                return
+            }
+            try await catalog.removeItems([item], fromPlaylist: summary.id)
+            navigation.showToast("Removed \(track.title) from \(shown.name)")
+            guard loader.items.indices.contains(index), loader.items[index].id == track.id else {
+                // The list changed while Tidal worked, so load it again.
+                await reload()
+                return
+            }
+            loader.remove(at: index)
+            // The new lastModifiedAt keeps the saved list valid.
+            if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
+            saveCache()
+        } catch {
+            navigation.showToast("Tidal didn't remove it: \(error.localizedDescription)")
+        }
+    }
+
+    /// Tidal's item for the row at `index`. Rows know only their track, and a
+    /// track can be in a playlist twice, so the item at the same place wins.
+    private func playlistItem(for track: Track, at index: Int) async throws -> PlaylistItem? {
+        var items: [PlaylistItem] = []
+        var cursor: String?
+        for _ in 0..<100 {
+            let page = try await catalog.playlistItems(id: summary.id, cursor: cursor)
+            items += page.items
+            if items.indices.contains(index), items[index].track.id == track.id { return items[index] }
+            guard let next = page.nextCursor else { break }
+            cursor = next
+        }
+        return items.first { $0.track.id == track.id }
     }
 
     private func delete() async {
@@ -823,13 +877,28 @@ struct FavoriteTracksView: View {
     }
 }
 
+/// An artist's releases in two rows, newest first: albums, then singles and EPs.
+struct ArtistReleases {
+    let albums: [AlbumEdition]
+    let singles: [AlbumEdition]
+
+    init(_ editions: [AlbumEdition]) {
+        // ISO dates sort as text. Releases without a date go last.
+        let sorted = editions.sorted { ($0.album.releaseDate ?? "") > ($1.album.releaseDate ?? "") }
+        albums = sorted.filter { !Self.isSingle($0.album) }
+        singles = sorted.filter { Self.isSingle($0.album) }
+    }
+
+    private static func isSingle(_ album: Album) -> Bool {
+        album.albumType == "SINGLE" || album.albumType == "EP"
+    }
+}
+
 /// One album on an artist page. Tidal lists every edition of a release as an
 /// album of its own, such as the clean and explicit versions and regional
 /// ones: GNX came six times. The page shows each title and kind once, the
 /// explicit edition when there is one.
 struct AlbumEdition: Identifiable {
-    /// The album's place in the loaded list.
-    let index: Int
     let album: Album
 
     var id: String { album.id }
@@ -837,15 +906,15 @@ struct AlbumEdition: Identifiable {
     static func distinct(_ albums: [Album]) -> [AlbumEdition] {
         var positions: [String: Int] = [:]
         var editions: [AlbumEdition] = []
-        for (index, album) in albums.enumerated() {
+        for album in albums {
             let key = album.title.lowercased() + "|" + (album.albumType ?? "")
             if let position = positions[key] {
                 if album.explicit, !editions[position].album.explicit {
-                    editions[position] = AlbumEdition(index: editions[position].index, album: album)
+                    editions[position] = AlbumEdition(album: album)
                 }
             } else {
                 positions[key] = editions.count
-                editions.append(AlbumEdition(index: index, album: album))
+                editions.append(AlbumEdition(album: album))
             }
         }
         return editions
