@@ -125,7 +125,7 @@ final class LockScreenArt {
     private var loop: Task<Void, Never>?
 
     /// Seconds of music video in one clip.
-    private static let chunkSeconds = 12.0
+    nonisolated private static let chunkSeconds = 12.0
 
     /// Whether this iPhone shows 3:4 moving artwork on the lock screen.
     static var isSupported: Bool {

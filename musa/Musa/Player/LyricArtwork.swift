@@ -365,7 +365,7 @@ enum LyricArtwork {
                 let line = fitted(content.current, width: text.width, maxHeight: text.height, largest: u * 0.07, smallest: u * 0.035) { size in
                     attributes(handwriting(size), color: UIColor(white: 0.12, alpha: 1), alignment: .center, lineHeight: 0.85)
                 }
-                let lineHeight = min(height(of: line, width: text.width), text.height)
+                let lineHeight = min(Self.height(of: line, width: text.width), text.height)
                 draw(line, in: CGRect(x: text.minX, y: text.midY - lineHeight / 2, width: text.width, height: lineHeight))
                 // Screws.
                 UIColor(white: 0.3, alpha: 1).setFill()
