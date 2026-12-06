@@ -243,11 +243,15 @@ private struct ThemeSwatch: View {
 
 private struct PlaybackSettingsView: View {
     @Environment(AppSettings.self) private var settings
+    /// The lyric text size while the slider is dragged. Saved when it's let go.
+    @State private var draggedTextScale: Double?
     @Environment(NetworkMonitor.self) private var network
     @Environment(MusaPlayer.self) private var player
 
     var body: some View {
         @Bindable var settings = settings
+        let textScale = draggedTextScale ?? settings.lyricTextScale
+        let textScaleBinding = Binding(get: { textScale }, set: { draggedTextScale = $0 })
         Form {
             Section {
                 Picker("Wi-Fi", selection: $settings.wifiQuality) {
@@ -311,8 +315,31 @@ private struct PlaybackSettingsView: View {
                     ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
                 }
                 if settings.lockScreenLyrics == .artwork {
-                    LyricStylePicker(selection: $settings.lyricArtworkStyle)
+                    LyricStylePicker(selection: $settings.lyricArtworkStyle, textScale: textScale)
                         .listRowInsets(EdgeInsets())
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("Text size")
+                            Spacer()
+                            Text("\(Int((textScale * 100).rounded())) %")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: textScaleBinding, in: AppSettings.lyricTextScaleRange, step: 0.05) {
+                            Text("Text size")
+                        } minimumValueLabel: {
+                            Image(systemName: "textformat.size.smaller")
+                        } maximumValueLabel: {
+                            Image(systemName: "textformat.size.larger")
+                        } onEditingChanged: { editing in
+                            // Redraw the lock screen once the finger lets go,
+                            // not on every step of the drag.
+                            if !editing, let dragged = draggedTextScale {
+                                settings.lyricTextScale = dragged
+                                draggedTextScale = nil
+                            }
+                        }
+                    }
                 }
                 Picker("Moving artwork", selection: $settings.lockScreenMotion) {
                     ForEach(LockScreenMotion.allCases) { Text($0.title).tag($0) }
@@ -728,6 +755,7 @@ private struct ReportDetailView: View {
 /// the part of the clip that a phone's lock screen shows.
 private struct LyricStylePicker: View {
     @Binding var selection: LyricArtworkStyle
+    var textScale: Double = 1
 
     @Environment(MusaPlayer.self) private var player
     @State private var previews: [LyricArtworkStyle: UIImage] = [:]
@@ -765,10 +793,22 @@ private struct LyricStylePicker: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
         }
-        .task(id: player.current?.track.id) { await drawPreviews() }
+        .task(id: PreviewKey(track: player.current?.track.id, textScale: textScale)) {
+            // Waits a moment so dragging the size slider doesn't draw nine
+            // previews for every step.
+            if !previews.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+            guard !Task.isCancelled else { return }
+            await drawPreviews()
+        }
+    }
+
+    private struct PreviewKey: Equatable {
+        var track: String?
+        var textScale: Double
     }
 
     private func drawPreviews() async {
+        let textScale = textScale
         let track = player.current?.track
         var look = LyricArtwork.Look.fallback
         if let url = track?.coverURL(width: 640), let cover = await ImageStore.shared.image(for: url) {
@@ -780,7 +820,7 @@ private struct LyricStylePicker: View {
             let image = await Task.detached(priority: .utility) { () -> UIImage in
                 let content = LyricArtwork.Content(
                     previous: "The line before", current: "The line that's being sung right now",
-                    next: "The next line", style: style, lineStart: 0.6
+                    next: "The next line", style: style, lineStart: 0.6, textScale: textScale
                 )
                 let full = LyricArtwork.preview(LyricArtwork.Scene(look: look, content: content, title: title, artist: artist))
                 let visible = LyricArtwork.stage(for: CGRect(origin: .zero, size: full.size), tall: true).visible

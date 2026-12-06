@@ -110,7 +110,8 @@ final class LyricsController {
             current: Self.shown(line.text),
             next: lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil,
             style: settings.lyricArtworkStyle,
-            lineStart: position(of: line)
+            lineStart: position(of: line),
+            textScale: settings.lyricTextScale
         )
     }
 

@@ -102,6 +102,8 @@ enum LyricArtwork {
         /// Seconds into the track where the line starts. Movements start
         /// from where they are at that moment.
         var lineStart: Double = 0
+        /// How big the lyric text is, 1 being the style's own size.
+        var textScale: Double = 1
     }
 
     /// Everything one image or clip needs.
@@ -273,6 +275,7 @@ enum LyricArtwork {
         let safe = stage.safe
         let look = scene.look
         let content = scene.content
+        let textScale = content.textScale
         let handwriting = { (size: CGFloat) in UIFont(name: "Noteworthy-Bold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .semibold) }
 
         switch content.style {
@@ -299,7 +302,7 @@ enum LyricArtwork {
                 UIColor(white: 1, alpha: 0.85).setFill()
                 context.fill(CGRect(x: safe.minX, y: safe.minY + u * 0.07, width: safe.width, height: max(u * 0.006, 1)))
                 let box = CGRect(x: safe.minX, y: safe.minY + u * 0.11, width: safe.width, height: max(safe.height - u * 0.26, u * 0.1))
-                let line = fitted(content.current.uppercased(), width: box.width, maxHeight: box.height, largest: u * 0.2, smallest: u * 0.08) { size in
+                let line = fitted(content.current.uppercased(), width: box.width, maxHeight: box.height, largest: u * 0.2, smallest: u * 0.08, scale: textScale) { size in
                     attributes(UIFont.systemFont(ofSize: size, weight: .black, width: .condensed), color: .white, lineHeight: 0.86)
                 }
                 draw(line, in: box)
@@ -327,7 +330,7 @@ enum LyricArtwork {
                 }
                 let top = center.y + radius + u * 0.06
                 let box = CGRect(x: safe.minX, y: top, width: safe.width, height: max(safe.maxY - top, u * 0.1))
-                let line = fitted(content.current, width: box.width, maxHeight: box.height, largest: u * 0.085, smallest: u * 0.05) { size in
+                let line = fitted(content.current, width: box.width, maxHeight: box.height, largest: u * 0.085, smallest: u * 0.05, scale: textScale) { size in
                     attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: .white, alignment: .center)
                 }
                 draw(line, in: box)
@@ -373,7 +376,7 @@ enum LyricArtwork {
                 UIBezierPath(roundedRect: window, cornerRadius: window.height / 2).fill()
                 let text = CGRect(x: label.minX + label.width * 0.05, y: label.minY + label.height * 0.18,
                                   width: label.width * 0.9, height: max(window.minY - label.minY - label.height * 0.2, 1))
-                let line = fitted(content.current, width: text.width, maxHeight: text.height, largest: u * 0.07, smallest: u * 0.035) { size in
+                let line = fitted(content.current, width: text.width, maxHeight: text.height, largest: u * 0.07, smallest: u * 0.035, scale: textScale) { size in
                     attributes(handwriting(size), color: UIColor(white: 0.12, alpha: 1), alignment: .center, lineHeight: 0.85)
                 }
                 let lineHeight = min(Self.height(of: line, width: text.width), text.height)
@@ -438,7 +441,7 @@ enum LyricArtwork {
                     cg.fill(photoRect)
                 }
                 let caption = CGRect(x: photoRect.minX, y: photoRect.maxY + inset * 0.5, width: photo, height: max(captionHeight - inset, 1))
-                let line = fitted(content.current, width: caption.width, maxHeight: caption.height, largest: u * 0.065, smallest: u * 0.032) { size in
+                let line = fitted(content.current, width: caption.width, maxHeight: caption.height, largest: u * 0.065, smallest: u * 0.032, scale: textScale) { size in
                     attributes(handwriting(size), color: UIColor(white: 0.15, alpha: 1), alignment: .center, lineHeight: 0.9)
                 }
                 let lineHeight = min(height(of: line, width: caption.width), caption.height)
@@ -460,7 +463,7 @@ enum LyricArtwork {
                 image(size: size, opaque: false) { context in
                     let cg = context.cgContext
                     let font = { (size: CGFloat) in UIFont(name: "SnellRoundhand-Black", size: size * 1.15) ?? UIFont.systemFont(ofSize: size, weight: .bold) }
-                    let line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06) { size in
+                    let line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06, scale: textScale) { size in
                         attributes(font(size), color: UIColor(white: 1, alpha: alpha), alignment: .center, lineHeight: 0.95)
                     }
                     let lineHeight = min(height(of: line, width: safe.width), safe.height * 0.7)
@@ -641,12 +644,12 @@ enum LyricArtwork {
     /// centred in `box` as a block.
     private static func drawLines(_ content: Content, in box: CGRect, unit u: CGFloat, alignment: NSTextAlignment) {
         let width = box.width
-        let current = fitted(content.current, width: width, maxHeight: box.height * 0.75, largest: u * 0.1, smallest: u * 0.06) { size in
+        let current = fitted(content.current, width: width, maxHeight: box.height * 0.75, largest: u * 0.1, smallest: u * 0.06, scale: content.textScale) { size in
             attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: .white, alignment: alignment, shadow: u)
         }
         var next: NSAttributedString?
         if let text = content.next, !text.isEmpty {
-            next = fitted(text, width: width, maxHeight: box.height * 0.22, largest: u * 0.055, smallest: u * 0.042) { size in
+            next = fitted(text, width: width, maxHeight: box.height * 0.22, largest: u * 0.055, smallest: u * 0.042, scale: content.textScale) { size in
                 attributes(UIFont.systemFont(ofSize: size, weight: .semibold), color: UIColor(white: 1, alpha: 0.5), alignment: alignment)
             }
         }
@@ -709,11 +712,11 @@ enum LyricArtwork {
         var bubbles: [Bubble] = []
         if let previous = scene.content.previous, !previous.isEmpty {
             let text = NSAttributedString(string: previous, attributes: attributes(
-                UIFont.systemFont(ofSize: u * 0.05), color: UIColor(white: 1, alpha: 0.8), truncates: true
+                UIFont.systemFont(ofSize: u * 0.05 * CGFloat(scene.content.textScale)), color: UIColor(white: 1, alpha: 0.8), truncates: true
             ))
             bubbles.append(bubble(text, fill: UIColor(white: 1, alpha: 0.16), maxHeight: u * 0.14))
         }
-        let current = fitted(scene.content.current, width: textWidth, maxHeight: u * 0.36, largest: u * 0.072, smallest: u * 0.05) { size in
+        let current = fitted(scene.content.current, width: textWidth, maxHeight: u * 0.36, largest: u * 0.072, smallest: u * 0.05, scale: scene.content.textScale) { size in
             attributes(UIFont.systemFont(ofSize: size, weight: .medium), color: UIColor(white: 0.08, alpha: 1))
         }
         bubbles.append(bubble(current, fill: .white, maxHeight: u * 0.36))
@@ -773,9 +776,14 @@ enum LyricArtwork {
     /// at which it fits the box without breaking a word. At the smallest
     /// size, the end is cut off.
     private static func fitted(
-        _ text: String, width: CGFloat, maxHeight: CGFloat, largest: CGFloat, smallest: CGFloat,
+        _ text: String, width: CGFloat, maxHeight: CGFloat, largest: CGFloat, smallest: CGFloat, scale: Double = 1,
         attributes make: (CGFloat) -> [NSAttributedString.Key: Any]
     ) -> NSAttributedString {
+        // A bigger scale raises only the largest size, so long lines still
+        // shrink to fit. A smaller one lowers both.
+        let scale = CGFloat(min(max(scale, 0.5), 2))
+        let largest = largest * scale
+        let smallest = smallest * min(scale, 1)
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         let floor = max(min(smallest, largest), 1)
         var size = max(largest, floor)

@@ -166,6 +166,13 @@ final class AppSettings {
         didSet { defaults.set(lyricArtworkStyle.rawValue, forKey: Keys.lyricArtworkStyle) }
     }
 
+    /// How big the lyric artwork's text is, 1 being each style's own size.
+    var lyricTextScale: Double {
+        didSet { defaults.set(lyricTextScale, forKey: Keys.lyricTextScale) }
+    }
+
+    static let lyricTextScaleRange: ClosedRange<Double> = 0.6...1.6
+
     /// Seconds that the end of one track overlaps the start of the next. 0 is off.
     var crossfadeSeconds: Int {
         didSet { defaults.set(crossfadeSeconds, forKey: Keys.crossfadeSeconds) }
@@ -209,6 +216,7 @@ final class AppSettings {
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let lyricArtworkStyle = "lyrics.artworkStyle"
+        static let lyricTextScale = "lyrics.textScale"
         static let lockScreenMotion = "lockScreen.motion"
         static let lyricsLiveActivity = "lyrics.liveActivity"
         static let downloadQuality = "downloads.quality"
@@ -237,6 +245,8 @@ final class AppSettings {
         // Off until chosen in Settings. The on and off switch of 0.4 is ignored.
         lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
         lyricArtworkStyle = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .plain
+        let storedScale = defaults.object(forKey: Keys.lyricTextScale) as? Double ?? 1
+        lyricTextScale = min(max(storedScale, Self.lyricTextScaleRange.lowerBound), Self.lyricTextScaleRange.upperBound)
         lockScreenMotion = defaults.string(forKey: Keys.lockScreenMotion).flatMap(LockScreenMotion.init) ?? .albumCovers
         lyricsLiveActivity = defaults.bool(forKey: Keys.lyricsLiveActivity)
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
