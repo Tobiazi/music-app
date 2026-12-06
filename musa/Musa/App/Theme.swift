@@ -224,6 +224,15 @@ extension UIColor {
 
 // MARK: - Glass controls
 
+extension View {
+    /// Glass behind a `Menu`. With the glass modifier on the menu itself, its
+    /// button lags behind the page when scrolling after the menu has closed,
+    /// so the glass is a separate view under it.
+    func menuGlass<S: Shape>(in shape: S) -> some View {
+        background { Color.clear.glassEffect(.regular, in: shape) }
+    }
+}
+
 /// A round glass button with a symbol, such as back, more or queue.
 struct GlassIconButton: View {
     let systemImage: String
@@ -287,7 +296,7 @@ struct DetailActions<MenuItems: View>: View {
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .menuGlass(in: .circle)
                 .accessibilityLabel("More")
             }
         }

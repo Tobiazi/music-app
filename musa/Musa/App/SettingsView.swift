@@ -310,10 +310,14 @@ private struct PlaybackSettingsView: View {
                 Picker("On the lock screen", selection: $settings.lockScreenLyrics) {
                     ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
                 }
+                if settings.lockScreenLyrics == .artwork {
+                    LyricStylePicker(selection: $settings.lyricArtworkStyle)
+                        .listRowInsets(EdgeInsets())
+                }
             } header: {
                 Text("Lyrics")
             } footer: {
-                Text("For tracks with synced lyrics. As the artwork, the line being sung and the next one are drawn over the blurred cover, which fills the lock screen. Under the title, the line takes the place of the artist names.")
+                Text("For tracks with synced lyrics. As the artwork, the line being sung is drawn in the style you pick, on one colour from the cover, which fills the lock screen. Under the title, the line takes the place of the artist names.")
             }
         }
         .navigationTitle("Playback")
@@ -711,5 +715,75 @@ private struct ReportDetailView: View {
         }
         .navigationTitle("Report")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// The lyric artwork styles side by side, each drawn with the playing
+/// track's cover, or a plain colour when nothing plays.
+private struct LyricStylePicker: View {
+    @Binding var selection: LyricArtworkStyle
+
+    @Environment(MusaPlayer.self) private var player
+    @State private var previews: [LyricArtworkStyle: UIImage] = [:]
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 12) {
+                ForEach(LyricArtworkStyle.allCases) { style in
+                    Button {
+                        selection = style
+                    } label: {
+                        VStack(spacing: 6) {
+                            Group {
+                                if let image = previews[style] {
+                                    Image(uiImage: image).resizable()
+                                } else {
+                                    Color.secondary.opacity(0.2)
+                                }
+                            }
+                            .frame(width: 104, height: 104)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 14)
+                                    .strokeBorder(style == selection ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 3)
+                            }
+                            Text(style.title)
+                                .font(.caption.weight(style == selection ? .semibold : .regular))
+                                .foregroundStyle(style == selection ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(style == selection ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+        }
+        .task(id: player.current?.track.id) { await drawPreviews() }
+    }
+
+    private func drawPreviews() async {
+        let track = player.current?.track
+        var look = LyricArtwork.Look.fallback
+        if let url = track?.coverURL(width: 640), let cover = await ImageStore.shared.image(for: url) {
+            look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+        }
+        let title = track?.displayTitle ?? "Title"
+        let artist = track?.artistNames ?? "Artist"
+        let drawn = await Task.detached(priority: .utility) {
+            var result: [LyricArtworkStyle: UIImage] = [:]
+            for style in LyricArtworkStyle.allCases {
+                let content = LyricArtwork.Content(
+                    previous: "The line before", current: "The line that's being sung right now",
+                    next: "The next line", style: style
+                )
+                result[style] = LyricArtwork.render(
+                    LyricArtwork.Scene(look: look, content: content, title: title, artist: artist, angle: 0.6),
+                    size: CGSize(width: 330, height: 330)
+                )
+            }
+            return result
+        }.value
+        previews = drawn
     }
 }

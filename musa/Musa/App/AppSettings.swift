@@ -11,7 +11,7 @@ enum ArtistReportSetting: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .followOverall: "Follow overall setting"
+        case .followOverall: "Same as in Settings"
         case .always: "Always report"
         case .never: "Never report"
         }
@@ -39,8 +39,8 @@ enum LockScreenLyricsStyle: String, CaseIterable, Identifiable {
     case off
     /// The line replaces the artist names under the title.
     case line
-    /// The line and the next one are drawn over the blurred cover, which
-    /// becomes the lock screen's artwork.
+    /// The line is drawn in a `LyricArtworkStyle` as the lock screen's
+    /// artwork, on one colour from the cover.
     case artwork
 
     var id: String { rawValue }
@@ -150,6 +150,11 @@ final class AppSettings {
         didSet { defaults.set(lockScreenLyrics.rawValue, forKey: Keys.lockScreenLyrics) }
     }
 
+    /// How the lyric artwork looks, when `lockScreenLyrics` is `.artwork`.
+    var lyricArtworkStyle: LyricArtworkStyle {
+        didSet { defaults.set(lyricArtworkStyle.rawValue, forKey: Keys.lyricArtworkStyle) }
+    }
+
     /// Seconds that the end of one track overlaps the start of the next. 0 is off.
     var crossfadeSeconds: Int {
         didSet { defaults.set(crossfadeSeconds, forKey: Keys.crossfadeSeconds) }
@@ -192,6 +197,7 @@ final class AppSettings {
         static let appearance = "appearance.mode"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
+        static let lyricArtworkStyle = "lyrics.artworkStyle"
         static let downloadQuality = "downloads.quality"
         static let tabHaptics = "haptics.tabs"
         static let spinsMiniCover = "appearance.spinsMiniCover"
@@ -217,6 +223,7 @@ final class AppSettings {
         downloadsOnMobileData = defaults.bool(forKey: Keys.downloadsOnMobileData)
         // Off until chosen in Settings. The on and off switch of 0.4 is ignored.
         lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
+        lyricArtworkStyle = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .plain
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
         crossfadeWithinAlbums = defaults.bool(forKey: Keys.crossfadeWithinAlbums)
         autoplay = defaults.object(forKey: Keys.autoplay) as? Bool ?? true

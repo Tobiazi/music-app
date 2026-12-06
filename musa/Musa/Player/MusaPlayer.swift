@@ -69,11 +69,11 @@ final class MusaPlayer {
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
     @ObservationIgnored private var artworkTrackID: String?
-    /// The blurred cover that lyric artwork is drawn on, for `artworkTrackID`.
-    @ObservationIgnored private var lyricBackground: UIImage?
+    /// The colour and cover that lyric artwork is drawn with, for `artworkTrackID`.
+    @ObservationIgnored private var lyricLook: LyricArtwork.Look?
     /// The artwork with the current lyric lines. Shown in place of the cover.
     @ObservationIgnored private var lyricArtwork: MPMediaItemArtwork?
-    @ObservationIgnored private var lyricLines: (current: String, next: String?)?
+    @ObservationIgnored private var lyricContent: LyricArtwork.Content?
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var lastRecoveryAt: Date?
     @ObservationIgnored private var isSeeking = false
@@ -250,14 +250,18 @@ final class MusaPlayer {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    /// Draws the lyric lines over the blurred cover and shows that as the
-    /// lock screen artwork. Nil shows the cover again.
-    func setLockScreenLyrics(current: String?, next: String?) {
-        if lyricLines?.current == current, lyricLines?.next == next { return }
-        if lyricLines == nil, current == nil { return }
-        lyricLines = current.map { ($0, next) }
-        if let current {
-            lyricArtwork = Self.makeLyricArtwork(background: lyricBackground, current: current, next: next)
+    /// Draws the lyric lines in the chosen style and shows that as the lock
+    /// screen artwork. Nil shows the cover again.
+    func setLockScreenLyrics(_ content: LyricArtwork.Content?) {
+        if content == lyricContent { return }
+        lyricContent = content
+        if let content, let track = queue.current?.track {
+            // The record turns a little from one line to the next.
+            let angle = CGFloat(Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 8) / 8 * 2 * .pi)
+            lyricArtwork = Self.makeLyricArtwork(LyricArtwork.Scene(
+                look: lyricLook ?? .fallback, content: content,
+                title: track.displayTitle, artist: track.artistNames, angle: angle
+            ))
         } else {
             lyricArtwork = nil
         }
@@ -1265,9 +1269,9 @@ final class MusaPlayer {
         guard artworkTrackID != track.id else { return }
         artworkTrackID = track.id
         artwork = nil
-        lyricBackground = nil
+        lyricLook = nil
         lyricArtwork = nil
-        lyricLines = nil
+        lyricContent = nil
         guard let url = track.coverURL(width: 640) else { return }
         let trackID = track.id
         Task { [weak self] in
@@ -1276,13 +1280,13 @@ final class MusaPlayer {
             else { return }
             self.artwork = Self.makeArtwork(image)
             self.updateNowPlaying()
-            let background = await Task.detached(priority: .utility) { LyricArtwork.background(from: image) }.value
+            let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: image) }.value
             guard self.artworkTrackID == trackID else { return }
-            self.lyricBackground = background
-            // Lines that arrived before the blurred cover get it now.
-            if let lines = self.lyricLines {
-                self.lyricLines = nil
-                self.setLockScreenLyrics(current: lines.current, next: lines.next)
+            self.lyricLook = look
+            // Lines that arrived before the cover get its colour now.
+            if let content = self.lyricContent {
+                self.lyricContent = nil
+                self.setLockScreenLyrics(content)
             }
         }
     }
@@ -1293,9 +1297,9 @@ final class MusaPlayer {
     }
 
     /// The system asks for the size it shows, so the lines are drawn at that size.
-    nonisolated private static func makeLyricArtwork(background: UIImage?, current: String, next: String?) -> MPMediaItemArtwork {
+    nonisolated private static func makeLyricArtwork(_ scene: LyricArtwork.Scene) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: CGSize(width: 1200, height: 1200)) { size in
-            LyricArtwork.render(background: background, current: current, next: next, size: size)
+            LyricArtwork.render(scene, size: size)
         }
     }
 }

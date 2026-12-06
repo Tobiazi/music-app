@@ -113,7 +113,7 @@ struct ListFilterBar<SortItems: View>: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: .circle)
+            .menuGlass(in: .circle)
             .accessibilityLabel("Sort")
         }
     }

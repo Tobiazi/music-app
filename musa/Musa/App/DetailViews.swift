@@ -670,6 +670,7 @@ struct ArtistView: View {
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(following ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                 .contentTransition(.symbolEffect(.replace))
+                .lineLimit(1)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .contentShape(Capsule())
@@ -688,19 +689,23 @@ struct ArtistView: View {
             Label(reportingTitle, systemImage: "dot.radiowaves.up.forward")
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(.primary)
+                .lineLimit(1)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .menuGlass(in: .capsule)
+        .accessibilityHint("Chooses whether plays of this artist are sent to Tidal")
     }
 
+    /// Short, so it fits on one line next to the Following button. The menu
+    /// says whether it follows Settings.
     private var reportingTitle: String {
         switch settings.reportSetting(for: summary.id) {
-        case .followOverall: settings.reportPlays ? "Reports plays (follows Settings)" : "No reporting (follows Settings)"
-        case .always: "Always reports plays"
-        case .never: "Never reports plays"
+        case .followOverall: settings.reportPlays ? "Reports plays" : "No reporting"
+        case .always: "Always reports"
+        case .never: "Never reports"
         }
     }
 

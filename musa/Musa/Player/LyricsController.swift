@@ -85,12 +85,15 @@ final class LyricsController {
         case .off:
             clearLockScreen()
         case .line:
-            player.setLockScreenLyrics(current: nil, next: nil)
+            player.setLockScreenLyrics(nil)
             player.setLockScreenLine(text)
         case .artwork:
             player.setLockScreenLine(nil)
+            let previous = index > 0 ? Self.shown(lyrics.lines[index - 1].text) : nil
             let next = lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil
-            player.setLockScreenLyrics(current: text, next: next)
+            player.setLockScreenLyrics(LyricArtwork.Content(
+                previous: previous, current: text, next: next, style: settings.lyricArtworkStyle
+            ))
         }
     }
 
@@ -101,7 +104,7 @@ final class LyricsController {
 
     private func clearLockScreen() {
         player.setLockScreenLine(nil)
-        player.setLockScreenLyrics(current: nil, next: nil)
+        player.setLockScreenLyrics(nil)
     }
 
     private func trackChanged(to id: String?) {
