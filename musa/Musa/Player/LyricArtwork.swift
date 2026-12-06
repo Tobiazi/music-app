@@ -149,12 +149,12 @@ enum LyricArtwork {
         let s = square.width
         let margin = s * 0.08
         let width = s - margin * 2
-        let current = fitted(scene.content.current, width: width, maxHeight: s * 0.5, sizes: s * 0.12 ... s * 0.06) { size in
+        let current = fitted(scene.content.current, width: width, maxHeight: s * 0.5, largest: s * 0.12, smallest: s * 0.06) { size in
             attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: .white)
         }
         var next: NSAttributedString?
         if let text = scene.content.next, !text.isEmpty {
-            next = fitted(text, width: width, maxHeight: s * 0.16, sizes: s * 0.06 ... s * 0.045) { size in
+            next = fitted(text, width: width, maxHeight: s * 0.16, largest: s * 0.06, smallest: s * 0.045) { size in
                 attributes(UIFont.systemFont(ofSize: size, weight: .semibold), color: UIColor(white: 1, alpha: 0.5))
             }
         }
@@ -189,7 +189,7 @@ enum LyricArtwork {
 
         let boxTop = top + s * 0.09
         let boxHeight = s * 0.68
-        let line = fitted(scene.content.current.uppercased(), width: width, maxHeight: boxHeight, sizes: s * 0.2 ... s * 0.075) { size in
+        let line = fitted(scene.content.current.uppercased(), width: width, maxHeight: boxHeight, largest: s * 0.2, smallest: s * 0.075) { size in
             attributes(UIFont.systemFont(ofSize: size, weight: .black, width: .condensed), color: .white, lineHeight: 0.86)
         }
         draw(line, in: CGRect(x: left, y: boxTop, width: width, height: boxHeight))
@@ -245,7 +245,7 @@ enum LyricArtwork {
         let width = s - margin * 2
         let top = center.y + radius + s * 0.06
         let boxHeight = square.maxY - margin * 0.6 - top
-        let line = fitted(scene.content.current, width: width, maxHeight: boxHeight, sizes: s * 0.075 ... s * 0.045) { size in
+        let line = fitted(scene.content.current, width: width, maxHeight: boxHeight, largest: s * 0.075, smallest: s * 0.045) { size in
             attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: .white, alignment: .center)
         }
         let lineHeight = min(height(of: line, width: width), boxHeight)
@@ -302,7 +302,7 @@ enum LyricArtwork {
             ))
             bubbles.append(bubble(text, fill: UIColor(white: 1, alpha: 0.16), maxHeight: s * 0.13))
         }
-        let current = fitted(scene.content.current, width: textWidth, maxHeight: s * 0.32, sizes: s * 0.068 ... s * 0.046) { size in
+        let current = fitted(scene.content.current, width: textWidth, maxHeight: s * 0.32, largest: s * 0.068, smallest: s * 0.046) { size in
             attributes(UIFont.systemFont(ofSize: size, weight: .medium), color: UIColor(white: 0.08, alpha: 1))
         }
         bubbles.append(bubble(current, fill: .white, maxHeight: s * 0.32))
@@ -360,7 +360,7 @@ enum LyricArtwork {
 
         let captionRect = CGRect(x: photoRect.minX, y: photoRect.maxY + inset * 0.5, width: photo, height: caption - inset)
         let font = { (size: CGFloat) in UIFont(name: "Noteworthy-Bold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .semibold) }
-        let line = fitted(scene.content.current, width: captionRect.width, maxHeight: captionRect.height, sizes: s * 0.06 ... s * 0.03) { size in
+        let line = fitted(scene.content.current, width: captionRect.width, maxHeight: captionRect.height, largest: s * 0.06, smallest: s * 0.03) { size in
             attributes(font(size), color: UIColor(white: 0.15, alpha: 1), alignment: .center, lineHeight: 0.9)
         }
         let lineHeight = min(height(of: line, width: captionRect.width), captionRect.height)
@@ -383,22 +383,24 @@ enum LyricArtwork {
         return result
     }
 
-    /// The text at the largest size from `sizes` at which it fits the box
-    /// without breaking a word. At the smallest size, the end is cut off.
+    /// The text at the largest font size, from `largest` down to `smallest`,
+    /// at which it fits the box without breaking a word. At the smallest
+    /// size, the end is cut off.
     private static func fitted(
-        _ text: String, width: CGFloat, maxHeight: CGFloat, sizes: ClosedRange<CGFloat>,
+        _ text: String, width: CGFloat, maxHeight: CGFloat, largest: CGFloat, smallest: CGFloat,
         attributes make: (CGFloat) -> [NSAttributedString.Key: Any]
     ) -> NSAttributedString {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        var size = sizes.upperBound
+        let floor = max(min(smallest, largest), 1)
+        var size = max(largest, floor)
         while true {
             let attributes = make(size)
             let string = NSAttributedString(string: text, attributes: attributes)
             let widest = words.map { NSAttributedString(string: $0, attributes: attributes).size().width }.max() ?? 0
-            if size <= sizes.lowerBound || (widest <= width && height(of: string, width: width) <= maxHeight) {
+            if size <= floor || (widest <= width && height(of: string, width: width) <= maxHeight) {
                 return string
             }
-            size = max(size * 0.93, sizes.lowerBound)
+            size = max(size * 0.93, floor)
         }
     }
 
