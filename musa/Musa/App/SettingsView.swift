@@ -307,17 +307,22 @@ private struct PlaybackSettingsView: View {
             }
 
             Section {
-                Picker("On the lock screen", selection: $settings.lockScreenLyrics) {
+                Picker("Lyrics", selection: $settings.lockScreenLyrics) {
                     ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
                 }
                 if settings.lockScreenLyrics == .artwork {
                     LyricStylePicker(selection: $settings.lyricArtworkStyle)
                         .listRowInsets(EdgeInsets())
                 }
+                Picker("Moving artwork", selection: $settings.lockScreenMotion) {
+                    ForEach(LockScreenMotion.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Lyrics in a Live Activity", isOn: $settings.lyricsLiveActivity)
+                NavigationLink("Lock screen log") { LockArtLogView() }
             } header: {
-                Text("Lyrics")
+                Text("Lock screen")
             } footer: {
-                Text("For tracks with synced lyrics. As the artwork, the line being sung is drawn in the style you pick, on one colour from the cover, which fills the lock screen. Under the title, the line takes the place of the artist names.")
+                Text("Lyrics are for tracks with synced lyrics. As the artwork, the line being sung moves across the whole lock screen in the style you pick. Under the title, the line takes the place of the artist names. Moving artwork plays when no lyrics show: the album's video cover, or on Wi-Fi a part of the music video that follows the song. The Live Activity shows the line on the lock screen and in the Dynamic Island. iOS shows a still picture instead of anything moving in Low Power Mode, and when Reduce Motion or Auto-Play Animated Images is off.")
             }
         }
         .navigationTitle("Playback")
@@ -719,7 +724,8 @@ private struct ReportDetailView: View {
 }
 
 /// The lyric artwork styles side by side, each drawn with the playing
-/// track's cover, or a plain colour when nothing plays.
+/// track's cover, or a plain colour when nothing plays. Each preview shows
+/// the part of the clip that a phone's lock screen shows.
 private struct LyricStylePicker: View {
     @Binding var selection: LyricArtworkStyle
 
@@ -741,7 +747,7 @@ private struct LyricStylePicker: View {
                                     Color.secondary.opacity(0.2)
                                 }
                             }
-                            .frame(width: 104, height: 104)
+                            .frame(width: 74, height: 160)
                             .clipShape(RoundedRectangle(cornerRadius: 14))
                             .overlay {
                                 RoundedRectangle(cornerRadius: 14)
@@ -770,20 +776,45 @@ private struct LyricStylePicker: View {
         }
         let title = track?.displayTitle ?? "Title"
         let artist = track?.artistNames ?? "Artist"
-        let drawn = await Task.detached(priority: .utility) {
-            var result: [LyricArtworkStyle: UIImage] = [:]
-            for style in LyricArtworkStyle.allCases {
+        for style in LyricArtworkStyle.allCases {
+            let image = await Task.detached(priority: .utility) { () -> UIImage in
                 let content = LyricArtwork.Content(
                     previous: "The line before", current: "The line that's being sung right now",
-                    next: "The next line", style: style
+                    next: "The next line", style: style, lineStart: 0.6
                 )
-                result[style] = LyricArtwork.render(
-                    LyricArtwork.Scene(look: look, content: content, title: title, artist: artist, angle: 0.6),
-                    size: CGSize(width: 330, height: 330)
-                )
+                let full = LyricArtwork.preview(LyricArtwork.Scene(look: look, content: content, title: title, artist: artist))
+                let visible = LyricArtwork.stage(for: CGRect(origin: .zero, size: full.size), tall: true).visible
+                // Small copies, so nine full frames don't stay in memory.
+                let size = CGSize(width: 222, height: 480)
+                let scale = size.height / visible.height
+                return LyricArtwork.image(size: size) { _ in
+                    full.draw(in: CGRect(x: -visible.minX * scale, y: 0, width: full.size.width * scale, height: full.size.height * scale))
+                }
+            }.value
+            previews[style] = image
+        }
+    }
+}
+
+/// What the lock screen artwork did lately, newest first.
+private struct LockArtLogView: View {
+    @State private var entries = LockArtLog.recent
+
+    var body: some View {
+        List {
+            if entries.isEmpty {
+                Text("Nothing yet. Play a track and lock the phone.").foregroundStyle(.secondary)
             }
-            return result
-        }.value
-        previews = drawn
+            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+                Text(entry).font(.caption.monospaced()).textSelection(.enabled)
+            }
+        }
+        .navigationTitle("Lock screen log")
+        .refreshable { entries = LockArtLog.recent }
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                ShareLink(item: entries.joined(separator: "\n")) { Image(systemName: "square.and.arrow.up") }
+            }
+        }
     }
 }

@@ -1,0 +1,246 @@
+import AVFoundation
+import CoreMedia
+import ImageIO
+import UIKit
+import UniformTypeIdentifiers
+import VideoToolbox
+
+/// Writes frames drawn with UIKit into a short video file for the lock
+/// screen's moving artwork.
+///
+/// H.264 needs the hardware encoder, which iOS may refuse while the app is
+/// in the background, as it is with the phone locked. Then the frames are
+/// written as Motion JPEG instead: each frame is compressed on the CPU and
+/// AVAssetWriter only puts the frames in a QuickTime file.
+enum ClipWriter {
+    enum Codec: String, Sendable {
+        case h264, jpeg
+    }
+
+    enum Failure: Error {
+        case cannotStart(String)
+        case failed(String)
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var refused = false
+
+    /// True after H.264 failed, until the app is in front again. Clips are
+    /// then written as Motion JPEG straight away.
+    static var h264Refused: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return refused
+    }
+
+    static func setH264Refused(_ value: Bool) {
+        lock.lock()
+        refused = value
+        lock.unlock()
+    }
+
+    /// Draws frame after frame until `draw` returns false, and writes them
+    /// at `fps` into a new file at `url`. The file ends in .mp4 for H.264
+    /// and .mov for Motion JPEG, so `url` gets the extension set here.
+    /// Returns the file's URL and the codec that worked.
+    /// With `fallback` false, a failed H.264 try throws instead of
+    /// drawing the frames again as Motion JPEG.
+    static func write(
+        to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
+        draw: (Int, CGContext) -> Bool
+    ) async throws -> (url: URL, codec: Codec) {
+        if codec == .h264, !(h264Refused && fallback) {
+            do {
+                let file = url.deletingPathExtension().appendingPathExtension("mp4")
+                try await writeH264(to: file, size: size, fps: fps, draw: draw)
+                return (file, .h264)
+            } catch {
+                try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
+                setH264Refused(true)
+                LockArtLog.note("H.264 failed (\(error))")
+                if !fallback { throw error }
+            }
+        }
+        let file = url.deletingPathExtension().appendingPathExtension("mov")
+        try await writeJPEG(to: file, size: size, fps: fps, draw: draw)
+        return (file, .jpeg)
+    }
+
+    // MARK: - H.264
+
+    private static func writeH264(to url: URL, size: CGSize, fps: Int, draw: (Int, CGContext) -> Bool) async throws {
+        try? FileManager.default.removeItem(at: url)
+        let width = Int(size.width), height = Int(size.height)
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: 5_000_000,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoMaxKeyFrameIntervalKey: fps * 2,
+            ],
+        ])
+        input.expectsMediaDataInRealTime = false
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+        ])
+        guard writer.canAdd(input) else { throw Failure.cannotStart("can't add the video input") }
+        writer.add(input)
+        guard writer.startWriting() else { throw Failure.cannotStart(writer.error?.localizedDescription ?? "startWriting") }
+        writer.startSession(atSourceTime: .zero)
+
+        var frame = 0
+        while true {
+            while !input.isReadyForMoreMediaData {
+                if writer.status == .failed { throw Failure.failed(writer.error?.localizedDescription ?? "writer failed") }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
+            var buffer: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+            guard let buffer else { throw Failure.failed("no pixel buffer") }
+            let more = drawInto(buffer, size: size) { draw(frame, $0) }
+            guard more else { break }
+            let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
+            guard adaptor.append(buffer, withPresentationTime: time) else {
+                throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
+            }
+            frame += 1
+        }
+        guard frame > 0 else {
+            writer.cancelWriting()
+            throw Failure.failed("no frames")
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
+    }
+
+    /// Draws into a BGRA pixel buffer with UIKit's top-left origin.
+    private static func drawInto(_ buffer: CVPixelBuffer, size: CGSize, _ body: (CGContext) -> Bool) -> Bool {
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        guard let context = CGContext(
+            data: CVPixelBufferGetBaseAddress(buffer),
+            width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
+            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return false }
+        return drawFlipped(context, height: size.height, body)
+    }
+
+    private static func drawFlipped(_ context: CGContext, height: CGFloat, _ body: (CGContext) -> Bool) -> Bool {
+        context.translateBy(x: 0, y: height)
+        context.scaleBy(x: 1, y: -1)
+        UIGraphicsPushContext(context)
+        defer { UIGraphicsPopContext() }
+        return body(context)
+    }
+
+    // MARK: - Motion JPEG
+
+    private static func writeJPEG(to url: URL, size: CGSize, fps: Int, draw: (Int, CGContext) -> Bool) async throws {
+        try? FileManager.default.removeItem(at: url)
+        let width = Int(size.width), height = Int(size.height)
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, codecType: kCMVideoCodecType_JPEG,
+            width: Int32(width), height: Int32(height), extensions: nil, formatDescriptionOut: &format
+        )
+        guard let format else { throw Failure.cannotStart("no JPEG format description") }
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
+        input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else { throw Failure.cannotStart("can't add the JPEG input") }
+        writer.add(input)
+        guard writer.startWriting() else { throw Failure.cannotStart(writer.error?.localizedDescription ?? "startWriting") }
+        writer.startSession(atSourceTime: .zero)
+
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { throw Failure.cannotStart("no bitmap context") }
+        context.translateBy(x: 0, y: CGFloat(height))
+        context.scaleBy(x: 1, y: -1)
+
+        var frame = 0
+        while true {
+            UIGraphicsPushContext(context)
+            let more = draw(frame, context)
+            UIGraphicsPopContext()
+            guard more else { break }
+            guard let image = context.makeImage(), let jpeg = jpegData(image) else { throw Failure.failed("JPEG encoding failed") }
+            let sample = try sampleBuffer(jpeg, format: format, frame: frame, fps: fps)
+            while !input.isReadyForMoreMediaData {
+                if writer.status == .failed { throw Failure.failed(writer.error?.localizedDescription ?? "writer failed") }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            guard input.append(sample) else { throw Failure.failed(writer.error?.localizedDescription ?? "append failed") }
+            frame += 1
+        }
+        guard frame > 0 else {
+            writer.cancelWriting()
+            throw Failure.failed("no frames")
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
+    }
+
+    private static func jpegData(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+
+    /// A sample buffer that holds already compressed bytes, such as a JPEG
+    /// image or an H.264 access unit.
+    static func sampleBuffer(
+        _ bytes: Data, format: CMFormatDescription, frame: Int, fps: Int
+    ) throws -> CMSampleBuffer {
+        let pts = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
+        return try sampleBuffer(bytes, format: format, presentation: pts, decode: .invalid,
+                                duration: CMTime(value: 1, timescale: CMTimeScale(fps)), isKeyFrame: true)
+    }
+
+    static func sampleBuffer(
+        _ bytes: Data, format: CMFormatDescription, presentation: CMTime, decode: CMTime,
+        duration: CMTime, isKeyFrame: Bool
+    ) throws -> CMSampleBuffer {
+        var block: CMBlockBuffer?
+        var status = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: bytes.count,
+            blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+            dataLength: bytes.count, flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block
+        )
+        guard status == noErr, let block else { throw Failure.failed("block buffer \(status)") }
+        status = bytes.withUnsafeBytes { raw in
+            CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes.count)
+        }
+        guard status == noErr else { throw Failure.failed("copy into block buffer \(status)") }
+
+        var timing = CMSampleTimingInfo(duration: duration, presentationTimeStamp: presentation, decodeTimeStamp: decode)
+        var size = bytes.count
+        var sample: CMSampleBuffer?
+        status = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: format,
+            sampleCount: 1, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1, sampleSizeArray: &size, sampleBufferOut: &sample
+        )
+        guard status == noErr, let sample else { throw Failure.failed("sample buffer \(status)") }
+        if !isKeyFrame,
+           let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as? [NSMutableDictionary],
+           let first = attachments.first {
+            first[kCMSampleAttachmentKey_NotSync as String] = true
+        }
+        return sample
+    }
+}

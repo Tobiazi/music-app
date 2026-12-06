@@ -59,7 +59,11 @@ struct MusaApp: App {
         _updates = State(initialValue: UpdatesStore(catalog: catalog))
         _recents = State(initialValue: RecentContexts(events: player.events))
         _library = State(initialValue: LibraryState(catalog: catalog))
-        _lyrics = State(initialValue: LyricsController(player: player, catalog: catalog, settings: settings))
+        let lockArt = LockScreenArt(player: player, catalog: catalog, settings: settings, network: network)
+        _lyrics = State(initialValue: LyricsController(
+            player: player, catalog: catalog, settings: settings,
+            lockArt: lockArt, liveActivity: LyricsLiveActivity()
+        ))
         _statsConnection = State(initialValue: statsConnection)
         _sessionRecorder = State(initialValue: SessionRecorder(connection: statsConnection, auth: auth))
         let trackDetails = TrackDetailsStore(catalog: catalog, downloads: downloads)

@@ -68,8 +68,25 @@ struct JSONAPIDocument {
 
     // MARK: - Models
 
+    /// The still image of a relationship such as coverArt. An album with a
+    /// video cover has a second artwork with mediaType VIDEO, which is skipped.
     func artwork(of object: Object, _ name: String) -> Artwork? {
-        guard let artwork = related(object, name).first,
+        artwork(of: object, name, mediaType: "IMAGE")
+    }
+
+    /// The moving cover of an album, as mp4 files in several sizes.
+    func videoArtwork(of object: Object, _ name: String) -> Artwork? {
+        artwork(of: object, name, mediaType: "VIDEO")
+    }
+
+    private func artwork(of object: Object, _ name: String, mediaType: String) -> Artwork? {
+        let candidates = related(object, name)
+        let matching = candidates.first { ($0["attributes"] as? Object)?["mediaType"] as? String == mediaType }
+        // Artworks without a mediaType are images.
+        let chosen = matching ?? (mediaType == "IMAGE"
+            ? candidates.first { ($0["attributes"] as? Object)?["mediaType"] == nil }
+            : nil)
+        guard let artwork = chosen,
               let files = (artwork["attributes"] as? Object)?["files"] as? [Object]
         else { return nil }
         let images: [ImageFile] = files.compactMap { file in

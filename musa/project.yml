@@ -15,6 +15,10 @@ targets:
     platform: iOS
     sources:
       - path: Musa
+      - path: Shared
+    dependencies:
+      - target: MusaWidgets
+        embed: true
     info:
       path: Musa/Info.plist
       properties:
@@ -23,6 +27,8 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
         UIBackgroundModes: [audio]
+        # The lyrics Live Activity, started and updated by Musa itself.
+        NSSupportsLiveActivities: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         # musa-stats runs over plain HTTP on the home network and the tailnet.
@@ -45,6 +51,44 @@ targets:
     scheme:
       testTargets:
         - MusaUITests
+        - MusaTests
+  # The lyrics Live Activity on the lock screen and in the Dynamic Island.
+  MusaWidgets:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: MusaWidgets
+      - path: Shared
+    info:
+      path: MusaWidgets/Info.plist
+      properties:
+        CFBundleDisplayName: Musa
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.tobiazi.musa.widgets
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+  # Checks of the lock screen clips that run in the Simulator. See
+  # .github/workflows/musa-tests.yml.
+  MusaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: MusaTests
+    dependencies:
+      - target: Musa
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.tobiazi.musa.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Musa.app/Musa
+        BUNDLE_LOADER: $(TEST_HOST)
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
   # Plays back a session recorded with Musa's developer options in the iOS
   # Simulator. Run by .github/workflows/ui-replay.yml; see uitest/README.md.
   MusaUITests:

@@ -606,6 +606,56 @@ final class TidalCatalog {
 
     // MARK: - Requests
 
+    // MARK: - Moving artwork
+
+    /// The mp4 of an album's video cover, square, about 1080 pixels wide.
+    /// Nil when the album has a still cover only.
+    func albumVideoCover(albumID: String) async throws -> URL? {
+        let document = try await get("albums/\(albumID)", [("include", "coverArt")])
+        guard let album = document.primary.first.flatMap(document.resolve) else { return nil }
+        return document.videoArtwork(of: album, "coverArt")?.url(width: 1080)
+    }
+
+    /// The official music video of a track, found by searching for its
+    /// artist and title. Audio-only and live versions are left out.
+    func musicVideo(for track: Track) async throws -> MusicVideo? {
+        let artist = track.artists.first?.name ?? ""
+        let document = try await get("searchResults", [
+            ("filter[query]", "\(artist) \(track.title)"),
+            ("include", "videos,videos.artists"),
+        ])
+        guard let result = document.primary.first.flatMap(document.resolve) else { return nil }
+        let wantedTitle = MusicVideo.normalized(track.title)
+        let artistIDs = Set(track.artists.map(\.id))
+        for video in document.related(result, "videos") {
+            guard let id = video["id"] as? String,
+                  let attributes = video["attributes"] as? JSONAPIDocument.Object,
+                  let title = attributes["title"] as? String
+            else { continue }
+            let version = (attributes["version"] as? String)?.lowercased() ?? ""
+            if ["audio", "visualizer", "visualiser", "live", "lyric"].contains(where: version.contains) { continue }
+            guard MusicVideo.normalized(title) == wantedTitle else { continue }
+            let videoArtists = Set(document.artistRefs(of: video).map(\.id))
+            guard !videoArtists.isDisjoint(with: artistIDs) else { continue }
+            return MusicVideo(id: id, title: title, duration: TidalAPI.parseISODuration(attributes["duration"] as? String))
+        }
+        return nil
+    }
+
+    /// The HLS playlist of a music video. Its variants list MPEG-TS segments.
+    func musicVideoPlaylist(videoID: String) async throws -> URL {
+        let token = try await auth.validAccessToken()
+        guard let country = auth.session?.countryCode else { throw TidalError.notLoggedIn }
+        let json = try await TidalAPI.get("videoManifests/\(videoID)", token: token, query: [
+            ("countryCode", country), ("uriScheme", "HTTPS"), ("usage", "PLAYBACK"),
+        ])
+        guard let attributes = (json["data"] as? [String: Any])?["attributes"] as? [String: Any],
+              let href = (attributes["link"] as? [String: Any])?["href"] as? String,
+              let url = URL(string: href)
+        else { throw TidalError.unexpected("The video manifest has no playlist.") }
+        return url
+    }
+
     private func get(_ path: String, _ query: [(String, String)], cursor: String? = nil) async throws -> JSONAPIDocument {
         let token = try await auth.validAccessToken()
         guard let country = auth.session?.countryCode else { throw TidalError.notLoggedIn }

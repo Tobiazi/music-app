@@ -1,0 +1,25 @@
+import Foundation
+
+/// The last things the lock screen artwork did, for Settings and for a
+/// recorded session. The lock screen can't be watched from the app, so
+/// this is how a clip that never showed can be traced.
+enum LockArtLog {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var entries: [String] = []
+
+    static func note(_ text: String) {
+        let stamp = Date().formatted(date: .omitted, time: .standard)
+        lock.lock()
+        entries.append("\(stamp) \(text)")
+        if entries.count > 80 { entries.removeFirst(entries.count - 80) }
+        lock.unlock()
+        SessionLog.shared.write("lockart", ["text": text])
+    }
+
+    /// Newest first.
+    static var recent: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.reversed()
+    }
+}

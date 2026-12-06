@@ -21,6 +21,8 @@ final class LyricsController {
     @ObservationIgnored private let player: MusaPlayer
     @ObservationIgnored private let catalog: TidalCatalog
     @ObservationIgnored private let settings: AppSettings
+    @ObservationIgnored private let lockArt: LockScreenArt
+    @ObservationIgnored private let liveActivity: LyricsLiveActivity
     @ObservationIgnored private var cache: [String: Lyrics] = [:]
     @ObservationIgnored private var missing: Set<String> = []
     @ObservationIgnored private var offsets: [String: Double]
@@ -29,10 +31,12 @@ final class LyricsController {
 
     private static let offsetsKey = "lyrics.offsets"
 
-    init(player: MusaPlayer, catalog: TidalCatalog, settings: AppSettings) {
+    init(player: MusaPlayer, catalog: TidalCatalog, settings: AppSettings, lockArt: LockScreenArt, liveActivity: LyricsLiveActivity) {
         self.player = player
         self.catalog = catalog
         self.settings = settings
+        self.lockArt = lockArt
+        self.liveActivity = liveActivity
         offsets = (UserDefaults.standard.dictionary(forKey: Self.offsetsKey) as? [String: Double]) ?? [:]
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -71,6 +75,7 @@ final class LyricsController {
         guard let lyrics, lyrics.isSynced else {
             if currentIndex != nil { currentIndex = nil }
             clearLockScreen()
+            updateLiveActivity(line: nil, next: nil)
             return
         }
         let index = lyrics.lineIndex(at: player.elapsed + offset)
@@ -78,23 +83,45 @@ final class LyricsController {
 
         guard let index else {
             clearLockScreen()
+            updateLiveActivity(line: nil, next: lyrics.lines.first.map { Self.shown($0.text) })
             return
         }
         let text = Self.shown(lyrics.lines[index].text)
+        let next = lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil
+        updateLiveActivity(line: text, next: next)
         switch settings.lockScreenLyrics {
         case .off:
             clearLockScreen()
         case .line:
-            player.setLockScreenLyrics(nil)
+            lockArt.showLyrics(nil, upcoming: nil)
             player.setLockScreenLine(text)
         case .artwork:
             player.setLockScreenLine(nil)
-            let previous = index > 0 ? Self.shown(lyrics.lines[index - 1].text) : nil
-            let next = lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil
-            player.setLockScreenLyrics(LyricArtwork.Content(
-                previous: previous, current: text, next: next, style: settings.lyricArtworkStyle
-            ))
+            lockArt.showLyrics(artworkContent(lyrics, index), upcoming: artworkContent(lyrics, index + 1))
         }
+    }
+
+    /// The lines around `index` for the lock screen's lyric artwork.
+    private func artworkContent(_ lyrics: Lyrics, _ index: Int) -> LyricArtwork.Content? {
+        guard lyrics.lines.indices.contains(index) else { return nil }
+        let line = lyrics.lines[index]
+        return LyricArtwork.Content(
+            previous: index > 0 ? Self.shown(lyrics.lines[index - 1].text) : nil,
+            current: Self.shown(line.text),
+            next: lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil,
+            style: settings.lyricArtworkStyle,
+            lineStart: position(of: line)
+        )
+    }
+
+    private func updateLiveActivity(line: String?, next: String?) {
+        liveActivity.update(
+            enabled: settings.lyricsLiveActivity,
+            track: player.current?.track,
+            line: line,
+            next: next,
+            isPlaying: player.isPlaying
+        )
     }
 
     /// An empty line is a pause in the singing.
@@ -104,7 +131,7 @@ final class LyricsController {
 
     private func clearLockScreen() {
         player.setLockScreenLine(nil)
-        player.setLockScreenLyrics(nil)
+        lockArt.showLyrics(nil, upcoming: nil)
     }
 
     private func trackChanged(to id: String?) {

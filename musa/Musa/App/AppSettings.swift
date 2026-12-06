@@ -150,6 +150,17 @@ final class AppSettings {
         didSet { defaults.set(lockScreenLyrics.rawValue, forKey: Keys.lockScreenLyrics) }
     }
 
+    /// What moves on the lock screen when no lyric clip shows.
+    var lockScreenMotion: LockScreenMotion {
+        didSet { defaults.set(lockScreenMotion.rawValue, forKey: Keys.lockScreenMotion) }
+    }
+
+    /// The line being sung in a Live Activity on the lock screen and in the
+    /// Dynamic Island.
+    var lyricsLiveActivity: Bool {
+        didSet { defaults.set(lyricsLiveActivity, forKey: Keys.lyricsLiveActivity) }
+    }
+
     /// How the lyric artwork looks, when `lockScreenLyrics` is `.artwork`.
     var lyricArtworkStyle: LyricArtworkStyle {
         didSet { defaults.set(lyricArtworkStyle.rawValue, forKey: Keys.lyricArtworkStyle) }
@@ -198,6 +209,8 @@ final class AppSettings {
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let lyricArtworkStyle = "lyrics.artworkStyle"
+        static let lockScreenMotion = "lockScreen.motion"
+        static let lyricsLiveActivity = "lyrics.liveActivity"
         static let downloadQuality = "downloads.quality"
         static let tabHaptics = "haptics.tabs"
         static let spinsMiniCover = "appearance.spinsMiniCover"
@@ -224,6 +237,8 @@ final class AppSettings {
         // Off until chosen in Settings. The on and off switch of 0.4 is ignored.
         lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
         lyricArtworkStyle = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .plain
+        lockScreenMotion = defaults.string(forKey: Keys.lockScreenMotion).flatMap(LockScreenMotion.init) ?? .albumCovers
+        lyricsLiveActivity = defaults.bool(forKey: Keys.lyricsLiveActivity)
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
         crossfadeWithinAlbums = defaults.bool(forKey: Keys.crossfadeWithinAlbums)
         autoplay = defaults.object(forKey: Keys.autoplay) as? Bool ?? true

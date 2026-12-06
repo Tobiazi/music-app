@@ -1,0 +1,63 @@
+name: Musa tests
+
+# Checks in the iOS Simulator what Musa hands to the lock screen: lyric
+# clips in H.264 and Motion JPEG, video covers cropped to 3:4, and music
+# video segments moved from MPEG-TS into mp4.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "musa/Musa/Player/**"
+      - "musa/MusaTests/**"
+      - ".github/workflows/musa-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen and ffmpeg
+        run: brew install xcodegen ffmpeg
+
+      - name: Make an MPEG-TS file like Tidal's music video segments
+        run: |
+          ffmpeg -hide_banner -loglevel error \
+            -f lavfi -i testsrc2=size=1280x720:rate=25 -f lavfi -i sine=frequency=440 -t 6 \
+            -c:v libx264 -profile:v high -bf 2 -g 50 -c:a aac -f mpegts "$RUNNER_TEMP/fixture.ts"
+          ls -l "$RUNNER_TEMP/fixture.ts"
+
+      - name: Boot a simulator
+        run: python3 musa/uitest/simulator.py "iPhone 16,iPhone 15,iPhone 14" >> "$GITHUB_ENV"
+
+      - name: Test
+        working-directory: musa
+        env:
+          TEST_RUNNER_MUSA_TS_FIXTURE: ${{ runner.temp }}/fixture.ts
+        run: |
+          xcodegen generate
+          xcodebuild test \
+            -project Musa.xcodeproj -scheme Musa -configuration Debug \
+            -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+            -only-testing:MusaTests \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E "Test Case|error:|failed|passed|Executed|SKIP" || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/test.log"
+
+      - name: Keep the log
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: musa-tests-log
+          path: ${{ runner.temp }}/test.log
+          retention-days: 7

@@ -74,6 +74,9 @@ final class MusaPlayer {
     /// The artwork with the current lyric lines. Shown in place of the cover.
     @ObservationIgnored private var lyricArtwork: MPMediaItemArtwork?
     @ObservationIgnored private var lyricContent: LyricArtwork.Content?
+    /// The 3:4 moving artwork that fills the lock screen, and its track.
+    @ObservationIgnored private var tallArtwork: MPMediaItemAnimatedArtwork?
+    @ObservationIgnored private var tallArtworkTrackID: String?
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var lastRecoveryAt: Date?
     @ObservationIgnored private var isSeeking = false
@@ -250,17 +253,29 @@ final class MusaPlayer {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
+    /// Sets the moving artwork that fills the lock screen. See `LockScreenArt`.
+    func setTallArtwork(_ artwork: MPMediaItemAnimatedArtwork?, trackID: String?) {
+        if artwork == nil, tallArtwork == nil { return }
+        tallArtwork = artwork
+        tallArtworkTrackID = trackID
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        if let artwork, trackID == queue.current?.track.id {
+            info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = artwork
+        } else {
+            info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
     /// Draws the lyric lines in the chosen style and shows that as the lock
     /// screen artwork. Nil shows the cover again.
     func setLockScreenLyrics(_ content: LyricArtwork.Content?) {
         if content == lyricContent { return }
         lyricContent = content
         if let content, let track = queue.current?.track {
-            // The record turns a little from one line to the next.
-            let angle = CGFloat(Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 8) / 8 * 2 * .pi)
             lyricArtwork = Self.makeLyricArtwork(LyricArtwork.Scene(
                 look: lyricLook ?? .fallback, content: content,
-                title: track.displayTitle, artist: track.artistNames, angle: angle
+                title: track.displayTitle, artist: track.artistNames
             ))
         } else {
             lyricArtwork = nil
@@ -1257,6 +1272,9 @@ final class MusaPlayer {
             info[MPMediaItemPropertyArtwork] = lyricArtwork
         } else if let artwork, artworkTrackID == track.id {
             info[MPMediaItemPropertyArtwork] = artwork
+        }
+        if let tallArtwork, tallArtworkTrackID == track.id {
+            info[MPNowPlayingInfoProperty3x4AnimatedArtwork] = tallArtwork
         }
         if let index = queue.currentIndex {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index

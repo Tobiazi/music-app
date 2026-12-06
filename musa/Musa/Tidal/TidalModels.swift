@@ -364,3 +364,19 @@ struct TrackDetails: Codable, Hashable {
         return "\(name) \(scale.lowercased())"
     }
 }
+
+/// A music video on Tidal.
+struct MusicVideo: Hashable, Codable, Sendable {
+    let id: String
+    let title: String
+    let duration: Double
+
+    /// The title without "(feat. ...)" and punctuation, for matching a track.
+    static func normalized(_ title: String) -> String {
+        var text = title.lowercased()
+        for opener in ["(feat", "[feat", "(with", "(ft.", " feat.", " ft."] {
+            if let range = text.range(of: opener) { text = String(text[..<range.lowerBound]) }
+        }
+        return text.filter { $0.isLetter || $0.isNumber }
+    }
+}
