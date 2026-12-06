@@ -250,6 +250,8 @@ struct StatsWidget: Codable, Identifiable, Hashable {
     var style: ChartStyle
     var option: String?
     var limit: Int?
+    /// The widget's own timespan. Nil follows the page's period.
+    var period: StatsPeriod?
 
     init(_ kind: StatsWidgetKind, style: ChartStyle? = nil, option: String? = nil) {
         self.kind = kind
@@ -330,6 +332,11 @@ final class StatsLayout {
     func setStyle(_ style: ChartStyle, of widget: StatsWidget) {
         guard let index = widgets.firstIndex(where: { $0.id == widget.id }) else { return }
         widgets[index].style = style
+    }
+
+    func setPeriod(_ period: StatsPeriod?, of widget: StatsWidget) {
+        guard let index = widgets.firstIndex(where: { $0.id == widget.id }) else { return }
+        widgets[index].period = period
     }
 
     func move(_ widget: StatsWidget, by offset: Int) {

@@ -43,7 +43,10 @@ struct StatsView: View {
 
     @State private var layout = StatsLayout()
     @State private var results = StatsResults()
-    @State private var period: StatsPeriod = .month
+    /// The page's period, kept between launches. Widgets with their own
+    /// timespan ignore it.
+    @AppStorage("stats.period") private var periodRaw = StatsPeriod.month.rawValue
+    @State private var editsPeriod = false
     /// Goes up after each successful refresh. Widgets load again when it changes.
     @State private var token = 0
     @State private var connectionError: String?
@@ -55,6 +58,13 @@ struct StatsView: View {
     @State private var showsEditor = false
     @State private var editingWidget: StatsWidget?
 
+    private var period: StatsPeriod { StatsPeriod(rawValue: periodRaw) ?? .month }
+
+    /// The page's period for pickers, nil when it isn't one of their choices.
+    private var pageChoice: Binding<StatsPeriod?> {
+        Binding(get: { period }, set: { if let new = $0 { periodRaw = new.rawValue } })
+    }
+
     var body: some View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 22) {
@@ -65,11 +75,32 @@ struct StatsView: View {
                 .padding(.horizontal, 20)
                 .padding(.bottom, -8)
 
-                Picker("Period", selection: $period) {
-                    ForEach(StatsPeriod.allCases) { Text($0.title).tag($0) }
+                HStack(spacing: 10) {
+                    Picker("Period", selection: pageChoice) {
+                        ForEach(StatsPeriod.pageChoices) { Text($0.pageTitle).tag($0 as StatsPeriod?) }
+                    }
+                    .pickerStyle(.segmented)
+                    Menu {
+                        Picker("Period", selection: pageChoice) {
+                            ForEach(StatsPeriod.widgetChoices) { Text($0.title).tag($0 as StatsPeriod?) }
+                        }
+                        Button("Custom…", systemImage: "slider.horizontal.3") { editsPeriod = true }
+                    } label: {
+                        Image(systemName: "calendar")
+                            .font(.body.weight(.semibold))
+                            .frame(width: 34, height: 32)
+                            .menuGlass(in: .circle)
+                    }
+                    .accessibilityLabel("More periods")
                 }
-                .pickerStyle(.segmented)
                 .padding(.horizontal, 20)
+                if !StatsPeriod.pageChoices.contains(period) {
+                    Text("Showing the last \(period.title)")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tint)
+                        .padding(.horizontal, 20)
+                        .padding(.top, -12)
+                }
 
                 if let connectionError {
                     errorCard(connectionError)
@@ -125,7 +156,20 @@ struct StatsView: View {
         // cancelled when the page changes under it, and a cancelled request
         // left the page as it was.
         .refreshable { await refreshDetached() }
-        .onChange(of: period) { _, _ in Task { await refreshDetached() } }
+        .onChange(of: periodRaw) { _, _ in Task { await refreshDetached() } }
+        .sheet(isPresented: $editsPeriod) {
+            NavigationStack {
+                Form {
+                    PeriodFields(period: Binding(get: { period }, set: { periodRaw = $0.rawValue }))
+                }
+                .navigationTitle("Period")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { editsPeriod = false } }
+                }
+            }
+            .presentationDetents([.height(280)])
+        }
         .onChange(of: network.pathChanges) { _, _ in
             if connectionError != nil || isStale(after: 30) { Task { await refreshDetached() } }
         }
@@ -244,13 +288,28 @@ struct WidgetCard: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
 
-    private var loadKey: String { "\(token)|\(period.rawValue)|\(widget.dataKey)" }
+    /// The widget's own timespan, or the page's.
+    private var shownPeriod: StatsPeriod { widget.period ?? period }
+
+    private var loadKey: String { "\(token)|\(shownPeriod.rawValue)|\(widget.dataKey)" }
 
     var body: some View {
         let entry = results.entries[widget.id]
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(widget.kind.title).font(.headline)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(widget.kind.title).font(.headline)
+                    Spacer(minLength: 0)
+                    if let own = widget.period {
+                        Text(own.title)
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tint)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .lineLimit(1)
+                    }
+                }
                 if let detail = entry?.result?.detail, entry?.result?.emptyMessage == nil {
                     Text(detail).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -286,6 +345,11 @@ struct WidgetCard: View {
                 }
                 .pickerStyle(.menu)
             }
+            Picker("Timespan", selection: Binding(get: { widget.period }, set: { layout.setPeriod($0, of: widget) })) {
+                Text("Same as the page").tag(nil as StatsPeriod?)
+                ForEach(periodChoices) { Text($0.title).tag($0 as StatsPeriod?) }
+            }
+            .pickerStyle(.menu)
             if let onEdit {
                 Button("Edit widget", systemImage: "slider.horizontal.3", action: onEdit)
             }
@@ -301,13 +365,20 @@ struct WidgetCard: View {
         let key = loadKey
         guard results.entries[widget.id]?.key != key else { return }
         do {
-            let result = try await StatsLoader(connection: connection).load(widget, period: period)
+            let result = try await StatsLoader(connection: connection).load(widget, period: shownPeriod)
             results.store(result, key: key, for: widget.id)
         } catch {
             // A widget scrolled away mid-load loads again when it comes back.
             guard !PagedLoader<Track>.isCancellation(error) else { return }
             results.fail(error.localizedDescription, key: key, for: widget.id)
         }
+    }
+
+    /// The quick choices, plus the widget's own timespan when it's another one.
+    private var periodChoices: [StatsPeriod] {
+        var choices = StatsPeriod.widgetChoices
+        if let own = widget.period, !choices.contains(own) { choices.insert(own, at: 0) }
+        return choices
     }
 
     private func open(_ entry: StatEntry) {
@@ -353,7 +424,8 @@ struct StatsEditor: View {
                                     .frame(width: 26)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(widget.kind.title)
-                                    Text(widget.style.title).font(.caption).foregroundStyle(.secondary)
+                                    Text([widget.style.title, widget.period?.title].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                         }
@@ -363,7 +435,7 @@ struct StatsEditor: View {
                 } header: {
                     Text("On the page")
                 } footer: {
-                    Text("Tap a widget to pick its chart. Tap Edit to reorder or remove widgets. On the Stats page, touch and hold a widget for the same choices.")
+                    Text("Tap a widget to pick its chart and timespan. Tap Edit to reorder or remove widgets. On the Stats page, touch and hold a widget for the same choices.")
                 }
 
                 ForEach(StatsCategory.allCases) { category in
@@ -455,6 +527,19 @@ struct WidgetEditor: View {
                     .labelsHidden()
                 }
             }
+            Section {
+                Toggle("Same as the page", isOn: Binding(
+                    get: { widget.period == nil },
+                    set: { widget.period = $0 ? nil : (widget.period ?? StatsPeriod(2, .week)) }
+                ))
+                if widget.period != nil {
+                    PeriodFields(period: Binding(get: { widget.period ?? period }, set: { widget.period = $0 }))
+                }
+            } header: {
+                Text("Timespan")
+            } footer: {
+                Text(timespanNote)
+            }
             if !widget.kind.limits.isEmpty {
                 Section("Items") {
                     Picker("Items", selection: $widget.limit) {
@@ -471,5 +556,48 @@ struct WidgetEditor: View {
         }
         .navigationTitle(widget.kind.title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var timespanNote: String {
+        guard let own = widget.period else {
+            let page = period == .all ? "all time" : "the last \(period.title)"
+            return "Follows the period picked at the top of the Stats page, now \(page)."
+        }
+        if own == .all { return "Counts all your plays, whatever the page shows." }
+        return "Counts the last \(own.title), up to today, whatever the page shows."
+    }
+}
+
+/// A number and a unit for a period, such as 3 weeks, or all time.
+struct PeriodFields: View {
+    @Binding var period: StatsPeriod
+
+    var body: some View {
+        Picker("Unit", selection: Binding(
+            get: { period.unit },
+            set: { unit in
+                // Keep the span about as long in the new unit.
+                let days = Double(period.count) * Self.days(period.unit)
+                period = StatsPeriod(Int((days / Self.days(unit)).rounded()), unit)
+            }
+        )) {
+            ForEach(StatsPeriod.Unit.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        if period.unit != .all {
+            Stepper(value: Binding(get: { period.count }, set: { period = StatsPeriod($0, period.unit) }), in: period.unit.range) {
+                Text("Last \(period.title)").monospacedDigit()
+            }
+        }
+    }
+
+    private static func days(_ unit: StatsPeriod.Unit) -> Double {
+        switch unit {
+        case .day: 1
+        case .week: 7
+        case .month: 30.4
+        case .year: 365
+        case .all: 3650
+        }
     }
 }

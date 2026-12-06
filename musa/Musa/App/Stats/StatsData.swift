@@ -1,18 +1,133 @@
 import Foundation
 
-enum StatsPeriod: String, CaseIterable, Identifiable {
-    case week = "7d", month = "30d", quarter = "90d", year = "365d", all
+/// How far back a statistic looks from today: a number of days, weeks,
+/// months or years, or all plays.
+struct StatsPeriod: Hashable, Identifiable, Codable {
+    enum Unit: String, Codable, CaseIterable, Identifiable {
+        case day = "d", week = "w", month = "m", year = "y", all
+
+        var id: String { rawValue }
+
+        var title: String {
+            switch self {
+            case .day: "Days"
+            case .week: "Weeks"
+            case .month: "Months"
+            case .year: "Years"
+            case .all: "All"
+            }
+        }
+
+        var range: ClosedRange<Int> {
+            switch self {
+            case .day: 1...365
+            case .week: 1...52
+            case .month: 1...24
+            case .year: 1...10
+            case .all: 1...1
+            }
+        }
+    }
+
+    var count: Int
+    var unit: Unit
+
+    init(_ count: Int, _ unit: Unit) {
+        self.unit = unit
+        self.count = unit == .all ? 1 : min(max(count, unit.range.lowerBound), unit.range.upperBound)
+    }
+
+    static let week = StatsPeriod(7, .day)
+    static let month = StatsPeriod(30, .day)
+    static let quarter = StatsPeriod(90, .day)
+    static let year = StatsPeriod(365, .day)
+    static let all = StatsPeriod(1, .all)
+
+    /// The choices in the page's segmented control.
+    static let pageChoices: [StatsPeriod] = [.week, .month, .quarter, .year, .all]
+    /// Quick choices in a widget's menu.
+    static let widgetChoices: [StatsPeriod] = [
+        StatsPeriod(1, .week), StatsPeriod(2, .week), StatsPeriod(3, .week), StatsPeriod(4, .week),
+        StatsPeriod(3, .month), StatsPeriod(6, .month), StatsPeriod(1, .year), .all,
+    ]
 
     var id: String { rawValue }
 
-    var title: String {
+    /// "30d", "2w", "6m", "1y" or "all".
+    var rawValue: String { unit == .all ? "all" : "\(count)\(unit.rawValue)" }
+
+    init?(rawValue: String) {
+        if rawValue == "all" {
+            self = .all
+            return
+        }
+        guard let last = rawValue.last, let unit = Unit(rawValue: String(last)), unit != .all,
+              let count = Int(rawValue.dropLast()), unit.range.contains(count)
+        else { return nil }
+        self.init(count, unit)
+    }
+
+    init(from decoder: Decoder) throws {
+        let text = try decoder.singleValueContainer().decode(String.self)
+        guard let period = StatsPeriod(rawValue: text) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Unknown period \(text)"))
+        }
+        self = period
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    /// The short title in the page's segmented control.
+    var pageTitle: String {
         switch self {
         case .week: "Week"
         case .month: "Month"
         case .quarter: "3 months"
         case .year: "Year"
         case .all: "All"
+        default: title
         }
+    }
+
+    /// "2 weeks", "30 days" or "All time".
+    var title: String {
+        switch unit {
+        case .day: count == 1 ? "1 day" : "\(count) days"
+        case .week: count == 1 ? "1 week" : "\(count) weeks"
+        case .month: count == 1 ? "1 month" : "\(count) months"
+        case .year: count == 1 ? "1 year" : "\(count) years"
+        case .all: "All time"
+        }
+    }
+
+    /// The query for musa-stats. It names 7d, 30d, 90d, 365d and all itself;
+    /// other spans go as a from and to date, both inclusive.
+    func queryItems(today: Date = .now, calendar: Calendar = .current) -> [URLQueryItem] {
+        if self == .all || (unit == .day && [7, 30, 90, 365].contains(count)) {
+            return [URLQueryItem(name: "period", value: rawValue)]
+        }
+        let component: Calendar.Component
+        var amount = count
+        switch unit {
+        case .day: component = .day
+        case .week:
+            component = .day
+            amount = count * 7
+        case .month: component = .month
+        case .year, .all: component = .year
+        }
+        let back = calendar.date(byAdding: component, value: -amount, to: today) ?? today
+        let from = calendar.date(byAdding: .day, value: 1, to: back) ?? back
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return [URLQueryItem(name: "from", value: formatter.string(from: from)),
+                URLQueryItem(name: "to", value: formatter.string(from: today))]
     }
 }
 
@@ -160,7 +275,7 @@ struct StatsLoader {
     }
 
     private func fetch(_ name: String, _ period: StatsPeriod, _ params: [String: String] = [:]) async throws -> JSON {
-        var query = [URLQueryItem(name: "period", value: period.rawValue)]
+        var query = period.queryItems()
         query += params.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
         let data = try await connection.data("api/stats/\(name)", query: query)
         guard let json = try JSONSerialization.jsonObject(with: data) as? JSON else {
@@ -336,7 +451,7 @@ struct StatsLoader {
     }
 
     private func trends(_ period: StatsPeriod, group: String, rising: Bool, limit: Int) async throws -> StatResult {
-        guard period != .all else {
+        guard period.unit != .all else {
             return StatResult(content: .entries([], ordered: false), emptyMessage: "Pick a shorter period to compare it with the one before.")
         }
         let rows = try await fetch("trends", period, ["group": group, "direction": rising ? "rising" : "falling", "limit": "\(limit)"]).list("items")
@@ -398,7 +513,7 @@ struct StatsLoader {
     }
 
     private func genreTrends(_ period: StatsPeriod, rising: Bool, limit: Int) async throws -> StatResult {
-        guard period != .all else {
+        guard period.unit != .all else {
             return StatResult(content: .entries([], ordered: false), emptyMessage: "Pick a shorter period to compare it with the one before.")
         }
         let rows = try await fetch("genre-trends", period, ["direction": rising ? "rising" : "falling", "limit": "\(limit)"]).list("items")
