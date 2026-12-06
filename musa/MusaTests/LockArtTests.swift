@@ -39,7 +39,8 @@ final class LockArtTests: XCTestCase {
         let asset = AVURLAsset(url: url)
         let duration = try await asset.load(.duration).seconds
         XCTAssertEqual(duration, seconds, accuracy: 0.25, "duration of \(url.lastPathComponent)", file: file, line: line)
-        let track = try await XCTUnwrap(asset.loadTracks(withMediaType: .video).first, file: file, line: line)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first, file: file, line: line)
         let size = try await track.load(.naturalSize)
         XCTAssertEqual(size.width, width, accuracy: 2, file: file, line: line)
         XCTAssertEqual(size.height, height, accuracy: 2, file: file, line: line)
