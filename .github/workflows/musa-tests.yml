@@ -45,6 +45,7 @@ jobs:
         working-directory: musa
         env:
           TEST_RUNNER_MUSA_TS_FIXTURE: ${{ runner.temp }}/fixture.ts
+          TEST_RUNNER_MUSA_FRAMES_DIR: ${{ runner.temp }}/frames
         run: |
           xcodegen generate
           xcodebuild test \
@@ -53,6 +54,14 @@ jobs:
             -only-testing:MusaTests \
             CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/test.log" | grep -E "Test Case|error:|failed|passed|Executed|SKIP" || true
           grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/test.log"
+
+      - name: Keep the frames
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: lyric-frames
+          path: ${{ runner.temp }}/frames
+          retention-days: 7
 
       - name: Keep the log
         if: always()

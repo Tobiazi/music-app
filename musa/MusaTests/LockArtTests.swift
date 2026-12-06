@@ -58,6 +58,33 @@ final class LockArtTests: XCTestCase {
         }
     }
 
+    /// Saves three frames of each style, cut to what a phone shows, for a
+    /// person to look at. The workflow passes the folder in MUSA_FRAMES_DIR.
+    func testSaveFramesToLookAt() throws {
+        guard let path = ProcessInfo.processInfo.environment["MUSA_FRAMES_DIR"] else {
+            throw XCTSkip("MUSA_FRAMES_DIR isn't set")
+        }
+        let output = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        for style in LyricArtworkStyle.allCases {
+            let prepared = LyricArtwork.prepare(scene(style), canvas: CGRect(origin: .zero, size: LyricArtwork.clipSize), tall: true)
+            let visible = prepared.stage.visible
+            let sheet = LyricArtwork.image(size: CGSize(width: visible.width * 3 + 40, height: visible.height)) { context in
+                for (index, offset) in [0.0, style.loopSeconds / 3, style.loopSeconds * 2 / 3].enumerated() {
+                    let frame = LyricArtwork.image(size: LyricArtwork.clipSize) { inner in
+                        LyricArtwork.drawFrame(prepared, time: 47.3 + offset, inner.cgContext)
+                    }
+                    let x = CGFloat(index) * (visible.width + 20) - visible.minX
+                    context.cgContext.saveGState()
+                    context.cgContext.clip(to: CGRect(x: CGFloat(index) * (visible.width + 20), y: 0, width: visible.width, height: visible.height))
+                    frame.draw(at: CGPoint(x: x, y: 0))
+                    context.cgContext.restoreGState()
+                }
+            }
+            try XCTUnwrap(sheet.pngData()).write(to: output.appendingPathComponent("\(style.rawValue).png"))
+        }
+    }
+
     func testEveryStyleLoopsInWholeFrames() {
         for style in LyricArtworkStyle.allCases {
             let frames = style.loopSeconds * Double(style.framesPerSecond)
