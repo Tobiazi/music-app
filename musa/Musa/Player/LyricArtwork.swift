@@ -1,3 +1,4 @@
+import CoreImage
 import UIKit
 
 /// How the lyric artwork on the lock screen looks.
@@ -81,7 +82,8 @@ enum LyricArtwork {
         /// The cover's main colours, strongest first. At least one.
         var palette: [UIColor]
         var cover: UIImage?
-        /// The cover at 24 pixels, which drawn large looks blurred.
+        /// The cover at 48 pixels with a Gaussian blur, which drawn large
+        /// keeps only soft patches of colour.
         var blurred: UIImage?
 
         static let fallback = Look(
@@ -122,8 +124,16 @@ enum LyricArtwork {
         let color = palette.first ?? Look.fallback.color
         var blurred: UIImage?
         if let image = cover.cgImage {
-            blurred = Self.image(size: CGSize(width: 24, height: 24)) { _ in
-                UIImage(cgImage: image).draw(in: CGRect(x: 0, y: 0, width: 24, height: 24))
+            let small = Self.image(size: CGSize(width: 48, height: 48)) { _ in
+                UIImage(cgImage: image).draw(in: CGRect(x: 0, y: 0, width: 48, height: 48))
+            }
+            blurred = small
+            if let input = small.cgImage.map(CIImage.init(cgImage:)),
+               let output = CIFilter(name: "CIGaussianBlur", parameters: [
+                   kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: 6,
+               ])?.outputImage,
+               let soft = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(output, from: input.extent) {
+                blurred = UIImage(cgImage: soft)
             }
         }
         return Look(color: color, palette: palette.isEmpty ? Look.fallback.palette : palette, cover: cover, blurred: blurred)
@@ -352,7 +362,8 @@ enum LyricArtwork {
                 UIBezierPath(roundedRect: body, cornerRadius: width * 0.04).fill()
                 cg.restoreGState()
                 // The paper label with the line on it.
-                let label = CGRect(x: body.minX + width * 0.06, y: body.minY + height * 0.07, width: width * 0.88, height: height * 0.62)
+                // The label reaches below the reel window, as on a real tape.
+                let label = CGRect(x: body.minX + width * 0.06, y: body.minY + height * 0.07, width: width * 0.88, height: height * 0.72)
                 UIColor(red: 0.96, green: 0.93, blue: 0.84, alpha: 1).setFill()
                 UIBezierPath(roundedRect: label, cornerRadius: width * 0.02).fill()
                 adjusted(look.palette.first ?? look.color, brightness: 2.2, saturation: 1.2).setFill()
@@ -367,6 +378,19 @@ enum LyricArtwork {
                 }
                 let lineHeight = min(Self.height(of: line, width: text.width), text.height)
                 draw(line, in: CGRect(x: text.minX, y: text.midY - lineHeight / 2, width: text.width, height: lineHeight))
+                // The raised part at the bottom, where the tape meets the head.
+                let foot = UIBezierPath()
+                foot.move(to: CGPoint(x: body.minX + width * 0.2, y: body.maxY))
+                foot.addLine(to: CGPoint(x: body.minX + width * 0.25, y: body.minY + height * 0.84))
+                foot.addLine(to: CGPoint(x: body.maxX - width * 0.25, y: body.minY + height * 0.84))
+                foot.addLine(to: CGPoint(x: body.maxX - width * 0.2, y: body.maxY))
+                foot.close()
+                UIColor(white: 0.19, alpha: 1).setFill()
+                foot.fill()
+                UIColor(white: 0.06, alpha: 1).setFill()
+                for x in [0.36, 0.64] {
+                    cg.fillEllipse(in: circle(CGPoint(x: body.minX + width * x, y: body.minY + height * 0.92), width * 0.02))
+                }
                 // Screws.
                 UIColor(white: 0.3, alpha: 1).setFill()
                 for corner in [CGPoint(x: body.minX + width * 0.03, y: body.minY + height * 0.05),
