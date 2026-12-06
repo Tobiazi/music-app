@@ -74,6 +74,25 @@ enum TabHaptics: String, CaseIterable, Identifiable {
     }
 }
 
+/// Evening out the loudness of tracks with Tidal's ReplayGain values.
+enum VolumeLevelling: String, CaseIterable, Identifiable {
+    case off
+    /// The album's value while playing an album, so its quiet and loud
+    /// tracks keep their difference. The track's own value otherwise.
+    case automatic
+    case track
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .automatic: "Automatic"
+        case .track: "Every track"
+        }
+    }
+}
+
 /// User settings, stored in UserDefaults.
 @MainActor
 @Observable
@@ -141,6 +160,15 @@ final class AppSettings {
         didSet { defaults.set(crossfadeWithinAlbums, forKey: Keys.crossfadeWithinAlbums) }
     }
 
+    /// When the queue runs out, similar tracks keep playing.
+    var autoplay: Bool {
+        didSet { defaults.set(autoplay, forKey: Keys.autoplay) }
+    }
+
+    var volumeLevelling: VolumeLevelling {
+        didSet { defaults.set(volumeLevelling.rawValue, forKey: Keys.volumeLevelling) }
+    }
+
     /// Artists with an override, keyed by Tidal artist id. Artists that follow
     /// the overall switch aren't stored.
     private(set) var artistOverrides: [String: StoredOverride] {
@@ -170,6 +198,8 @@ final class AppSettings {
         static let downloadsOnMobileData = "downloads.mobileData"
         static let crossfadeSeconds = "playback.crossfadeSeconds"
         static let crossfadeWithinAlbums = "playback.crossfadeWithinAlbums"
+        static let autoplay = "playback.autoplay"
+        static let volumeLevelling = "playback.volumeLevelling"
     }
 
     init() {
@@ -189,6 +219,8 @@ final class AppSettings {
         lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)
         crossfadeWithinAlbums = defaults.bool(forKey: Keys.crossfadeWithinAlbums)
+        autoplay = defaults.object(forKey: Keys.autoplay) as? Bool ?? true
+        volumeLevelling = defaults.string(forKey: Keys.volumeLevelling).flatMap(VolumeLevelling.init) ?? .automatic
         if let data = defaults.data(forKey: Keys.artistOverrides),
            let stored = try? JSONDecoder().decode([String: StoredOverride].self, from: data) {
             artistOverrides = stored

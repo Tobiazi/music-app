@@ -12,6 +12,8 @@ enum Route: Hashable {
     case playlists
     case updates
     case downloads
+    case recentlyPlayed
+    case browseModule(BrowseModuleRef)
 }
 
 /// The tabs, in the order of the tab bar. The app opens on Home, the first tab.
@@ -59,6 +61,11 @@ final class AppNavigation {
     var searchPath: [Route] = []
     var showsNowPlaying = false
     var addToPlaylist: AddToPlaylistRequest?
+    /// The track whose credits sheet shows.
+    var credits: Track?
+    /// The page whose tracks are being selected. The dock shows the
+    /// selection's actions in place of the mini player meanwhile.
+    var activeSelection: TrackSelection?
 
     /// Tabs whose first screen is showing. Swiping between tabs only works there,
     /// so it doesn't fight the back swipe or the rows' swipe actions.
@@ -171,6 +178,8 @@ extension View {
             case .playlists: PlaylistsView()
             case .updates: UpdatesView()
             case .downloads: DownloadsView()
+            case .recentlyPlayed: RecentlyPlayedView()
+            case let .browseModule(module): BrowseModuleView(module: module)
             }
         }
     }
@@ -190,6 +199,105 @@ private struct TabRootModifier: ViewModifier {
         content
             .onAppear { navigation.visibleRoots.insert(tab) }
             .onDisappear { navigation.visibleRoots.remove(tab) }
+    }
+}
+
+// MARK: - Tidal links
+
+/// A link to something in Tidal, such as https://tidal.com/browse/album/123,
+/// listen.tidal.com/track/456, or musa://playlist/abc. `musa://open?url=`
+/// wraps any of these, for a shortcut in the share sheet.
+enum TidalLink: Equatable {
+    case track(String)
+    case album(String)
+    case artist(String)
+    case playlist(String)
+    case mix(String)
+    /// A link.tidal.com short link, which redirects to one of the others.
+    case short(URL)
+
+    init?(url: URL) {
+        guard let link = Self.parse(url) else { return nil }
+        self = link
+    }
+
+    /// Finds a link in typed or pasted text.
+    init?(text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.contains("tidal.com") || trimmed.hasPrefix("musa://") else { return nil }
+        let candidate = trimmed.hasPrefix("http") || trimmed.hasPrefix("musa://") ? trimmed : "https://" + trimmed
+        guard let url = URL(string: candidate), let link = Self.parse(url) else { return nil }
+        self = link
+    }
+
+    private static func parse(_ url: URL) -> TidalLink? {
+        if url.scheme == "musa", url.host == "open",
+           let inner = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+               .queryItems?.first(where: { $0.name == "url" })?.value,
+           let innerURL = URL(string: inner) {
+            return parse(innerURL)
+        }
+        let host = url.host?.lowercased() ?? ""
+        var parts = url.pathComponents.filter { $0 != "/" }
+        if url.scheme == "musa" {
+            // musa://album/123: the kind is the host.
+            parts.insert(host, at: 0)
+        } else {
+            guard host == "tidal.com" || host.hasSuffix(".tidal.com") else { return nil }
+            if host == "link.tidal.com" { return .short(url) }
+        }
+        // tidal.com/browse/album/123 and tidal.com/album/123/u both occur.
+        parts.removeAll { $0 == "browse" }
+        for (index, part) in parts.enumerated() where index + 1 < parts.count {
+            let id = parts[index + 1]
+            switch part.lowercased() {
+            case "track": return .track(id)
+            case "album": return .album(id)
+            case "artist": return .artist(id)
+            case "playlist": return .playlist(id)
+            case "mix": return .mix(id)
+            default: continue
+            }
+        }
+        return nil
+    }
+}
+
+extension AppNavigation {
+    /// Opens a Tidal link: a page for albums, artists and playlists, and
+    /// plays a track.
+    func open(_ link: TidalLink, catalog: TidalCatalog, player: MusaPlayer) async {
+        do {
+            switch link {
+            case let .track(id):
+                let track = try await catalog.track(id: id)
+                player.play([track], context: PlayContext(kind: .queue, id: nil, name: "Shared link"))
+                showsNowPlaying = true
+            case let .album(id):
+                let album = try await catalog.album(id: id)
+                open(Route.album(album.ref))
+            case let .artist(id):
+                let artist = try await catalog.artist(id: id)
+                open(Route.artist(artist.ref))
+            case let .playlist(id):
+                let playlist = try await catalog.playlist(id: id)
+                open(Route.playlist(playlist))
+            case .mix:
+                showToast("Musa can't open Tidal mix links.")
+            case let .short(url):
+                // The short link redirects to the real one.
+                var request = URLRequest(url: url)
+                request.httpMethod = "HEAD"
+                let (_, response) = try await URLSession.shared.data(for: request)
+                if let final = response.url, final != url, let resolved = TidalLink(url: final) {
+                    await open(resolved, catalog: catalog, player: player)
+                } else {
+                    showToast("Musa couldn't read that link.")
+                }
+            }
+        } catch {
+            showToast("Couldn't open the link: \(error.localizedDescription)")
+        }
     }
 }
 

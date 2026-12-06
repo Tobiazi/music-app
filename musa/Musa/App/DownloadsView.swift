@@ -147,6 +147,8 @@ struct DownloadsView: View {
                 id: collection.itemID, name: collection.name, description: nil, cover: collection.cover,
                 numberOfItems: collection.trackIDs.count, duration: 0, playlistType: nil
             ))
+        case .liked:
+            .favoriteTracks
         }
     }
 
@@ -154,7 +156,15 @@ struct DownloadsView: View {
         let progress = downloads.progress(of: collection)
         let bytes = collection.trackIDs.reduce(Int64(0)) { $0 + (downloads.tracks[$1]?.bytes ?? 0) }
         return HStack(spacing: 12) {
-            ArtworkView(url: collection.cover?.url(width: 160), size: 52)
+            if collection.kind == .liked {
+                Image(systemName: "heart.fill")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .frame(width: 52, height: 52)
+                    .background(.tint, in: RoundedRectangle(cornerRadius: 6))
+            } else {
+                ArtworkView(url: collection.cover?.url(width: 160), size: 52)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(collection.name).lineLimit(1)
                 Text(subtitle(collection, progress: progress, bytes: bytes))
@@ -166,7 +176,11 @@ struct DownloadsView: View {
     }
 
     private func subtitle(_ collection: DownloadedCollection, progress: (done: Int, total: Int), bytes: Int64) -> String {
-        let kind = collection.kind == .album ? "Album" : "Playlist"
+        let kind = switch collection.kind {
+        case .album: "Album"
+        case .playlist: "Playlist"
+        case .liked: "Liked tracks"
+        }
         let size = ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
         if progress.done < progress.total {
             return "\(kind) · \(progress.done) of \(progress.total) tracks · \(size)"

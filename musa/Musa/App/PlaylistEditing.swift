@@ -119,6 +119,7 @@ struct EditPlaylistView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name: String
     @State private var description: String
+    @State private var isPublic: Bool
     @State private var items: [PlaylistItem] = []
     @State private var isLoading = true
     @State private var isSaving = false
@@ -128,15 +129,23 @@ struct EditPlaylistView: View {
         self.playlist = playlist
         _name = State(initialValue: playlist.name)
         _description = State(initialValue: playlist.description ?? "")
+        _isPublic = State(initialValue: playlist.isPublic)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Details") {
+                Section {
                     TextField("Name", text: $name)
                     TextField("Description", text: $description, axis: .vertical)
                         .lineLimit(1...4)
+                    Toggle("Public", isOn: $isPublic)
+                } header: {
+                    Text("Details")
+                } footer: {
+                    Text(isPublic
+                        ? "Anyone can find the playlist on Tidal and see it on your profile."
+                        : "Only people with the link can open the playlist.")
                 }
                 Section {
                     ForEach(items) { item in
@@ -181,7 +190,7 @@ struct EditPlaylistView: View {
     }
 
     private var detailsChanged: Bool {
-        name != playlist.name || description != (playlist.description ?? "")
+        name != playlist.name || description != (playlist.description ?? "") || isPublic != playlist.isPublic
     }
 
     private func load() async {
@@ -230,7 +239,10 @@ struct EditPlaylistView: View {
     private func saveDetails() async {
         isSaving = true
         do {
-            try await catalog.renamePlaylist(id: playlist.id, name: name.trimmingCharacters(in: .whitespaces), description: description)
+            try await catalog.renamePlaylist(
+                id: playlist.id, name: name.trimmingCharacters(in: .whitespaces), description: description,
+                isPublic: isPublic != playlist.isPublic ? isPublic : nil
+            )
             error = nil
         } catch {
             self.error = "Tidal didn't save the details: \(error.localizedDescription)"

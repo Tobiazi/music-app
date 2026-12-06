@@ -64,25 +64,25 @@ final class TidalCatalog {
 
     // MARK: - Favorites
 
-    func favoriteTracks(cursor: String?) async throws -> Page<Track> {
+    func favoriteTracks(cursor: String?, sort: TrackSort = .recent) async throws -> Page<Track> {
         let document = try await get("userCollectionTracks/me/relationships/items", [
-            ("include", Include.trackDetails), ("sort", "-addedAt"),
+            ("include", Include.trackDetails), ("sort", sort.rawValue),
         ], cursor: cursor)
         let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
         return Page(items: tracks, nextCursor: document.nextCursor)
     }
 
-    func favoriteAlbums(cursor: String?) async throws -> Page<Album> {
+    func favoriteAlbums(cursor: String?, sort: AlbumSort = .recent) async throws -> Page<Album> {
         let document = try await get("userCollectionAlbums/me/relationships/items", [
-            ("include", "items,items.artists,items.coverArt"), ("sort", "-addedAt"),
+            ("include", "items,items.artists,items.coverArt"), ("sort", sort.rawValue),
         ], cursor: cursor)
         let albums = document.primaryResources(ofType: "albums").compactMap { document.album($0.resource) }
         return Page(items: albums, nextCursor: document.nextCursor)
     }
 
-    func favoriteArtists(cursor: String?) async throws -> Page<Artist> {
+    func favoriteArtists(cursor: String?, sort: ArtistSort = .recent) async throws -> Page<Artist> {
         let document = try await get("userCollectionArtists/me/relationships/items", [
-            ("include", "items,items.profileArt"), ("sort", "-addedAt"),
+            ("include", "items,items.profileArt"), ("sort", sort.rawValue),
         ], cursor: cursor)
         let artists = document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource) }
         return Page(items: artists, nextCursor: document.nextCursor)
@@ -103,9 +103,9 @@ final class TidalCatalog {
 
     /// Playlists in the user's collection. Tidal lists the user's own
     /// playlists here too, next to the favorited ones.
-    func collectionPlaylists(cursor: String?) async throws -> Page<Playlist> {
+    func collectionPlaylists(cursor: String?, sort: PlaylistSort = .recent) async throws -> Page<Playlist> {
         let document = try await get("userCollectionPlaylists/me/relationships/items", [
-            ("include", "items,items.coverArt"), ("sort", "-addedAt"),
+            ("include", "items,items.coverArt"), ("sort", sort.rawValue),
         ], cursor: cursor)
         let playlists = document.primaryResources(ofType: "playlists").compactMap { document.playlist($0.resource) }
         return Page(items: playlists, nextCursor: document.nextCursor)
@@ -204,6 +204,15 @@ final class TidalCatalog {
         return album
     }
 
+    /// Albums that Tidal finds similar, for "You may also like".
+    func similarAlbums(id: String) async throws -> [Album] {
+        let document = try await get("albums/\(id)", [
+            ("include", "similarAlbums,similarAlbums.coverArt,similarAlbums.artists"),
+        ])
+        guard let root = document.primary.first else { return [] }
+        return document.related(root, "similarAlbums").compactMap { document.album($0) }
+    }
+
     func albumTracks(album: AlbumRef, cursor: String?) async throws -> Page<Track> {
         let document = try await get("albums/\(album.id)/relationships/items", [
             ("include", "items,items.artists"),
@@ -220,6 +229,55 @@ final class TidalCatalog {
             throw TidalError.unexpected("Unexpected artist response.")
         }
         return artist
+    }
+
+    /// The biography and similar artists, in one request.
+    func artistExtras(id: String) async throws -> ArtistExtras {
+        let document = try await get("artists/\(id)", [
+            ("include", "biography,similarArtists,similarArtists.profileArt"),
+        ])
+        guard let root = document.primary.first else { return ArtistExtras() }
+        let text = (document.related(root, "biography").first?["attributes"] as? [String: Any])?["text"] as? String
+        return ArtistExtras(
+            biography: text.map(Self.plainBiography).flatMap { $0.isEmpty ? nil : $0 },
+            similarArtists: document.related(root, "similarArtists").compactMap { document.artist($0) }
+        )
+    }
+
+    /// Tidal's biographies have <br/> line breaks and [wimpLink] tags around
+    /// names. Keeps the names and the paragraphs.
+    nonisolated static func plainBiography(_ text: String) -> String {
+        var result = text.replacingOccurrences(of: "<br */?>", with: "\n", options: [.regularExpression, .caseInsensitive])
+        for pattern in ["\\[/?wimpLink[^\\]]*\\]", "<[^>]+>"] {
+            result = result.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
+        }
+        result = result.replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+        result = result.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return result.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Everyone credited on a track, in Tidal's order.
+    func credits(trackID: String) async throws -> [Credit] {
+        var credits: [Credit] = []
+        var cursor: String?
+        for _ in 0..<10 {
+            let document = try await get("tracks/\(trackID)/relationships/credits", [
+                ("include", "credits,credits.artist"),
+            ], cursor: cursor)
+            for (resource, _) in document.primaryResources(ofType: "credits") {
+                guard let id = resource["id"] as? String,
+                      let attributes = resource["attributes"] as? [String: Any],
+                      let name = attributes["name"] as? String
+                else { continue }
+                let artist = document.related(resource, "artist").first.flatMap { document.artist($0)?.ref }
+                credits.append(Credit(id: id, name: name, role: attributes["role"] as? String ?? "Other", artist: artist))
+            }
+            guard let next = document.nextCursor else { break }
+            cursor = next
+        }
+        return credits
     }
 
     /// The artist's tracks, most popular first. FINGERPRINT folds duplicate releases into one.
@@ -315,14 +373,62 @@ final class TidalCatalog {
         )
     }
 
-    // MARK: - Liked tracks
+    // MARK: - Browse
 
-    /// Every liked track id, read page by page without track details.
-    func likedTrackIDs() async throws -> Set<String> {
+    /// Tidal asks for an app version with these pages. Any recent one works.
+    private static let pageClient: [(String, String)] = [
+        ("deviceType", "PHONE"), ("systemType", "IOS"), ("clientVersion", "2.170.0"), ("locale", "en-US"),
+    ]
+
+    enum BrowsePage: String {
+        /// "For you": essentials, recommended new tracks.
+        case forYou = "HOME_STATIC"
+        /// "Staff picks": playlists and tracks Tidal's editors chose.
+        case staffPicks = "HOME_EDITORIAL"
+    }
+
+    /// The sections of one of Tidal's home pages, each with its first items.
+    func browse(_ page: BrowsePage) async throws -> [BrowseModule] {
+        let document = try await get("dynamicPages", Self.pageClient + [
+            ("filter[pageType]", page.rawValue),
+            ("filter[subject]", "users:me"),
+            ("include", "modules,modules.items,modules.items.coverArt,modules.items.artists,modules.items.albums.coverArt,modules.items.profileArt"),
+        ])
+        guard let root = document.primary.first else { return [] }
+        return document.related(root, "modules").compactMap { module -> BrowseModule? in
+            guard let id = module["id"] as? String else { return nil }
+            let attributes = module["attributes"] as? [String: Any] ?? [:]
+            let items = document.related(module, "items").compactMap { document.browseItem($0) }
+            guard !items.isEmpty else { return nil }
+            let links = ((module["relationships"] as? [String: Any])?["items"] as? [String: Any])?["links"] as? [String: Any]
+            let next = (links?["meta"] as? [String: Any])?["nextCursor"] as? String
+            return BrowseModule(
+                id: id,
+                title: (attributes["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Picked for you",
+                layout: attributes["previewLayout"] as? String ?? "GRID",
+                items: items,
+                nextCursor: next
+            )
+        }
+    }
+
+    /// More items of a Browse section, for its own page.
+    func browseItems(module id: String, cursor: String?) async throws -> Page<BrowseItem> {
+        let document = try await get("dynamicModules/\(id)/relationships/items", Self.pageClient + [
+            ("include", "items,items.coverArt,items.artists,items.albums.coverArt,items.profileArt"),
+        ], cursor: cursor)
+        let items = document.primary.compactMap { document.resolve($0).flatMap(document.browseItem) }
+        return Page(items: items, nextCursor: document.nextCursor)
+    }
+
+    // MARK: - Collection
+
+    /// Every id in one of the user's collections, read page by page without details.
+    private func collectionIDs(_ collection: String) async throws -> Set<String> {
         var ids = Set<String>()
         var cursor: String?
         for _ in 0..<200 {
-            let document = try await get("userCollectionTracks/me/relationships/items", [], cursor: cursor)
+            let document = try await get("\(collection)/me/relationships/items", [], cursor: cursor)
             for resource in document.primary {
                 if let id = resource["id"] as? String { ids.insert(id) }
             }
@@ -330,6 +436,41 @@ final class TidalCatalog {
             cursor = next
         }
         return ids
+    }
+
+    func likedTrackIDs() async throws -> Set<String> {
+        try await collectionIDs("userCollectionTracks")
+    }
+
+    func savedAlbumIDs() async throws -> Set<String> {
+        try await collectionIDs("userCollectionAlbums")
+    }
+
+    /// Saved playlists. Tidal lists the user's own playlists here too.
+    func savedPlaylistIDs() async throws -> Set<String> {
+        try await collectionIDs("userCollectionPlaylists")
+    }
+
+    /// Adds an album to the library, or removes it.
+    func setSaved(_ saved: Bool, albumID: String) async throws {
+        let token = try await auth.validAccessToken()
+        try await TidalAPI.send(
+            saved ? "POST" : "DELETE",
+            "userCollectionAlbums/me/relationships/items",
+            token: token,
+            body: ["data": [["id": albumID, "type": "albums"]]]
+        )
+    }
+
+    /// Adds someone else's playlist to the library, or removes it.
+    func setSaved(_ saved: Bool, playlistID: String) async throws {
+        let token = try await auth.validAccessToken()
+        try await TidalAPI.send(
+            saved ? "POST" : "DELETE",
+            "userCollectionPlaylists/me/relationships/items",
+            token: token,
+            body: ["data": [["id": playlistID, "type": "playlists"]]]
+        )
     }
 
     func setLiked(_ liked: Bool, trackID: String) async throws {
@@ -384,10 +525,12 @@ final class TidalCatalog {
         throw TidalError.unexpected("Tidal created the playlist but sent no playlist back.")
     }
 
-    func renamePlaylist(id: String, name: String, description: String?) async throws {
+    /// Changes the name and description, and with `isPublic` who can find it.
+    func renamePlaylist(id: String, name: String, description: String?, isPublic: Bool? = nil) async throws {
         let token = try await auth.validAccessToken()
         var attributes: [String: Any] = ["name": name]
         attributes["description"] = description ?? ""
+        if let isPublic { attributes["accessType"] = isPublic ? "PUBLIC" : "UNLISTED" }
         try await TidalAPI.send(
             "PATCH", "playlists/\(id)", token: token,
             body: ["data": ["id": id, "type": "playlists", "attributes": attributes]]

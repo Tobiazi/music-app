@@ -24,6 +24,8 @@ struct HomeView: View {
                 RootHeader(title: greeting)
                     .padding(.horizontal, 20)
                     .padding(.bottom, -16)
+                OfflineBanner()
+                    .padding(.horizontal, 20)
                 LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(gridItems) { item in
                         NavigationLink(value: item.route) {
@@ -93,7 +95,10 @@ struct HomeView: View {
             }
         }
         .task {
-            if !hasLoaded { await load() }
+            if !hasLoaded {
+                showSaved()
+                await load()
+            }
             await updates.refreshIfStale()
         }
         .refreshable { await load() }
@@ -138,6 +143,27 @@ struct HomeView: View {
         return "\(time), \(name)"
     }
 
+    /// What Home showed last time, so it opens at once and offline.
+    private struct Saved: Codable {
+        var dailyMixes: [Playlist]
+        var madeForYou: [Playlist]
+        var albums: [Album]
+        var playlists: [Playlist]
+        var artists: [Artist]
+    }
+
+    private static let cacheKey = "home"
+
+    private func showSaved() {
+        guard let saved = DiskCache.load(Saved.self, key: Self.cacheKey) else { return }
+        dailyMixes = saved.dailyMixes
+        madeForYou = saved.madeForYou
+        albums = saved.albums
+        playlists = saved.playlists
+        artists = saved.artists
+    }
+
+    /// Loads every section. A section that fails keeps what it showed.
     private func load() async {
         error = nil
         async let daily = try? catalog.mixes(.daily)
@@ -147,13 +173,26 @@ struct HomeView: View {
         async let collection = try? catalog.collectionPlaylists(cursor: nil)
         async let likedArtists = try? catalog.favoriteArtists(cursor: nil)
 
-        dailyMixes = await daily ?? []
-        madeForYou = (await discovery ?? []) + (await newReleases ?? [])
-        albums = Array((await likedAlbums)?.items.prefix(12) ?? [])
-        playlists = (await collection)?.items ?? []
-        artists = Array((await likedArtists)?.items.prefix(12) ?? [])
+        let loadedDaily = await daily
+        let loadedDiscovery = await discovery
+        let loadedNewReleases = await newReleases
+        let loadedAlbums = await likedAlbums
+        let loadedPlaylists = await collection
+        let loadedArtists = await likedArtists
 
-        if dailyMixes.isEmpty, madeForYou.isEmpty, albums.isEmpty, playlists.isEmpty, artists.isEmpty {
+        if let loadedDaily { dailyMixes = loadedDaily }
+        if loadedDiscovery != nil || loadedNewReleases != nil {
+            madeForYou = (loadedDiscovery ?? []) + (loadedNewReleases ?? [])
+        }
+        if let loadedAlbums { albums = Array(loadedAlbums.items.prefix(12)) }
+        if let loadedPlaylists { playlists = loadedPlaylists.items }
+        if let loadedArtists { artists = Array(loadedArtists.items.prefix(12)) }
+
+        let anyLoaded = loadedDaily != nil || loadedDiscovery != nil || loadedNewReleases != nil
+            || loadedAlbums != nil || loadedPlaylists != nil || loadedArtists != nil
+        if anyLoaded {
+            DiskCache.save(Saved(dailyMixes: dailyMixes, madeForYou: madeForYou, albums: albums, playlists: playlists, artists: artists), key: Self.cacheKey)
+        } else if dailyMixes.isEmpty, madeForYou.isEmpty, albums.isEmpty, playlists.isEmpty, artists.isEmpty {
             error = "Couldn't load Home from Tidal. Check the connection and try again."
         }
         hasLoaded = true

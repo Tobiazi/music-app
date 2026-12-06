@@ -61,10 +61,15 @@ struct TrackRow: View {
     var showsArtwork = true
     /// Set on the pages of the user's own playlists.
     var removeFromPlaylist: (() -> Void)?
+    /// The row's place in its page's list, for picking several tracks.
+    var selectionKey: Int?
     let action: () -> Void
 
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
+    @Environment(NetworkMonitor.self) private var network
+    @Environment(DownloadStore.self) private var downloads
+    @Environment(TrackSelection.self) private var selection: TrackSelection?
     @State private var swipeOffset: CGFloat = 0
     @State private var queuedCount = 0
     /// When the last swipe ended. A tap right after it is the end of the swipe, not a tap.
@@ -73,14 +78,40 @@ struct TrackRow: View {
     /// How far a row slides right before letting go adds it to the queue.
     private let queueThreshold: CGFloat = 72
 
+    /// True while the page's tracks are being picked.
+    private var isPicking: Bool { selectionKey != nil && (selection?.isActive ?? false) }
+
+    /// Without a connection only downloaded tracks play.
+    private var isOffline: Bool {
+        guard network.kind == .offline else { return false }
+        if case .downloaded = downloads.status(of: track.id) { return false }
+        return true
+    }
+
     var body: some View {
         let isCurrent = player.current?.track.id == track.id
+        let isPicked = selectionKey.map { selection?.isSelected($0) ?? false } ?? false
         HStack(spacing: 8) {
             Button {
+                if isPicking, let selectionKey {
+                    selection?.toggle(selectionKey, track)
+                    return
+                }
                 guard Date().timeIntervalSince(swipeEndedAt) > 0.4 else { return }
+                if isOffline {
+                    navigation.showToast("You're offline, and this track isn't downloaded.")
+                    return
+                }
                 action()
             } label: {
                 HStack(spacing: 12) {
+                    if isPicking {
+                        Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
+                            .font(.title3)
+                            .foregroundStyle(isPicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+                            .contentTransition(.symbolEffect(.replace))
+                            .transition(.move(edge: .leading).combined(with: .opacity))
+                    }
                     if showsArtwork {
                         ArtworkView(url: track.coverURL(width: 160), size: 48)
                     }
@@ -110,21 +141,24 @@ struct TrackRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .disabled(!track.isStreamable)
+            .disabled(!track.isStreamable && !isPicking)
 
-            Menu {
-                TrackMenuItems(track: track, context: context, removeFromPlaylist: removeFromPlaylist)
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 36, height: 44)
-                    .contentShape(Rectangle())
+            if !isPicking {
+                Menu {
+                    TrackMenuItems(track: track, context: context, removeFromPlaylist: removeFromPlaylist, selectionKey: selectionKey)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("More for \(track.title)")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("More for \(track.title)")
         }
         .padding(.vertical, 4)
+        .animation(.snappy, value: isPicking)
         .offset(x: swipeOffset)
         .background(alignment: .leading) {
             if swipeOffset > 0 {
@@ -136,9 +170,11 @@ struct TrackRow: View {
                     .padding(.leading, 4)
             }
         }
-        .opacity(track.isStreamable ? 1 : 0.4)
+        .opacity(track.isStreamable && !isOffline ? 1 : 0.4)
         .contextMenu {
-            TrackMenuItems(track: track, context: context, removeFromPlaylist: removeFromPlaylist)
+            if !isPicking {
+                TrackMenuItems(track: track, context: context, removeFromPlaylist: removeFromPlaylist, selectionKey: selectionKey)
+            }
         } preview: {
             TrackPreview(track: track)
         }
@@ -146,7 +182,7 @@ struct TrackRow: View {
         // that only starts on a mostly rightward drag, so vertical swipes go
         // straight to the scroll view, and starting it cancels the row's tap.
         .gesture(RightSwipeGesture { translation in
-            guard track.isStreamable else { return }
+            guard track.isStreamable, !isPicking else { return }
             swipeOffset = min(max(translation, 0), 110)
         } onEnded: { _ in
             if swipeOffset >= queueThreshold {
@@ -302,8 +338,12 @@ struct TrackMenuItems: View {
     let context: PlayContext
     /// Adds "Remove from this playlist" when set.
     var removeFromPlaylist: (() -> Void)?
+    /// The row's place in its page's list. Adds "Select" on pages that can
+    /// pick several tracks.
+    var selectionKey: Int?
 
     @Environment(MusaPlayer.self) private var player
+    @Environment(TrackSelection.self) private var selection: TrackSelection?
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
     @Environment(TidalCatalog.self) private var catalog
@@ -329,6 +369,13 @@ struct TrackMenuItems: View {
         if let removeFromPlaylist {
             Button(role: .destructive, action: removeFromPlaylist) {
                 Label("Remove from this playlist", systemImage: "minus.circle")
+            }
+        }
+        if let selection, let selectionKey {
+            Button {
+                withAnimation(.snappy) { selection.begin(with: selectionKey, track: track) }
+            } label: {
+                Label("Select", systemImage: "checkmark.circle")
             }
         }
         Divider()
@@ -388,6 +435,11 @@ struct TrackMenuItems: View {
             } label: {
                 Label("Go to \(artist.name)", systemImage: "music.mic")
             }
+        }
+        Button {
+            navigation.credits = track
+        } label: {
+            Label("Credits", systemImage: "person.2")
         }
         if let url = URL(string: "https://tidal.com/track/\(track.id)") {
             ShareLink(item: url) {

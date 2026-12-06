@@ -20,6 +20,8 @@ struct MusaApp: App {
     @State private var updates: UpdatesStore
     @State private var downloads: DownloadStore
     @State private var sessionRecorder: SessionRecorder
+    @State private var history: PlayHistory
+    @State private var browse = BrowseStore()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
@@ -38,7 +40,21 @@ struct MusaApp: App {
         _player = State(initialValue: player)
         _reporter = State(initialValue: TidalPlayReporter(auth: auth, settings: settings, events: player.events))
         let catalog = TidalCatalog(auth: auth)
+        // Autoplay continues with the radio mix of the last track.
+        player.autoplaySource = { [catalog] track in
+            let mix = try await catalog.radio(for: .track, id: track.id)
+            var tracks: [Track] = []
+            var cursor: String?
+            for _ in 0..<3 {
+                let page = try await catalog.playlistTracks(id: mix.id, cursor: cursor)
+                tracks += page.items
+                guard let next = page.nextCursor else { break }
+                cursor = next
+            }
+            return tracks
+        }
         let statsConnection = StatsConnection()
+        _history = State(initialValue: PlayHistory(events: player.events))
         _catalog = State(initialValue: catalog)
         _updates = State(initialValue: UpdatesStore(catalog: catalog))
         _recents = State(initialValue: RecentContexts(events: player.events))
@@ -76,12 +92,16 @@ struct MusaApp: App {
                 .environment(updates)
                 .environment(downloads)
                 .environment(sessionRecorder)
+                .environment(history)
+                .environment(browse)
         }
         .onChange(of: scenePhase) { _, phase in
             sessionRecorder.phaseChanged(to: phase)
             if phase == .active {
                 reporter.flush()
                 recorder.flush()
+            } else if phase == .background {
+                player.savePosition()
             }
         }
     }

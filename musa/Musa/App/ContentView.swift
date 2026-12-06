@@ -25,6 +25,8 @@ private struct MainView: View {
     @Environment(LibraryState.self) private var library
     @Environment(AppSettings.self) private var settings
     @Environment(SessionRecorder.self) private var sessionRecorder
+    @Environment(TidalCatalog.self) private var catalog
+    @Environment(MusaPlayer.self) private var player
     /// Counters that trigger the tab haptics. See `TabHaptics`.
     @State private var swipeTick = 0
     @State private var landTick = 0
@@ -65,9 +67,15 @@ private struct MainView: View {
             // layer fills the screen and ignores the keyboard's safe area, so
             // the keyboard never pushes it up.
             VStack(spacing: 8) {
-                MiniPlayerView()
+                if let selection = navigation.activeSelection {
+                    SelectionBar(selection: selection)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    MiniPlayerView()
+                }
                 MusaTabBar()
             }
+            .animation(.snappy, value: navigation.activeSelection == nil)
             .padding(.horizontal, 12)
             // Reaches 10 points into the home indicator's safe area, where the
             // system tab bar of other apps sits.
@@ -131,6 +139,19 @@ private struct MainView: View {
             get: { navigation.showsNowPlaying ? nil : navigation.addToPlaylist },
             set: { navigation.addToPlaylist = $0 }
         ))
+        .creditsSheet(Binding(
+            get: { navigation.showsNowPlaying ? nil : navigation.credits },
+            set: { navigation.credits = $0 }
+        ))
+        // musa://album/123, or musa://open?url=<a Tidal link> from a shortcut
+        // in the share sheet.
+        .onOpenURL { url in
+            if let link = TidalLink(url: url) {
+                Task { await navigation.open(link, catalog: catalog, player: player) }
+            } else {
+                navigation.showToast("Musa can't open that link.")
+            }
+        }
         .task { await library.refresh() }
     }
 

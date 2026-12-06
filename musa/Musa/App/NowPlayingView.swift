@@ -34,6 +34,7 @@ struct NowPlayingView: View {
                 .musaTheme()
         }
         .addToPlaylistSheet(Bindable(navigation).addToPlaylist)
+        .creditsSheet(Bindable(navigation).credits)
     }
 
     private func content(_ entry: QueueEntry) -> some View {
@@ -196,6 +197,7 @@ struct NowPlayingView: View {
         case .search: "Playing from search"
         case .favorites: "Playing from Liked tracks"
         case .queue: "Playing from queue"
+        case .radio: "Autoplay"
         }
     }
 }

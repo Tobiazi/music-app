@@ -138,7 +138,8 @@ struct JSONAPIDocument {
             duration: TidalAPI.parseISODuration(attributes["duration"] as? String),
             albumType: (attributes["albumType"] as? String) ?? (attributes["type"] as? String),
             mediaTags: (attributes["mediaTags"] as? [String]) ?? [],
-            explicit: (attributes["explicit"] as? Bool) ?? false
+            explicit: (attributes["explicit"] as? Bool) ?? false,
+            copyright: ((attributes["copyright"] as? Object)?["text"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         )
     }
 
@@ -165,7 +166,19 @@ struct JSONAPIDocument {
             numberOfItems: (attributes["numberOfItems"] as? Int) ?? 0,
             duration: TidalAPI.parseISODuration(attributes["duration"] as? String),
             playlistType: attributes["playlistType"] as? String,
-            lastModifiedAt: attributes["lastModifiedAt"] as? String
+            lastModifiedAt: attributes["lastModifiedAt"] as? String,
+            accessType: attributes["accessType"] as? String
         )
+    }
+
+    /// A track, album, artist or playlist, for lists that mix them.
+    func browseItem(_ resource: Object) -> BrowseItem? {
+        switch resource["type"] as? String {
+        case "tracks": track(resource).map(BrowseItem.track)
+        case "albums": album(resource).map(BrowseItem.album)
+        case "artists": artist(resource).map(BrowseItem.artist)
+        case "playlists": playlist(resource).map(BrowseItem.playlist)
+        default: nil
+        }
     }
 }

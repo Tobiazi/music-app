@@ -241,22 +241,28 @@ private struct TrackRows: View {
     let tracks: [Track]
     let context: PlayContext
     var showsArtwork = true
+    /// Each row's place in the whole list, when `tracks` is filtered or
+    /// sorted. Removing and picking use it, and so does `onAppear`.
+    var originalIndices: [Int]?
     var onAppear: ((Int) -> Void)?
     /// Set on the pages of the user's own playlists.
     var removeFromPlaylist: ((Track, Int) -> Void)?
+    /// Called with the row's place in `tracks`.
     let play: (Int) -> Void
 
     var body: some View {
         ForEach(Array(tracks.enumerated()), id: \.offset) { index, track in
+            let key = originalIndices.flatMap { $0.indices.contains(index) ? $0[index] : nil } ?? index
             TrackRow(
                 track: track, context: context, showsArtwork: showsArtwork,
-                removeFromPlaylist: removeFromPlaylist.map { remove in { remove(track, index) } }
+                removeFromPlaylist: removeFromPlaylist.map { remove in { remove(track, key) } },
+                selectionKey: key
             ) {
                 play(index)
             }
             .padding(.horizontal, 20)
             .rowDivider(leading: 20)
-            .onAppear { onAppear?(index) }
+            .onAppear { onAppear?(key) }
         }
     }
 }
@@ -269,10 +275,14 @@ struct AlbumView: View {
     @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
+    @Environment(LibraryState.self) private var library
     @State private var album: Album?
     @State private var tracks: [Track] = []
     @State private var isLoading = false
     @State private var error: String?
+    @State private var similar: [Album] = []
+    @State private var moreByArtist: [Album] = []
+    @State private var selection = TrackSelection(context: .queue)
 
     private var cover: Artwork? { album?.cover ?? summary.cover }
 
@@ -303,12 +313,21 @@ struct AlbumView: View {
                     .multilineTextAlignment(.center)
             }
             CollectionDownloadStatus(kind: .album, id: summary.id)
+            SavePill(isSaved: library.isSaved(albumID: summary.id)) {
+                Task { navigation.showToast(await library.toggleSaved(albumID: summary.id, title: album?.title ?? summary.title)) }
+            }
             DetailActions(isDisabled: tracks.isEmpty) {
                 player.play(tracks, context: context, startAt: 0)
             } shuffle: {
                 player.play(tracks, context: context, startAt: nil, shuffle: true)
             } menuItems: {
                 QueueMenuItems(tracks: tracks, context: context)
+                Button {
+                    selection.context = context
+                    withAnimation(.snappy) { selection.begin() }
+                } label: {
+                    Label("Select tracks", systemImage: "checkmark.circle")
+                }
                 Button {
                     navigation.addToPlaylist = AddToPlaylistRequest(tracks: tracks, title: album?.title ?? summary.title)
                 } label: {
@@ -332,7 +351,7 @@ struct AlbumView: View {
                 }
                 let indexed = Array(tracks.enumerated()).filter { ($0.element.volumeNumber ?? 1) == volume }
                 ForEach(indexed, id: \.offset) { index, track in
-                    TrackRow(track: track, context: context, showsArtwork: false) {
+                    TrackRow(track: track, context: context, showsArtwork: false, selectionKey: index) {
                         player.play(tracks, context: context, startAt: index)
                     }
                     .padding(.horizontal, 20)
@@ -343,16 +362,59 @@ struct AlbumView: View {
                 Task { await load() }
             }
             .padding(20)
+            if let album {
+                ReleaseInfo(album: album)
+            }
+            if !moreByArtist.isEmpty, let artist = album?.artists.first {
+                Carousel(title: "More by \(artist.name)") {
+                    ForEach(moreByArtist) { albumCard($0) }
+                }
+                .padding(.top, 24)
+            }
+            if !similar.isEmpty {
+                Carousel(title: "You may also like") {
+                    ForEach(similar) { albumCard($0, showsArtist: true) }
+                }
+                .padding(.top, 24)
+            }
         }
+        .trackSelection(selection)
         .task {
+            selection.context = context
+            selection.allRows = { tracks.enumerated().map { (index: $0.offset, track: $0.element) } }
             guard album == nil else { return }
             if let cached = DiskCache.load(CachedAlbum.self, key: cacheKey) {
                 album = cached.album
                 tracks = cached.tracks
             }
             await load()
+            await loadExtras()
         }
         .refreshable { await load() }
+    }
+
+    private func albumCard(_ album: Album, showsArtist: Bool = false) -> some View {
+        NavigationLink(value: Route.album(album.ref)) {
+            CoverCard(
+                imageURL: album.cover?.url(width: 320),
+                title: album.title,
+                subtitle: showsArtist ? album.artistNames : [album.albumType == "ALBUM" ? nil : album.albumType?.capitalized, album.year].compactMap { $0 }.joined(separator: " · ")
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Other releases of the album's first artist, and similar albums.
+    /// Both are extras, so a failure leaves them out quietly.
+    private func loadExtras() async {
+        async let similarAlbums = try? catalog.similarAlbums(id: summary.id)
+        if let artist = album?.artists.first,
+           let page = try? await catalog.artistAlbums(id: artist.id, cursor: nil) {
+            let title = (album?.title ?? summary.title).lowercased()
+            let others = page.items.filter { $0.id != summary.id && $0.title.lowercased() != title }
+            moreByArtist = ArtistReleases(AlbumEdition.distinct(others)).all
+        }
+        similar = (await similarAlbums ?? []).filter { $0.id != summary.id }
     }
 
     private var cacheKey: String { "album-\(summary.id)" }
@@ -392,6 +454,7 @@ struct AlbumView: View {
             let albumRef = loadedAlbum.ref
             tracks = all.map { $0.withAlbum(albumRef) }
             DiskCache.save(CachedAlbum(album: loadedAlbum, tracks: tracks), key: cacheKey)
+            selection.context = context
         } catch {
             if !PagedLoader<Track>.isCancellation(error), tracks.isEmpty { self.error = error.localizedDescription }
         }
@@ -409,6 +472,37 @@ private extension Track {
     }
 }
 
+/// The release date, length and copyright line under an album's tracks.
+private struct ReleaseInfo: View {
+    let album: Album
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if let released {
+                Text("Released \(released)")
+            }
+            Text("\(album.numberOfItems) tracks, \(formatTotal(album.duration))")
+            if let copyright = album.copyright {
+                Text(copyright)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+    }
+
+    /// "20 May 2013" from Tidal's "2013-05-20".
+    private var released: String? {
+        guard let text = album.releaseDate else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        guard let date = formatter.date(from: String(text.prefix(10))) else { return text }
+        return date.formatted(date: .long, time: .omitted)
+    }
+}
+
 // MARK: - Artist
 
 struct ArtistView: View {
@@ -421,6 +515,8 @@ struct ArtistView: View {
     @Environment(AppSettings.self) private var settings
     @State private var artist: Artist?
     @State private var topTracks: [Track] = []
+    @State private var extras: ArtistExtras?
+    @State private var showsFullBiography = false
     @State private var showsAllTracks = false
     @State private var isLoading = false
     @State private var error: String?
@@ -492,6 +588,36 @@ struct ArtistView: View {
                 releaseCarousel("Singles and EPs", releases.singles)
             }
 
+            if let similar = extras?.similarArtists, !similar.isEmpty {
+                Carousel(title: "Fans also like") {
+                    ForEach(similar) { other in
+                        NavigationLink(value: Route.artist(other.ref)) {
+                            CoverCard(imageURL: other.picture?.url(width: 320), title: other.name, circle: true, width: 120)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 24)
+            }
+
+            if let biography = extras?.biography {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("About")
+                        .font(.title2.bold())
+                    Text(biography)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(showsFullBiography ? nil : 5)
+                    Button(showsFullBiography ? "Show less" : "Read more") {
+                        withAnimation { showsFullBiography.toggle() }
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.tint)
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 28)
+            }
+
             LoadStateRow(isLoading: isLoading || albums.isLoading, error: error ?? albums.error) {
                 Task {
                     await load()
@@ -505,6 +631,7 @@ struct ArtistView: View {
                 if let cached = DiskCache.load(CachedArtist.self, key: "artist-\(summary.id)") {
                     artist = cached.artist
                     topTracks = cached.topTracks
+                    extras = cached.extras
                 }
                 await load()
             }
@@ -597,10 +724,13 @@ struct ArtistView: View {
         do {
             async let details = catalog.artist(id: summary.id)
             async let tracks = catalog.artistTopTracks(id: summary.id, cursor: nil)
+            // The biography and similar artists are extras: without them the page still shows.
+            async let loadedExtras = try? catalog.artistExtras(id: summary.id)
             let loadedArtist = try await details
             artist = loadedArtist
             topTracks = try await tracks.items
-            DiskCache.save(CachedArtist(artist: loadedArtist, topTracks: topTracks), key: "artist-\(summary.id)")
+            if let found = await loadedExtras { extras = found }
+            DiskCache.save(CachedArtist(artist: loadedArtist, topTracks: topTracks, extras: extras), key: "artist-\(summary.id)")
         } catch {
             if !PagedLoader<Track>.isCancellation(error), topTracks.isEmpty { self.error = error.localizedDescription }
         }
@@ -639,6 +769,9 @@ struct PlaylistView: View {
     @State private var loader: PagedLoader<Track>
     @State private var showsEditor = false
     @State private var confirmsDelete = false
+    @State private var query = ""
+    @State private var order: TrackOrder = .original
+    @State private var selection = TrackSelection(context: .queue)
 
     init(summary: Playlist) {
         self.summary = summary
@@ -649,6 +782,17 @@ struct PlaylistView: View {
     }
 
     private var shown: Playlist { playlist ?? summary }
+
+    /// True while the rows are searched or sorted, which needs every track.
+    private var isNarrowed: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty || order != .original }
+
+    /// The rows on screen, each with its place in the playlist.
+    private var rows: [(index: Int, track: Track)] {
+        let all = loader.items.enumerated().map { (index: $0.offset, track: $0.element) }
+        return order.sorted(all).filter { $0.track.matches(query) }
+    }
+
+    private var isOwn: Bool { library.isOwn(summary.id) }
 
     private var context: PlayContext {
         PlayContext(kind: .playlist, id: summary.id, name: shown.name, cover: shown.cover)
@@ -670,12 +814,23 @@ struct PlaylistView: View {
                     .foregroundStyle(.secondary)
             }
             CollectionDownloadStatus(kind: .playlist, id: summary.id)
+            if !isOwn {
+                SavePill(isSaved: library.isSaved(playlistID: summary.id)) {
+                    Task { navigation.showToast(await library.toggleSaved(playlist: shown)) }
+                }
+            }
             DetailActions(isDisabled: loader.items.isEmpty) {
                 Task { await playAll(shuffle: false) }
             } shuffle: {
                 Task { await playAll(shuffle: true) }
             } menuItems: {
                 QueueMenuItems(tracks: loader.items, context: context)
+                Button {
+                    selection.context = context
+                    withAnimation(.snappy) { selection.begin() }
+                } label: {
+                    Label("Select tracks", systemImage: "checkmark.circle")
+                }
                 Button {
                     Task {
                         await loader.loadAll(catalog)
@@ -691,7 +846,7 @@ struct PlaylistView: View {
                 if let url = URL(string: "https://tidal.com/playlist/\(summary.id)") {
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
                 }
-                if library.isOwn(summary.id) {
+                if isOwn {
                     Divider()
                     Button {
                         showsEditor = true
@@ -706,20 +861,43 @@ struct PlaylistView: View {
                 }
             }
             .padding(.top, 4)
+            if loader.items.count > 1 {
+                ListFilterBar(query: $query) {
+                    Picker("Sort by", selection: $order) {
+                        ForEach(TrackOrder.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+            }
         } rows: {
-            TrackRows(tracks: loader.items, context: context, onAppear: { index in
-                loader.loadMoreIfNeeded(at: index, catalog)
-            }, removeFromPlaylist: library.isOwn(summary.id) ? { track, index in
+            let shownRows = self.rows
+            TrackRows(tracks: shownRows.map(\.track), context: context, originalIndices: shownRows.map(\.index), onAppear: { index in
+                if !isNarrowed { loader.loadMoreIfNeeded(at: index, catalog) }
+            }, removeFromPlaylist: isOwn ? { track, index in
                 Task { await remove(track, at: index) }
             } : nil) { index in
-                player.play(loader.items, context: context, startAt: index)
+                player.play(shownRows.map(\.track), context: context, startAt: index)
+            }
+            if isNarrowed, shownRows.isEmpty, !loader.isLoading {
+                Text("No tracks match \"\(query)\".")
+                    .foregroundStyle(.secondary)
+                    .padding(20)
             }
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
                 Task { await loader.reload(catalog) }
             }
             .padding(20)
         }
-        .task { await loadWithCache() }
+        .trackSelection(selection)
+        .task {
+            selection.allRows = { rows }
+            await loadWithCache()
+        }
+        .onChange(of: isOwn, initial: true) { _, own in
+            selection.removeFromPlaylist = own ? { picked in await remove(picked) } : nil
+        }
+        .onChange(of: isNarrowed) { _, narrowed in
+            if narrowed { Task { await loader.loadAll(catalog) } }
+        }
         .onChange(of: loader.isComplete) { _, complete in
             if complete { saveCache() }
         }
@@ -832,7 +1010,54 @@ struct PlaylistView: View {
 
     private func playAll(shuffle: Bool) async {
         await loader.loadAll(catalog)
-        player.play(loader.items, context: context, startAt: shuffle ? nil : 0, shuffle: shuffle)
+        let tracks = isNarrowed ? rows.map(\.track) : loader.items
+        player.play(tracks, context: context, startAt: shuffle ? nil : 0, shuffle: shuffle)
+    }
+
+    /// Removes several rows at once. Each row's place finds its own item,
+    /// so one copy of a track that's in the playlist twice stays.
+    private func remove(_ picked: [Int: Track]) async {
+        do {
+            var items: [PlaylistItem] = []
+            var cursor: String?
+            for _ in 0..<100 {
+                let page = try await catalog.playlistItems(id: summary.id, cursor: cursor)
+                items += page.items
+                guard let next = page.nextCursor else { break }
+                cursor = next
+            }
+            var chosen: [PlaylistItem] = []
+            var used = Set<String>()
+            for (index, track) in picked.sorted(by: { $0.key < $1.key }) {
+                let item = items.indices.contains(index) && items[index].track.id == track.id && !used.contains(items[index].itemID)
+                    ? items[index]
+                    : items.first { $0.track.id == track.id && !used.contains($0.itemID) }
+                if let item {
+                    chosen.append(item)
+                    used.insert(item.itemID)
+                }
+            }
+            guard !chosen.isEmpty else {
+                navigation.showToast("Those tracks aren't in \(shown.name) anymore")
+                await reload()
+                return
+            }
+            // Tidal takes at most 20 items per request.
+            for start in stride(from: 0, to: chosen.count, by: 20) {
+                try await catalog.removeItems(Array(chosen[start..<min(start + 20, chosen.count)]), fromPlaylist: summary.id)
+            }
+            navigation.showToast("Removed \(chosen.count) tracks from \(shown.name)")
+            let matches = picked.allSatisfy { loader.items.indices.contains($0.key) && loader.items[$0.key].id == $0.value.id }
+            if matches, chosen.count == picked.count {
+                for index in picked.keys.sorted(by: >) { loader.remove(at: index) }
+                if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
+                saveCache()
+            } else {
+                await reload()
+            }
+        } catch {
+            navigation.showToast("Tidal didn't remove them: \(error.localizedDescription)")
+        }
     }
 }
 
@@ -841,39 +1066,144 @@ struct PlaylistView: View {
 struct FavoriteTracksView: View {
     @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
-    @State private var loader = PagedLoader<Track> { catalog, cursor in
-        try await catalog.favoriteTracks(cursor: cursor)
+    @Environment(AppNavigation.self) private var navigation
+    @Environment(DownloadStore.self) private var downloads
+    @Environment(NetworkMonitor.self) private var network
+    @AppStorage("library.sort.likedTracks") private var sortValue = TrackSort.recent.rawValue
+    @State private var loader: PagedLoader<Track>
+    @State private var query = ""
+    @State private var selection = TrackSelection(context: .favorites)
+    /// How many tracks the saved list has. A shorter list doesn't replace it.
+    @State private var savedCount = 0
+
+    private static let sortKey = "library.sort.likedTracks"
+    /// The id of the downloaded Liked tracks collection.
+    static let downloadID = "liked"
+
+    init() {
+        let sort = UserDefaults.standard.string(forKey: Self.sortKey).flatMap(TrackSort.init) ?? .recent
+        _loader = State(initialValue: Self.makeLoader(sort))
     }
+
+    private static func makeLoader(_ sort: TrackSort) -> PagedLoader<Track> {
+        PagedLoader { catalog, cursor in
+            try await catalog.favoriteTracks(cursor: cursor, sort: sort)
+        }
+    }
+
+    private var sort: TrackSort { TrackSort(rawValue: sortValue) ?? .recent }
+
+    private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private var rows: [(index: Int, track: Track)] {
+        loader.items.enumerated()
+            .map { (index: $0.offset, track: $0.element) }
+            .filter { $0.track.matches(query) }
+    }
+
+    private var cacheKey: String { "liked-tracks-\(sort.rawValue)" }
 
     var body: some View {
         DetailPage(title: "Liked tracks", hero: .symbol("heart.fill")) {
             PageTitle(text: "Liked tracks")
+            CollectionDownloadStatus(kind: .liked, id: Self.downloadID)
             DetailActions(isDisabled: loader.items.isEmpty) {
                 Task { await playAll(shuffle: false) }
             } shuffle: {
                 Task { await playAll(shuffle: true) }
             } menuItems: {
                 QueueMenuItems(tracks: loader.items, context: .favorites)
+                Button {
+                    withAnimation(.snappy) { selection.begin() }
+                } label: {
+                    Label("Select tracks", systemImage: "checkmark.circle")
+                }
+                Button {
+                    Task {
+                        await loader.loadAll(catalog)
+                        navigation.addToPlaylist = AddToPlaylistRequest(tracks: loader.items, title: "Liked tracks")
+                    }
+                } label: {
+                    Label("Add to playlist", systemImage: "text.badge.plus")
+                }
+                CollectionDownloadItems(kind: .liked, id: Self.downloadID, name: "Liked tracks", cover: nil) {
+                    await loader.loadAll(catalog)
+                    return loader.isComplete ? loader.items : nil
+                }
             }
             .padding(.top, 4)
-        } rows: {
-            TrackRows(tracks: loader.items, context: .favorites, onAppear: { index in
-                loader.loadMoreIfNeeded(at: index, catalog)
-            }) { index in
-                player.play(loader.items, context: .favorites, startAt: index)
+            ListFilterBar(query: $query, prompt: "Find in liked tracks") {
+                SortPicker(selection: Binding(get: { sort }, set: { sortValue = $0.rawValue }))
             }
-            LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
+        } rows: {
+            let shownRows = self.rows
+            TrackRows(tracks: shownRows.map(\.track), context: .favorites, originalIndices: shownRows.map(\.index), onAppear: { index in
+                if !isSearching { loader.loadMoreIfNeeded(at: index, catalog) }
+            }) { index in
+                player.play(shownRows.map(\.track), context: .favorites, startAt: index)
+            }
+            if isSearching, shownRows.isEmpty, !loader.isLoading {
+                Text("No liked tracks match \"\(query)\".")
+                    .foregroundStyle(.secondary)
+                    .padding(20)
+            }
+            // Offline, the saved list is on screen, and the banner on Home and
+            // Library says why it can't refresh.
+            LoadStateRow(isLoading: loader.isLoading, error: network.kind == .offline && !loader.items.isEmpty ? nil : loader.error) {
                 Task { await loader.reload(catalog) }
             }
             .padding(20)
         }
-        .task { await loader.loadFirst(catalog) }
-        .refreshable { await loader.reload(catalog) }
+        .trackSelection(selection)
+        .task {
+            selection.allRows = { rows }
+            await loadWithCache()
+        }
+        .onChange(of: sortValue) { _, _ in
+            loader = Self.makeLoader(sort)
+            savedCount = 0
+            Task { await loadWithCache() }
+        }
+        .onChange(of: isSearching) { _, searching in
+            if searching { Task { await loader.loadAll(catalog) } }
+        }
+        .onChange(of: loader.isComplete) { _, complete in
+            if complete { saveCache() }
+        }
+        .refreshable {
+            await loader.reload(catalog)
+            saveCache()
+        }
+    }
+
+    /// Shows the saved list at once, then the first page from Tidal.
+    private func loadWithCache() async {
+        if loader.items.isEmpty, let cached = DiskCache.load([Track].self, key: cacheKey) {
+            loader.show(cached: cached)
+            savedCount = cached.count
+        }
+        guard loader.isFromCache || loader.items.isEmpty else { return }
+        await loader.reload(catalog)
+        saveCache()
+    }
+
+    private func saveCache() {
+        guard !loader.items.isEmpty, !loader.isFromCache,
+              loader.isComplete || loader.items.count >= savedCount
+        else { return }
+        DiskCache.save(loader.items, key: cacheKey)
+        savedCount = loader.items.count
+        // Downloaded liked tracks follow likes and unlikes.
+        if loader.isComplete, let downloaded = downloads.collection(.liked, id: Self.downloadID),
+           Set(downloaded.trackIDs) != Set(loader.items.filter(\.isStreamable).map(\.id)) {
+            downloads.download(.liked, id: Self.downloadID, name: "Liked tracks", cover: nil, tracks: loader.items)
+        }
     }
 
     private func playAll(shuffle: Bool) async {
         await loader.loadAll(catalog)
-        player.play(loader.items, context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
+        let tracks = isSearching ? rows.map(\.track) : loader.items
+        player.play(tracks, context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
     }
 }
 
@@ -888,6 +1218,9 @@ struct ArtistReleases {
         albums = sorted.filter { !Self.isSingle($0.album) }
         singles = sorted.filter { Self.isSingle($0.album) }
     }
+
+    /// Albums first, then singles and EPs.
+    var all: [Album] { (albums + singles).map(\.album) }
 
     private static func isSingle(_ album: Album) -> Bool {
         album.albumType == "SINGLE" || album.albumType == "EP"

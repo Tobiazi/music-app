@@ -63,6 +63,8 @@ struct Album: Hashable, Codable, Identifiable {
     let albumType: String?
     let mediaTags: [String]
     let explicit: Bool
+    /// The copyright line, such as "(P) 2013 Daft Life Limited".
+    var copyright: String? = nil
 
     var year: String? { releaseDate.map { String($0.prefix(4)) } }
     var artistNames: String { artists.map(\.name).joined(separator: ", ") }
@@ -87,6 +89,10 @@ struct Playlist: Hashable, Codable, Identifiable {
     let playlistType: String?
     /// Changes whenever the playlist's tracks change. The track cache uses it.
     var lastModifiedAt: String? = nil
+    /// PUBLIC, UNLISTED or PRIVATE.
+    var accessType: String? = nil
+
+    var isPublic: Bool { accessType == "PUBLIC" }
 }
 
 /// One page of a paged list. `nextCursor` is nil on the last page.
@@ -127,6 +133,8 @@ struct SearchResults {
 struct PlayContext: Hashable, Codable {
     enum Kind: String, Codable {
         case album, playlist, artist, search, favorites, queue
+        /// Tracks that Autoplay added after the queue ran out.
+        case radio
     }
 
     let kind: Kind
@@ -138,6 +146,64 @@ struct PlayContext: Hashable, Codable {
     static let search = PlayContext(kind: .search, id: nil, name: "Search")
     static let favorites = PlayContext(kind: .favorites, id: nil, name: "Favorite tracks")
     static let queue = PlayContext(kind: .queue, id: nil, name: "Queue")
+}
+
+/// One person's part in a track, such as "Producer" or "Lyricist".
+struct Credit: Identifiable, Hashable {
+    let id: String
+    let name: String
+    let role: String
+    /// The artist page, when Tidal links the person to one.
+    let artist: ArtistRef?
+}
+
+/// What an artist page shows under the releases.
+struct ArtistExtras: Codable {
+    /// The biography as plain text, or nil when Tidal has none.
+    var biography: String?
+    var similarArtists: [Artist] = []
+}
+
+/// One item in a Browse section.
+enum BrowseItem: Codable, Hashable, Identifiable {
+    case track(Track)
+    case album(Album)
+    case artist(Artist)
+    case playlist(Playlist)
+
+    var id: String {
+        switch self {
+        case let .track(track): "track-\(track.id)"
+        case let .album(album): "album-\(album.id)"
+        case let .artist(artist): "artist-\(artist.id)"
+        case let .playlist(playlist): "playlist-\(playlist.id)"
+        }
+    }
+
+    var track: Track? {
+        if case let .track(track) = self { return track }
+        return nil
+    }
+}
+
+/// A section of Tidal's "For you" or "Staff picks" page, such as
+/// "Playlists we love". `nextCursor` loads the rest on its own page.
+struct BrowseModule: Codable, Hashable, Identifiable {
+    let id: String
+    let title: String
+    /// GRID for covers, LIST for track rows, COMPACT for small tiles.
+    let layout: String
+    var items: [BrowseItem]
+    var nextCursor: String?
+
+    var showsAsList: Bool { layout == "LIST" }
+}
+
+/// A Browse section's page, without its items, for navigation.
+struct BrowseModuleRef: Hashable {
+    let id: String
+    let title: String
+    let layout: String
 }
 
 /// A track in a playlist. `itemID` identifies this entry, so the same track

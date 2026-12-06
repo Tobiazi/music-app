@@ -244,6 +244,7 @@ private struct ThemeSwatch: View {
 private struct PlaybackSettingsView: View {
     @Environment(AppSettings.self) private var settings
     @Environment(NetworkMonitor.self) private var network
+    @Environment(MusaPlayer.self) private var player
 
     var body: some View {
         @Bindable var settings = settings
@@ -290,6 +291,22 @@ private struct PlaybackSettingsView: View {
             }
 
             Section {
+                Toggle("Autoplay", isOn: $settings.autoplay)
+            } footer: {
+                Text("When the queue runs out, Musa keeps playing tracks from the last track's radio mix. Repeat turns it off.")
+            }
+
+            Section {
+                Picker("Even out volume", selection: $settings.volumeLevelling) {
+                    ForEach(VolumeLevelling.allCases) { Text($0.title).tag($0) }
+                }
+            } header: {
+                Text("Volume")
+            } footer: {
+                Text("Uses the ReplayGain values that Tidal sends with each track. Loud tracks play quieter, so all tracks are about as loud. iOS can't play louder than full volume, so quiet tracks stay as they are. Automatic uses the album's value when you play an album, so its quiet songs stay quiet. Tracks downloaded before Musa 0.8 play without it.")
+            }
+
+            Section {
                 Picker("On the lock screen", selection: $settings.lockScreenLyrics) {
                     ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
                 }
@@ -300,6 +317,7 @@ private struct PlaybackSettingsView: View {
             }
         }
         .navigationTitle("Playback")
+        .onChange(of: settings.volumeLevelling) { _, _ in player.refreshVolume() }
     }
 
     private var networkText: String {

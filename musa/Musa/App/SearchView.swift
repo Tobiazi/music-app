@@ -8,6 +8,7 @@ struct SearchView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(SearchHistory.self) private var history
     @Environment(AppNavigation.self) private var navigation
+    @Environment(BrowseStore.self) private var browse
     @State private var query = ""
     /// The mixed list for `hitsQuery`.
     @State private var hits: [SearchHit] = []
@@ -50,6 +51,20 @@ struct SearchView: View {
         List {
             if trimmedQuery.isEmpty {
                 historyRows
+                BrowseSections(modules: browse.modules)
+                if browse.modules.isEmpty {
+                    LoadStateRow(isLoading: browse.isLoading, error: browse.error) {
+                        Task { await browse.refresh(catalog) }
+                    }
+                }
+            } else if let link = TidalLink(text: trimmedQuery) {
+                Button {
+                    Task { await navigation.open(link, catalog: catalog, player: player) }
+                } label: {
+                    Label("Open this Tidal link", systemImage: "link")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.tint)
+                }
             } else {
                 if isSubmitted {
                     // A row of the list rather than a bar pinned over it, which
@@ -83,9 +98,20 @@ struct SearchView: View {
         .onChange(of: navigation.searchFocusRequest) { _, _ in
             searchFieldIsFocused = true
         }
-        .onSubmit(of: .search) { submit(trimmedQuery) }
+        .onSubmit(of: .search) {
+            if let link = TidalLink(text: trimmedQuery) {
+                Task { await navigation.open(link, catalog: catalog, player: player) }
+            } else {
+                submit(trimmedQuery)
+            }
+        }
         .task(id: trimmedQuery) {
+            guard TidalLink(text: trimmedQuery) == nil else { return }
             await loadHits(trimmedQuery, debounce: true)
+        }
+        .task { await browse.refreshIfStale(catalog) }
+        .refreshable {
+            if trimmedQuery.isEmpty { await browse.refresh(catalog) }
         }
         .onChange(of: trimmedQuery.isEmpty, initial: true) { _, isEmpty in
             navigation.searchLocksPaging = !isEmpty
@@ -95,17 +121,17 @@ struct SearchView: View {
     // MARK: - Pieces
 
     @ViewBuilder private var historyRows: some View {
-        if history.entries.isEmpty {
+        if history.entries.isEmpty, browse.modules.isEmpty, !browse.isLoading {
             ContentUnavailableView(
                 "Search Tidal",
                 systemImage: "magnifyingglass",
-                description: Text("Find tracks, albums, artists and playlists.")
+                description: Text("Find tracks, albums, artists and playlists, or paste a Tidal link.")
             )
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
-        } else {
+        } else if !history.entries.isEmpty {
             Section {
-                ForEach(history.entries) { entry in
+                ForEach(history.entries.prefix(browse.modules.isEmpty ? 30 : 8)) { entry in
                     HStack(spacing: 12) {
                         Button {
                             openEntry(entry)

@@ -14,7 +14,7 @@ enum RepeatMode: String, CaseIterable, Codable {
     }
 }
 
-struct QueueEntry: Identifiable, Hashable {
+struct QueueEntry: Identifiable, Hashable, Codable {
     let id: UUID
     let track: Track
     let context: PlayContext
@@ -29,8 +29,9 @@ struct QueueEntry: Identifiable, Hashable {
     }
 }
 
-/// The play order, the current position, shuffle and repeat. Pure logic, no playback.
-struct PlayQueue {
+/// The play order, the current position, shuffle and repeat. Pure logic, no
+/// playback. Codable, so the queue survives Musa being closed.
+struct PlayQueue: Codable {
     /// The play order, shuffled or not. Entries before `currentIndex` are history.
     private(set) var entries: [QueueEntry] = []
     /// The order without shuffle, used to turn shuffle off again.
@@ -87,6 +88,17 @@ struct PlayQueue {
         var position = (currentIndex ?? -1) + 1
         while position < entries.count, entries[position].isUserQueued { position += 1 }
         insert(new, at: position)
+    }
+
+    /// Adds tracks at the very end, after everything else. Autoplay uses it.
+    mutating func append(_ tracks: [Track], context: PlayContext) {
+        let new = tracks.map { QueueEntry(track: $0, context: context) }
+        guard !entries.isEmpty else {
+            insert(new, at: 0)
+            return
+        }
+        entries.append(contentsOf: new)
+        unshuffled.append(contentsOf: new)
     }
 
     private mutating func insert(_ new: [QueueEntry], at position: Int) {

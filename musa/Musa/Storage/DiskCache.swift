@@ -64,6 +64,7 @@ struct CachedAlbum: Codable {
 struct CachedArtist: Codable {
     let artist: Artist
     let topTracks: [Track]
+    var extras: ArtistExtras?
 }
 
 struct CachedPlaylist: Codable {

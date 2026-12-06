@@ -31,6 +31,11 @@ targets:
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Musa sends your plays to your musa-stats server on the home network and reads your stats from it.
+        # musa://album/123 and musa://open?url=<Tidal link> open in Musa, for
+        # example from a shortcut in the share sheet.
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.tobiazi.musa
+            CFBundleURLSchemes: [musa]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.tobiazi.musa

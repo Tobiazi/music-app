@@ -26,6 +26,43 @@ enum StreamQuality: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+/// ReplayGain values from the manifest, in decibels, and the loudest sample
+/// as a fraction of full scale. Tidal gives them for the track and its album.
+struct Loudness: Codable, Hashable {
+    var trackGain: Double?
+    var trackPeak: Double?
+    var albumGain: Double?
+    var albumPeak: Double?
+
+    init(trackGain: Double? = nil, trackPeak: Double? = nil, albumGain: Double? = nil, albumPeak: Double? = nil) {
+        self.trackGain = trackGain
+        self.trackPeak = trackPeak
+        self.albumGain = albumGain
+        self.albumPeak = albumPeak
+    }
+
+    init(manifest attributes: [String: Any]) {
+        let track = attributes["trackAudioNormalizationData"] as? [String: Any]
+        let album = attributes["albumAudioNormalizationData"] as? [String: Any]
+        trackGain = (track?["replayGain"] as? NSNumber)?.doubleValue
+        trackPeak = (track?["peakAmplitude"] as? NSNumber)?.doubleValue
+        albumGain = (album?["replayGain"] as? NSNumber)?.doubleValue
+        albumPeak = (album?["peakAmplitude"] as? NSNumber)?.doubleValue
+    }
+
+    /// The player volume, 0 to 1, that brings the track to the ReplayGain
+    /// level. AVPlayer can't play louder than 1, so quiet tracks stay as they
+    /// are. The peak keeps a loud track from clipping. Nil without values.
+    func volume(useAlbum: Bool) -> Float? {
+        let gain = useAlbum ? (albumGain ?? trackGain) : (trackGain ?? albumGain)
+        let peak = useAlbum ? (albumPeak ?? trackPeak) : (trackPeak ?? albumPeak)
+        guard let gain, gain.isFinite else { return nil }
+        var linear = pow(10, gain / 20)
+        if let peak, peak > 0 { linear = min(linear, 1 / peak) }
+        return Float(min(max(linear, 0.05), 1))
+    }
+}
+
 /// One playable stream from trackManifests. Tidal signs the playlist and
 /// segment URLs with tokens that expire one hour after the fetch.
 struct StreamInfo {
@@ -37,6 +74,7 @@ struct StreamInfo {
     let previewReason: String?
     let hasDRM: Bool
     let fetchedAt: Date
+    var loudness = Loudness()
 
     /// Short label for the format badge.
     var formatLabel: String {
@@ -91,7 +129,8 @@ enum TidalAPI {
             presentation: (attributes["trackPresentation"] as? String) ?? "unknown",
             previewReason: attributes["previewReason"] as? String,
             hasDRM: attributes["drmData"] != nil && !(attributes["drmData"] is NSNull),
-            fetchedAt: Date()
+            fetchedAt: Date(),
+            loudness: Loudness(manifest: attributes)
         )
     }
 

@@ -11,6 +11,8 @@ struct DownloadedTrack: Codable, Identifiable {
     let downloadedAt: Date
     /// Downloaded on its own, not only as part of an album or playlist.
     var isSingle: Bool
+    /// Nil for tracks downloaded before Musa 0.8, which play without levelling.
+    var loudness: Loudness? = nil
 
     var id: String { track.id }
 }
@@ -19,6 +21,8 @@ struct DownloadedTrack: Codable, Identifiable {
 struct DownloadedCollection: Codable, Identifiable, Hashable {
     enum Kind: String, Codable {
         case album, playlist
+        /// All liked tracks, kept up to date when Liked tracks opens.
+        case liked
     }
 
     let kind: Kind
@@ -296,7 +300,8 @@ final class DownloadStore {
             active[track.id] = nil
             tracks[track.id] = DownloadedTrack(
                 track: track, fileName: fileName, bytes: bytes, formats: stream.formats,
-                downloadedAt: Date(), isSingle: isSingle || singleRequests.contains(track.id)
+                downloadedAt: Date(), isSingle: isSingle || singleRequests.contains(track.id),
+                loudness: stream.loudness
             )
             singleRequests.remove(track.id)
             pending.removeAll { $0.track.id == track.id }

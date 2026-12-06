@@ -8,6 +8,12 @@ import Observation
 final class LibraryState {
     private(set) var likedIDs: Set<String> = []
     private(set) var followedArtistIDs: Set<String> = []
+    private(set) var savedAlbumIDs: Set<String> = []
+    /// Saved playlists, the user's own included.
+    private(set) var savedPlaylistIDs: Set<String> = []
+    /// True once the saved albums and playlists have loaded, so lists don't
+    /// hide everything before then.
+    private(set) var knowsSavedItems = false
     private(set) var ownPlaylists: [Playlist] = []
     /// The Tidal profile and plan, for Settings. Nil until it loads.
     private(set) var account: TidalAccount?
@@ -26,7 +32,14 @@ final class LibraryState {
         async let own = try? catalog.ownPlaylists()
         async let account = try? catalog.account()
         async let followed = try? catalog.allFollowedArtists()
+        async let albums = try? catalog.savedAlbumIDs()
+        async let playlists = try? catalog.savedPlaylistIDs()
         if let found = await followed { followedArtistIDs = Set(found.map(\.id)) }
+        let savedAlbums = await albums
+        let savedPlaylists = await playlists
+        if let savedAlbums { savedAlbumIDs = savedAlbums }
+        if let savedPlaylists { savedPlaylistIDs = savedPlaylists }
+        if savedAlbums != nil, savedPlaylists != nil { knowsSavedItems = true }
         if let found = await liked { likedIDs = found }
         if let found = await own { ownPlaylists = found }
         if let found = await account { self.account = found }
@@ -71,19 +84,51 @@ final class LibraryState {
         }
     }
 
+    func isSaved(albumID: String) -> Bool { savedAlbumIDs.contains(albumID) }
+
+    func isSaved(playlistID: String) -> Bool { savedPlaylistIDs.contains(playlistID) }
+
+    /// Adds an album to the library or removes it. Changes back if Tidal refuses.
+    func toggleSaved(albumID: String, title: String) async -> String {
+        let saved = !savedAlbumIDs.contains(albumID)
+        if saved { savedAlbumIDs.insert(albumID) } else { savedAlbumIDs.remove(albumID) }
+        do {
+            try await catalog.setSaved(saved, albumID: albumID)
+            return saved ? "Added \(title) to your library" : "Removed \(title) from your library"
+        } catch {
+            if saved { savedAlbumIDs.remove(albumID) } else { savedAlbumIDs.insert(albumID) }
+            return "Tidal didn't save that: \(error.localizedDescription)"
+        }
+    }
+
+    /// Adds a playlist to the library or removes it. Changes back if Tidal refuses.
+    func toggleSaved(playlist: Playlist) async -> String {
+        let saved = !savedPlaylistIDs.contains(playlist.id)
+        if saved { savedPlaylistIDs.insert(playlist.id) } else { savedPlaylistIDs.remove(playlist.id) }
+        do {
+            try await catalog.setSaved(saved, playlistID: playlist.id)
+            return saved ? "Added \(playlist.name) to your library" : "Removed \(playlist.name) from your library"
+        } catch {
+            if saved { savedPlaylistIDs.remove(playlist.id) } else { savedPlaylistIDs.insert(playlist.id) }
+            return "Tidal didn't save that: \(error.localizedDescription)"
+        }
+    }
+
     func isOwn(_ playlistID: String) -> Bool {
         ownPlaylists.contains { $0.id == playlistID }
     }
 
-    func createPlaylist(name: String, isPublic: Bool) async throws -> Playlist {
-        let playlist = try await catalog.createPlaylist(name: name, description: nil, isPublic: isPublic)
+    func createPlaylist(name: String, description: String? = nil, isPublic: Bool) async throws -> Playlist {
+        let playlist = try await catalog.createPlaylist(name: name, description: description, isPublic: isPublic)
         ownPlaylists.insert(playlist, at: 0)
+        savedPlaylistIDs.insert(playlist.id)
         return playlist
     }
 
     func deletePlaylist(id: String) async throws {
         try await catalog.deletePlaylist(id: id)
         ownPlaylists.removeAll { $0.id == id }
+        savedPlaylistIDs.remove(id)
     }
 
     func add(_ tracks: [Track], to playlist: Playlist) async throws {
