@@ -105,22 +105,71 @@ actor LockArtStore {
         return url
     }
 
-    /// Keeps the folder under 300 MB, newest first.
-    private func trim() {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys) else { return }
-        let dated = files.map { file -> (URL, Date, Int) in
-            let values = try? file.resourceValues(forKeys: Set(keys))
-            return (file, values?.contentModificationDate ?? .distantPast, values?.fileSize ?? 0)
-        }.sorted { $0.1 > $1.1 }
+    /// How much made clips may take, set in Settings.
+    static let limitKey = "lockScreen.cacheMB"
+    static var limit: Int {
+        let megabytes = UserDefaults.standard.integer(forKey: limitKey)
+        return (megabytes > 0 ? megabytes : 1000) * 1_000_000
+    }
+
+    struct StoredFile: Equatable {
+        var name: String
+        var date: Date
+        var size: Int
+    }
+
+    /// Joined clips are cut for one moment of one play, so only the newest
+    /// two stay, and they don't push out the parts they were made from.
+    /// The other clips stay, newest first, up to `limit`. The playing and
+    /// next songs' parts always stay.
+    static func toRemove(_ files: [StoredFile], limit: Int, pinned: [String]) -> [String] {
+        var removed: [String] = []
         var total = 0
-        for (file, _, size) in dated {
-            if pinned.contains(where: { file.lastPathComponent.hasPrefix($0) }) { continue }
-            total += size
-            // The newest few stay, since the lock screen may be playing them.
-            if total > 300_000_000 { try? FileManager.default.removeItem(at: file) }
+        var joined = 0
+        for file in files.sorted(by: { $0.date > $1.date }) {
+            if file.name.contains("-to-") {
+                joined += 1
+                if joined > 2 { removed.append(file.name) }
+                continue
+            }
+            if pinned.contains(where: { file.name.hasPrefix($0) }) { continue }
+            total += file.size
+            if total > limit { removed.append(file.name) }
+        }
+        return removed
+    }
+
+    private func files() -> [StoredFile] {
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .fileSizeKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+        return urls.map { file in
+            let values = try? file.resourceValues(forKeys: Set(keys))
+            return StoredFile(name: file.lastPathComponent, date: values?.contentModificationDate ?? .distantPast, size: values?.fileSize ?? 0)
         }
     }
+
+    private func trim() {
+        for name in Self.toRemove(files(), limit: Self.limit, pinned: pinned) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
+        }
+    }
+
+    /// How much the made clips take now, and how many songs' worth.
+    func usage() -> (bytes: Int, songs: Int) {
+        let stored = files()
+        let songs = Set(stored.compactMap { $0.name.hasPrefix("tl-") ? $0.name.split(separator: "-").dropFirst().first : nil })
+        return (stored.reduce(0) { $0 + $1.size }, songs.count)
+    }
+
+    /// Removes every made clip, for Settings.
+    func removeAll() {
+        for file in files() where !running.keys.contains(where: { Self.fileName($0) == (file.name as NSString).deletingPathExtension }) {
+            try? FileManager.default.removeItem(at: directory.appendingPathComponent(file.name))
+        }
+    }
+
+    /// Trims at once, after the limit was lowered.
+    func trimNow() { trim() }
 
     private static func fileName(_ id: String) -> String {
         String(id.map { $0.isLetter || $0.isNumber || $0 == "-" ? $0 : "_" }.prefix(120))

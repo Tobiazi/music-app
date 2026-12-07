@@ -292,6 +292,17 @@ final class AppSettings {
         didSet { defaults.set(timelineClipLength.rawValue, forKey: Keys.timelineClipLength) }
     }
 
+    /// How many megabytes of made lock screen clips to keep, so songs
+    /// played before have theirs at once.
+    var lockScreenCacheMB: Int {
+        didSet {
+            defaults.set(lockScreenCacheMB, forKey: Keys.lockScreenCacheMB)
+            Task { await LockArtStore.shared.trimNow() }
+        }
+    }
+
+    static let lockScreenCacheSizes = [300, 1000, 2000, 5000]
+
     var stillAnimation: StillAnimation {
         didSet { defaults.set(stillAnimation.rawValue, forKey: Keys.stillAnimation) }
     }
@@ -381,6 +392,7 @@ final class AppSettings {
         static let lockScreenEngine = "lockScreen.engine"
         static let stillAnimation = "lockScreen.stillAnimation"
         static let timelineClipLength = "lockScreen.timelineClipLength"
+        static let lockScreenCacheMB = LockArtStore.limitKey
         static let lockScreenCodec = "lockScreen.codec"
         static let lightClips = "lockScreen.lightClips"
         static let answersAtOnce = "lockScreen.answersAtOnce"
@@ -421,6 +433,7 @@ final class AppSettings {
         let storedSeconds = defaults.object(forKey: Keys.lyricTransitionSeconds) as? Double ?? 0.4
         lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
         lockScreenEngine = defaults.string(forKey: Keys.lockScreenEngine).flatMap(LockScreenEngine.init) ?? .timeline
+        lockScreenCacheMB = defaults.object(forKey: Keys.lockScreenCacheMB) as? Int ?? 1000
         timelineClipLength = defaults.string(forKey: Keys.timelineClipLength).flatMap(TimelineClipLength.init) ?? .song
         stillAnimation = defaults.string(forKey: Keys.stillAnimation).flatMap(StillAnimation.init) ?? .burst
         lockScreenCodec = defaults.string(forKey: Keys.lockScreenCodec).flatMap(LockScreenCodec.init) ?? .automatic

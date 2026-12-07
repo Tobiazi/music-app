@@ -414,6 +414,24 @@ final class LockArtTests: XCTestCase {
         XCTAssertLessThanOrEqual(difference(late, lateSource), 24, "the second part follows")
     }
 
+    func testMadeClipsAreKeptUpToTheLimit() {
+        let now = Date()
+        func file(_ name: String, _ age: Double, _ megabytes: Int) -> LockArtStore.StoredFile {
+            .init(name: name, date: now.addingTimeInterval(-age), size: megabytes * 1_000_000)
+        }
+        let files = [
+            file("tl-play-0-c-x.mp4", 50, 400),
+            file("tl-old-0-c-x.mp4", 30, 40),
+            file("tl-old-1-c-x.mp4", 31, 40),
+            file("tl-older-0-c-x.mp4", 40, 40),
+            file("tl-play-0-c-x-to-3-from-50.mp4", 1, 60),
+            file("tl-play-0-c-x-to-3-from-20.mp4", 2, 60),
+            file("tl-play-0-c-x-to-3-from-10.mp4", 3, 60),
+        ]
+        let removed = LockArtStore.toRemove(files, limit: 100_000_000, pinned: ["tl-play"])
+        XCTAssertEqual(Set(removed), ["tl-older-0-c-x.mp4", "tl-play-0-c-x-to-3-from-10.mp4"])
+    }
+
     func testLoadTimesGiveATypicalDelay() {
         let times = LockScreenArt.LoadTimes()
         XCTAssertEqual(times.typical, 1.8, accuracy: 0.001)

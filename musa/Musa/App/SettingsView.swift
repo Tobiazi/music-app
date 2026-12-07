@@ -400,6 +400,12 @@ private struct PlaybackSettingsView: View {
                             Picker("Clip length", selection: $settings.timelineClipLength) {
                                 ForEach(TimelineClipLength.allCases) { Text($0.title).tag($0) }
                             }
+                            Picker("Keep made clips", selection: $settings.lockScreenCacheMB) {
+                                ForEach(AppSettings.lockScreenCacheSizes, id: \.self) { megabytes in
+                                    Text(megabytes >= 1000 ? "\(megabytes / 1000) GB" : "\(megabytes) MB").tag(megabytes)
+                                }
+                            }
+                            MadeClipsRow()
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
                                     Text("Extra start delay")
@@ -415,7 +421,7 @@ private struct PlaybackSettingsView: View {
                 } header: {
                     Text("Lock screen artwork, to try")
                 } footer: {
-                    Text("Ways to get the lyric artwork moving, to compare. A clip for each line hands the lock screen a new clip as each line starts. Song timeline clips hold 15 seconds of the song each, with the line changes inside them, made ahead while Musa is open or the lock screen is on, so the clip changes seldom. Each new clip stands still for a moment while the lock screen loads it, so Musa joins the parts into one clip for the rest of the song, and starts it as late in the song as the lock screen takes to load it, which Musa measures. If the lines still run late, add extra start delay. Clip length sets how much one clip may hold, in case the lock screen doesn't play long clips. Still pictures never move, but they work in Low Power Mode: in-between pictures send a few steps of the change quickly so iOS blends them, and an animated image is a try at whether iOS plays one. H.264 only and HEVC only never fall back to Motion JPEG, which iOS may not play there. Answer at once gives the lock screen a quick still clip while the real one is made.")
+                    Text("Ways to get the lyric artwork moving, to compare. A clip for each line hands the lock screen a new clip as each line starts. Song timeline clips hold 15 seconds of the song each, with the line changes inside them, made ahead while Musa is open or the lock screen is on, so the clip changes seldom. Each new clip stands still for a moment while the lock screen loads it, so Musa joins the parts into one clip for the rest of the song, and starts it as late in the song as the lock screen takes to load it, which Musa measures. If the lines still run late, add extra start delay. Made clips are kept, so a song played before moves at once, even if iOS won't let Musa make clips in the background; a song takes about 60 MB. Clip length sets how much one clip may hold, in case the lock screen doesn't play long clips. Still pictures never move, but they work in Low Power Mode: in-between pictures send a few steps of the change quickly so iOS blends them, and an animated image is a try at whether iOS plays one. H.264 only and HEVC only never fall back to Motion JPEG, which iOS may not play there. Answer at once gives the lock screen a quick still clip while the real one is made.")
                 }
             }
 
@@ -1025,6 +1031,29 @@ private struct LyricTransitionPreview: View {
 }
 
 /// What the lock screen artwork did lately, newest first.
+/// How much the kept lock screen clips take, with a button to remove them.
+private struct MadeClipsRow: View {
+    @State private var usage: (bytes: Int, songs: Int)?
+
+    var body: some View {
+        HStack {
+            if let usage {
+                Text("\(ByteCountFormatter.string(fromByteCount: Int64(usage.bytes), countStyle: .file)), \(usage.songs) \(usage.songs == 1 ? "song" : "songs")")
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Remove", role: .destructive) {
+                Task {
+                    await LockArtStore.shared.removeAll()
+                    usage = await LockArtStore.shared.usage()
+                }
+            }
+            .buttonStyle(.borderless)
+        }
+        .task { usage = await LockArtStore.shared.usage() }
+    }
+}
+
 private struct LockArtLogView: View {
     @State private var entries = LockArtLog.recent
 
