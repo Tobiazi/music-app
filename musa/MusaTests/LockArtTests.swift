@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import UIKit
 import XCTest
 @testable import Musa
@@ -145,6 +146,35 @@ final class LockArtTests: XCTestCase {
         XCTAssertEqual(LyricsDisk.load(id)?.lines.map(\.text), ["One", "Two"])
         LyricsDisk.save(nil, for: id)
         XCTAssertEqual(LyricsDisk.load(id)?.isSynced, false, "remembered as without lyrics")
+    }
+
+    /// The Live Activity's line with the sung part filled, as a picture,
+    /// to check that the fill lines up with a line that wraps.
+    @MainActor
+    func testSaveLiveActivityLineToLookAt() throws {
+        guard let path = ProcessInfo.processInfo.environment["MUSA_FRAMES_DIR"] else {
+            throw XCTSkip("MUSA_FRAMES_DIR isn't set")
+        }
+        var state = LyricsActivityAttributes.ContentState(title: "3 cowboyta", artist: "Skandaali", line: nil, next: nil, isPlaying: true)
+        state.karaoke = .fill
+        state.lineStart = Date().addingTimeInterval(-2)
+        state.lineEnd = Date().addingTimeInterval(2)
+        let lines = ["otsaas ilol, tuhlaa kasinolla hillos,/ ja sylkee päälles,", "Short line"]
+        let view = VStack(alignment: .leading, spacing: 16) {
+            ForEach(lines, id: \.self) { line in
+                SungLine(state: { var copy = state; copy.line = line; return copy }(), font: .headline)
+            }
+        }
+        .padding(16)
+        .frame(width: 360, alignment: .leading)
+        .background(.black)
+        .environment(\.colorScheme, .dark)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        let image = try XCTUnwrap(renderer.uiImage)
+        let output = URL(fileURLWithPath: path)
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        try XCTUnwrap(image.pngData()).write(to: output.appendingPathComponent("live-activity-line.png"))
     }
 
     func testEveryStyleLoopsInWholeFrames() {

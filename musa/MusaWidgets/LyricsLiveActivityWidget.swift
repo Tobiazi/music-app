@@ -91,48 +91,6 @@ private struct LockScreenLyrics: View {
 
 /// The line being sung. With karaoke on, iOS fills it from left to right
 /// between the line's start and the next line's, without updates.
-private struct SungLine: View {
-    let state: LyricsActivityAttributes.ContentState
-    let font: Font
-
-    var body: some View {
-        let text = Text(state.line ?? "♪").font(font).lineLimit(2)
-        if let start = state.lineStart, let end = state.lineEnd, start < end, state.karaoke != .off {
-            switch state.karaoke {
-            case .fill:
-                text
-                    .foregroundStyle(.white.opacity(0.4))
-                    .overlay {
-                        // A linear progress bar stretched to the text's
-                        // height, cut to the shape of the letters.
-                        ProgressView(timerInterval: start...end, countsDown: false) {
-                            EmptyView()
-                        } currentValueLabel: {
-                            EmptyView()
-                        }
-                        .progressViewStyle(.linear)
-                        .tint(.white)
-                        .scaleEffect(x: 1, y: 40, anchor: .center)
-                        .mask(text.frame(maxWidth: .infinity, alignment: .leading))
-                    }
-            case .bar, .off:
-                VStack(alignment: .leading, spacing: 4) {
-                    text
-                    ProgressView(timerInterval: start...end, countsDown: false) {
-                        EmptyView()
-                    } currentValueLabel: {
-                        EmptyView()
-                    }
-                    .progressViewStyle(.linear)
-                    .tint(.white)
-                }
-            }
-        } else {
-            text
-        }
-    }
-}
-
 /// How far into the song, moved by iOS between updates.
 private struct SongProgress: View {
     let range: ClosedRange<Date>
