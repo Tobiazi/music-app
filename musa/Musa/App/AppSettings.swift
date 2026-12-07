@@ -54,6 +54,34 @@ enum LockScreenLyricsStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// How much of the song one lyric clip on the lock screen holds. Each new
+/// clip stands still for a moment while the lock screen loads it, so a
+/// longer clip stands still less often.
+enum LockScreenClipLength: String, CaseIterable, Identifiable {
+    case quarter, half, minute, song
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .quarter: "15 seconds"
+        case .half: "30 seconds"
+        case .minute: "1 minute"
+        case .song: "Whole song"
+        }
+    }
+
+    /// How many 15 second parts one clip joins at most.
+    var parts: Int {
+        switch self {
+        case .quarter: 1
+        case .half: 2
+        case .minute: 4
+        case .song: 1000
+        }
+    }
+}
+
 /// How still lyric pictures change from one line to the next.
 enum StillAnimation: String, CaseIterable, Identifiable {
     /// The new picture at once.
@@ -250,6 +278,11 @@ final class AppSettings {
         didSet { defaults.set(downloadLyricStyles.map(\.rawValue).sorted(), forKey: Keys.downloadLyricStyles); NotificationCenter.default.post(name: .lyricClipSettingsChanged, object: nil) }
     }
 
+    /// How much of the song one lock screen lyric clip holds.
+    var lockScreenClipLength: LockScreenClipLength {
+        didSet { defaults.set(lockScreenClipLength.rawValue, forKey: Keys.lockScreenClipLength) }
+    }
+
     /// Seconds between handing the lock screen a clip and it starting to
     /// play, on top of the time Musa measures. Clips are handed over this
     /// much early.
@@ -320,6 +353,7 @@ final class AppSettings {
         static let lyricTransitionSeconds = "lyrics.transitionSeconds"
         static let lockScreenCacheMB = LockArtStore.limitKey
         static let lockScreenDelay = "lockScreen.delay"
+        static let lockScreenClipLength = "lockScreen.clipLength"
         static let downloadLyricStyles = "lockScreen.downloadStyles"
         static let liveActivityKaraoke = "liveActivity.karaoke"
         static let liveActivityProgress = "liveActivity.progress"
@@ -359,6 +393,7 @@ final class AppSettings {
         lockScreenCacheMB = defaults.object(forKey: Keys.lockScreenCacheMB) as? Int ?? 1000
         downloadLyricStyles = (defaults.stringArray(forKey: Keys.downloadLyricStyles)).map { Set($0.compactMap(LyricArtworkStyle.init)) }
             ?? [defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .gradient]
+        lockScreenClipLength = defaults.string(forKey: Keys.lockScreenClipLength).flatMap(LockScreenClipLength.init) ?? .minute
         lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0, 0), 2)
         liveActivityKaraoke = defaults.string(forKey: Keys.liveActivityKaraoke).flatMap(LyricKaraoke.init) ?? .fill
         liveActivityProgress = defaults.object(forKey: Keys.liveActivityProgress) as? Bool ?? true

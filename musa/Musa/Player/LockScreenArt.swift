@@ -403,8 +403,8 @@ final class LockScreenArt {
         showLine(timeline.content(index))
     }
 
-    /// Parts joined into one clip at most.
-    static let mostParts = 4
+    /// Parts joined into one clip at most, from Settings.
+    private var mostParts: Int { settings.lockScreenClipLength.parts }
 
     /// Seconds from handing over a clip until it plays: what the lock
     /// screen took lately to ask for and get the clip, and the extra delay
@@ -422,10 +422,12 @@ final class LockScreenArt {
         let offset = start - Double(first) * LyricTimeline.chunkSeconds
         guard offset >= 0, let track = player.current?.track, track.id == timeline.trackID else { return }
 
-        // As many made parts in a row as there are, up to a minute.
+        // As many made parts in a row as there are, up to the clip length
+        // set in Settings.
+        let most = mostParts
         var wanted: [Int] = []
         var chunk = first
-        while chunk < timeline.chunkCount, wanted.count < Self.mostParts, readyChunks.contains(chunkID(chunk)) {
+        while chunk < timeline.chunkCount, wanted.count < most, readyChunks.contains(chunkID(chunk)) {
             wanted.append(chunk)
             chunk += 1
         }
@@ -441,10 +443,7 @@ final class LockScreenArt {
             for id in wantedIDs {
                 guard let url = await LockArtStore.shared.existing(id) else { break }
                 if let format = urls.first?.pathExtension, url.pathExtension != format { break }
-                // A minute at most: the lock screen played clips of a
-                // minute smoothly, and a longer one stood still after a
-                // few seconds until the next.
-                if urls.count >= Self.mostParts { break }
+                if urls.count >= most { break }
                 urls.append(url)
             }
             let parts = Array(wanted.prefix(urls.count))

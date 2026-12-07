@@ -150,6 +150,9 @@ struct LockScreenSettingsView: View {
                     }
                 }
                 MadeClipsRow()
+                Picker("Clip length", selection: $settings.lockScreenClipLength) {
+                    ForEach(LockScreenClipLength.allCases) { Text($0.title).tag($0) }
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text("Start clips later by")
@@ -163,7 +166,7 @@ struct LockScreenSettingsView: View {
             } header: {
                 Text("Saved lyric clips")
             } footer: {
-                Text("Clips of songs played before are kept, newest first, so they move at once next time. Downloaded songs' clips are kept on top of this. If the lines on the lock screen come late, start clips later.")
+                Text("Clips of songs played before are kept, newest first, so they move at once next time. Downloaded songs' clips are kept on top of this. Clip length is how much of the song the lock screen gets at a time: each new clip stands still for a moment while it loads, so longer clips stop less often, but 1 minute is the longest that has played smoothly. If the lines on the lock screen come late, start clips later.")
             }
         }
         .navigationTitle("Lock screen")
