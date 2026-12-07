@@ -483,7 +483,8 @@ final class LockScreenArt {
             self.lineEngine = nil
             self.clipClock = (start, Date().addingTimeInterval(load - late), end)
             self.hand(id: id, preview: preview, trackID: current.id, make: make)
-            self.status.showing = "One clip of \(parts.count * 15) s, \(LockArtStatus.time(start)) to \(LockArtStatus.time(end))"
+            let format = urls.first?.pathExtension == "mov" ? "Motion JPEG" : "H.264"
+            self.status.showing = "One \(format) clip of \(parts.count * 15) s, \(LockArtStatus.time(start)) to \(LockArtStatus.time(end))"
             self.status.loadSeconds = load
             LockArtLog.note("Timeline clip \(String(format: "%.1f", start))–\(String(format: "%.1f", end)) s handed over (\(parts.count) parts, made in \(String(format: "%.1f", Date().timeIntervalSince(begun) - max(wait, 0))) s, expecting it to play in \(String(format: "%.1f", load)) s)")
         }
@@ -528,17 +529,21 @@ final class LockScreenArt {
             await LockArtStore.shared.pin(pins)
             let started = Date()
             var done: Set<Int> = []
-            var failures: [Int: Int] = [:]
+            var pause = 3.0
             while true {
                 guard let self, !Task.isCancelled, self.timeline?.key == timeline.key else { return }
                 // Always from a little past where the song is now, so after a
                 // seek the parts needed next come first, then the rest.
                 let now = min(max(Int((self.player.livePosition + 4) / LyricTimeline.chunkSeconds), 0), count - 1)
                 let order = Array(now..<count) + Array(0..<now)
-                let batch = Array(order.filter { !done.contains($0) }.prefix(2))
+                // One at a time with the phone locked, where iOS gives out
+                // the H.264 encoder less readily.
+                let active = UIApplication.shared.applicationState == .active
+                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 2 : 1))
                 if batch.isEmpty { break }
                 done.formUnion(batch)
                 self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
+                var failed = false
                 await withTaskGroup(of: (String, Bool).self) { group in
                     for chunk in batch {
                         let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
@@ -555,13 +560,19 @@ final class LockScreenArt {
                         if made {
                             self.readyChunks.insert(id)
                             self.status.partsMade = self.readyChunks.count
-                        } else if let chunk = batch.first(where: { Self.chunkID(timeline, $0, hasLook: hasLook, options: options) == id }),
-                                  failures[chunk, default: 0] < 2 {
-                            // Tried again later.
-                            failures[chunk, default: 0] += 1
+                        } else if let chunk = batch.first(where: { Self.chunkID(timeline, $0, hasLook: hasLook, options: options) == id }) {
+                            // Tried again in a moment.
                             done.remove(chunk)
+                            failed = true
                         }
                     }
+                }
+                if failed {
+                    self.status.making = "Waiting for iOS to allow making video, trying again in \(Int(pause)) s"
+                    try? await Task.sleep(for: .seconds(pause))
+                    pause = min(pause * 2, 30)
+                } else {
+                    pause = 3
                 }
             }
             self?.status.making = nil
@@ -626,9 +637,11 @@ final class LockScreenArt {
         var tag: String { "\(Int(size.width))-\(codec.rawValue)" }
     }
 
-    /// 720 by 960, quick to make, in H.264 or Motion JPEG when iOS won't
-    /// encode H.264 in the background.
-    nonisolated static let standardOptions = ClipOptions(size: CGSize(width: 720, height: 960), codec: .automatic)
+    /// 720 by 960, quick to make, in H.264 only: the lock screen plays
+    /// H.264 clips, and Motion JPEG ones, which Musa made when iOS refused
+    /// H.264 with the phone locked, stood still. A part iOS won't encode
+    /// then is tried again a little later.
+    nonisolated static let standardOptions = ClipOptions(size: CGSize(width: 720, height: 960), codec: .h264)
 
     private var clipOptions: ClipOptions { Self.standardOptions }
 

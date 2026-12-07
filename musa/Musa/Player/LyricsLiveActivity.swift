@@ -10,6 +10,10 @@ final class LyricsLiveActivity {
     private var coverTrackID: String?
     private var cover: Data?
     private var starting = false
+    /// The newest state not yet sent, and the task sending states one
+    /// after another.
+    private var waiting: ActivityContent<LyricsActivityAttributes.ContentState>?
+    private var sending: Task<Void, Never>?
 
     init() {
         // An activity left over from before Musa was closed.
@@ -62,7 +66,7 @@ final class LyricsLiveActivity {
         state = newState
         let content = ActivityContent(state: newState, staleDate: nil)
         if let activity, activity.activityState == .active {
-            Task { await activity.update(content) }
+            send(content, to: activity)
         } else if isPlaying, !starting {
             starting = true
             do {
@@ -75,6 +79,23 @@ final class LyricsLiveActivity {
         }
     }
 
+    /// Sends states in order, one at a time, and always the newest last.
+    /// Updates sent side by side could finish in any order, so after
+    /// scrubbing an older position could win and the bar ran out of step.
+    private func send(_ content: ActivityContent<LyricsActivityAttributes.ContentState>, to activity: Activity<LyricsActivityAttributes>) {
+        waiting = content
+        guard sending == nil else { return }
+        sending = Task { [weak self] in
+            while let self, let content = self.waiting {
+                self.waiting = nil
+                await activity.update(content)
+                // Updates close together may be dropped by iOS.
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+            self?.sending = nil
+        }
+    }
+
     /// The time already sent when it's within a third of a second of the
     /// new one, so small wobbles in the playback clock don't cause updates.
     nonisolated static func steady(_ new: Date, _ old: Date?) -> Date {
@@ -84,6 +105,7 @@ final class LyricsLiveActivity {
 
     private func end() {
         state = nil
+        waiting = nil
         guard let activity else { return }
         self.activity = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
