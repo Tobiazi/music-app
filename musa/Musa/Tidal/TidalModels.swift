@@ -224,12 +224,14 @@ struct Lyrics {
     }
 
     let lines: [Line]
+    let lrc: String?
     let text: String?
     let provider: String?
 
     var isSynced: Bool { !lines.isEmpty }
 
     init(lrc: String?, text: String?, provider: String?) {
+        self.lrc = lrc
         self.text = text
         self.provider = provider
         lines = Lyrics.parse(lrc ?? "")

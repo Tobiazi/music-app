@@ -306,9 +306,11 @@ final class DownloadStore {
             singleRequests.remove(track.id)
             pending.removeAll { $0.track.id == track.id }
             save()
+            AppLog.note(.downloads, "Downloaded \(track.displayTitle), \(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))")
             onTrackSaved?(track.id)
         } catch {
             guard isCurrent() else { return }
+            AppLog.error(.downloads, "\(track.displayTitle) didn't download: \(error.localizedDescription)")
             active[track.id] = .failed(error.localizedDescription)
             failedTracks[track.id] = track
         }

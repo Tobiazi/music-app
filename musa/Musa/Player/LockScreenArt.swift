@@ -16,9 +16,9 @@ enum LockScreenMotion: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .off: "Off"
-        case .albumCovers: "Album video covers"
-        case .musicVideos: "Music videos"
+        case .off: "Still"
+        case .albumCovers: "Album's moving cover"
+        case .musicVideos: "Music video"
         }
     }
 }
@@ -58,6 +58,15 @@ actor LockArtStore {
     private var pinned: [String] = []
 
     func pin(_ prefixes: [String]) { pinned = prefixes.map(Self.fileName) }
+
+    /// Starts of file names kept whatever the limit: the downloaded songs'
+    /// clips. Saved, so trimming after a restart keeps them too.
+    private var kept: [String] = UserDefaults.standard.stringArray(forKey: "lockScreen.keptClips") ?? []
+
+    func keep(_ prefixes: [String]) {
+        kept = prefixes.map(Self.fileName)
+        UserDefaults.standard.set(kept, forKey: "lockScreen.keptClips")
+    }
 
     /// Whether the clip for `id` is made and waiting.
     func has(_ id: String) -> Bool { existing(id) != nil }
@@ -149,7 +158,7 @@ actor LockArtStore {
     }
 
     private func trim() {
-        for name in Self.toRemove(files(), limit: Self.limit, pinned: pinned) {
+        for name in Self.toRemove(files(), limit: Self.limit, pinned: pinned + kept) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }
@@ -213,6 +222,7 @@ final class LockScreenArt {
     private var musicVideos: [String: (video: MusicVideo, playlist: URL)?] = [:]
     private var lookups: Set<String> = []
     private var loop: Task<Void, Never>?
+    private let status = LockArtStatus.shared
 
     /// Seconds of music video in one clip.
     nonisolated private static let chunkSeconds = 12.0
@@ -257,8 +267,9 @@ final class LockScreenArt {
 
     private func showLine(_ content: LyricArtwork.Content?, upcoming: LyricArtwork.Content?) {
         if content != nil { noteDiagnostics() }
-        let engine: LineEngine = !Self.isSupported || settings.lockScreenEngine == .stills
-            ? .stills(settings.stillAnimation) : .clips
+        // Phones without moving artwork get still pictures, with a few
+        // in-between pictures sent quickly so iOS blends the change.
+        let engine: LineEngine = Self.isSupported ? .clips : .stills(.burst)
         guard content != lyric || engine != lineEngine else { return }
         lineEngine = engine
         lyric = content
@@ -272,6 +283,7 @@ final class LockScreenArt {
                 player.setTallArtwork(nil, trackID: nil)
             }
             player.setLockScreenLyrics(content, animation: animation)
+            if content != nil { status.showing = "Still pictures: this iPhone has no moving artwork" }
             if content == nil { refresh() }
             return
         }
@@ -285,7 +297,6 @@ final class LockScreenArt {
         let options = clipOptions
         let id = Self.lyricID(track: track.id, scene: scene, options: options)
         let next = upcoming.map { LyricArtwork.Scene(look: look ?? .fallback, content: $0, title: track.displayTitle, artist: track.artistNames) }
-        let answersAtOnce = settings.answersAtOnce
         lyricTask?.cancel()
         lyricTask = Task { [weak self] in
             // The clip that opens with the previous line giving way to this
@@ -312,7 +323,7 @@ final class LockScreenArt {
 
             // A quick clip of the line standing still, so the lock screen
             // has a clip at once, then the real one when it's made.
-            if answersAtOnce, !(await LockArtStore.shared.has(shown)) {
+            if !(await LockArtStore.shared.has(shown)) {
                 let quickID = "\(id)-quick"
                 self.hand(id: quickID, preview: preview, trackID: track.id) { target in
                     try await Self.makeStillClip(preview, options: options, at: target)
@@ -388,7 +399,7 @@ final class LockScreenArt {
     /// with the phone locked. Until a clip is on, the line's own clip shows.
     func showTimeline(_ timeline: LyricTimeline, elapsed: Double, isPlaying: Bool) {
         guard !isTesting else { return }
-        guard Self.isSupported, settings.lockScreenEngine == .timeline else {
+        guard Self.isSupported else {
             let index = timeline.index(at: elapsed + timeline.lead)
             showLyrics(index == nil ? nil : timeline.content(index), upcoming: timeline.upcoming(after: index))
             return
@@ -400,6 +411,9 @@ final class LockScreenArt {
             self.timeline = timeline
             timelineOptions = options
             timelineHasLook = look != nil
+            status.partsTotal = timeline.chunkCount
+            status.partsMade = 0
+            status.showing = "Line by line, until the song's clip is cut"
             renderAhead(from: Int(max(elapsed, 0) / LyricTimeline.chunkSeconds))
         }
 
@@ -410,6 +424,7 @@ final class LockScreenArt {
                 let why = !isPlaying ? "paused" : elapsed > clock.end - 0.2 ? "ended" : "seek"
                 LockArtLog.note("Timeline clip out of step (\(why)), lines show alone")
                 clipClock = nil
+                status.showing = "Line by line, until the next clip is cut (\(why))"
             } else {
                 // The next clip is cut in time to take over as this one ends.
                 if elapsed > clock.end - (catchUpLead + loadLead + 1.5), catchUpTask == nil, clock.end < timeline.duration - 1 {
@@ -441,10 +456,10 @@ final class LockScreenArt {
         let offset = start - Double(first) * LyricTimeline.chunkSeconds
         guard offset >= 0, let track = player.current?.track, track.id == timeline.trackID else { return }
 
-        // As many made parts in a row as the setting allows. Motion JPEG
-        // is large, so it's kept to a minute.
+        // As many made parts in a row as there are, up to a minute.
         var wanted: [Int] = []
-        let most = timelineOptions.codec.allowsJPEG ? min(settings.timelineClipLength.parts, 4) : settings.timelineClipLength.parts
+        // A minute at most: Motion JPEG parts are large.
+        let most = 4
         var chunk = first
         while chunk < timeline.chunkCount, wanted.count < most, readyChunks.contains(chunkID(chunk)) {
             wanted.append(chunk)
@@ -499,6 +514,8 @@ final class LockScreenArt {
             self.lineEngine = nil
             self.clipClock = (start, Date().addingTimeInterval(load - late), end)
             self.hand(id: id, preview: preview, trackID: current.id, make: make)
+            self.status.showing = "One clip of \(parts.count * 15) s, \(LockArtStatus.time(start)) to \(LockArtStatus.time(end))"
+            self.status.loadSeconds = load
             LockArtLog.note("Timeline clip \(String(format: "%.1f", start))–\(String(format: "%.1f", end)) s handed over (\(parts.count) parts, made in \(String(format: "%.1f", Date().timeIntervalSince(begun) - max(wait, 0))) s, expecting it to play in \(String(format: "%.1f", load)) s)")
         }
     }
@@ -511,6 +528,7 @@ final class LockScreenArt {
         catchUpTask?.cancel()
         catchUpTask = nil
         readyChunks.removeAll()
+        status.making = nil
     }
 
     private func chunkID(_ chunk: Int) -> String {
@@ -518,11 +536,11 @@ final class LockScreenArt {
         return Self.chunkID(timeline, chunk, hasLook: timelineHasLook, options: timelineOptions)
     }
 
-    private static func chunkID(_ timeline: LyricTimeline, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
+    nonisolated static func chunkID(_ timeline: LyricTimeline, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
         "\(timelinePrefix(timeline))-\(chunk)-\(hasLook ? "c" : "f")-\(options.tag)"
     }
 
-    private static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }
+    nonisolated static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }
 
     /// Makes the timeline's clips in order from `first`, two at a time
     /// while Musa is in front, one at a time while only the lock screen is
@@ -546,11 +564,13 @@ final class LockScreenArt {
                 guard let self, !Task.isCancelled, self.timeline == timeline else { return }
                 let active = UIApplication.shared.applicationState == .active
                 if !active, !(await LockArtStore.shared.screenRecentlyOn) {
+                    self.status.making = "Waiting: Musa is in the background with the screen off"
                     try? await Task.sleep(for: .seconds(3))
                     continue
                 }
                 let batch = Array(order[index..<min(index + (active ? 2 : 1), order.count)])
                 index += batch.count
+                self.status.making = "Lyric clips of this song, \(index) of \(order.count)"
                 await withTaskGroup(of: (String, Bool).self) { group in
                     for chunk in batch {
                         let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
@@ -563,10 +583,14 @@ final class LockScreenArt {
                         }
                     }
                     for await (id, made) in group where made {
-                        if self.timeline == timeline { self.readyChunks.insert(id) }
+                        if self.timeline == timeline {
+                            self.readyChunks.insert(id)
+                            self.status.partsMade = self.readyChunks.count
+                        }
                     }
                 }
             }
+            self?.status.making = nil
             LockArtLog.note("Timeline of \(title): \(order.count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
             self?.renderUpcoming()
         }
@@ -601,15 +625,20 @@ final class LockScreenArt {
             let started = Date()
             var made = 0
             for chunk in 0..<timeline.chunkCount {
-                guard let self, !Task.isCancelled, UIApplication.shared.applicationState == .active,
-                      self.upcoming?.timeline == timeline else { return }
+                guard let self else { return }
+                guard !Task.isCancelled, UIApplication.shared.applicationState == .active, self.upcoming?.timeline == timeline else {
+                    if self.status.making?.hasPrefix("Lyric clips of the next") == true { self.status.making = nil }
+                    return
+                }
                 let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
+                self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
                 let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
                     try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
                                                      artist: track.artistNames, size: options.size, codec: options.codec, at: target)
                 }
                 if url != nil { made += 1 }
             }
+            self?.status.making = nil
             LockArtLog.note("Next song \(track.displayTitle): \(made) clips made ahead in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
         }
     }
@@ -624,9 +653,11 @@ final class LockScreenArt {
         var tag: String { "\(Int(size.width))-\(codec.rawValue)" }
     }
 
-    private var clipOptions: ClipOptions {
-        ClipOptions(size: settings.lightClips ? CGSize(width: 720, height: 960) : LyricArtwork.clipSize, codec: settings.lockScreenCodec)
-    }
+    /// 720 by 960, quick to make, in H.264 or Motion JPEG when iOS won't
+    /// encode H.264 in the background.
+    nonisolated static let standardOptions = ClipOptions(size: CGSize(width: 720, height: 960), codec: .automatic)
+
+    private var clipOptions: ClipOptions { Self.standardOptions }
 
     private static func lyricID(track: String, scene: LyricArtwork.Scene, options: ClipOptions) -> String {
         var hasher = Hasher()
@@ -715,7 +746,7 @@ final class LockScreenArt {
         guard now != lastDiagnostics || track != diagnosticsTrackID else { return }
         lastDiagnostics = now
         diagnosticsTrackID = track
-        LockArtLog.note("Lyrics on the lock screen (\(settings.lockScreenEngine.title)): \(now.summary)")
+        LockArtLog.note("Lyrics on the lock screen: \(now.summary)")
         for blocker in now.blockers { LockArtLog.note("Blocks moving artwork: \(blocker)") }
     }
 
@@ -779,6 +810,7 @@ final class LockScreenArt {
             stopTimeline()
             lyricTask?.cancel()
             player.setTallArtwork(nil, trackID: nil)
+            status.trackChanged(track?.displayTitle)
             if let track { loadLook(for: track) }
         }
         if lyric == nil, timeline == nil { refresh() } else { endIntroIfDue() }
@@ -808,6 +840,7 @@ final class LockScreenArt {
     private func refresh() {
         guard Self.isSupported, lyric == nil, timeline == nil, !isTesting, let track = player.current?.track else { return }
         let motion = settings.lockScreenMotion
+        status.showing = "The cover"
         guard motion != .off else {
             if shownID != nil {
                 shownID = nil
@@ -837,6 +870,7 @@ final class LockScreenArt {
                 return
             }
             let id = "cover-\(albumID)"
+            status.showing = "The album's moving cover"
             guard shownID != id else { return }
             shownID = id
             let preview = look?.cover.map(Self.tallPreview)
@@ -861,6 +895,7 @@ final class LockScreenArt {
         let position = player.elapsed + intro
         let chunk = Int(position / Self.chunkSeconds)
         let id = "mv-\(video.id)-\(chunk)"
+        status.showing = "The music video"
         guard shownID != id else { return }
         shownID = id
         let preview = look?.cover.map(Self.tallPreview)

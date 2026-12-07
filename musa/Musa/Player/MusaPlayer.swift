@@ -22,7 +22,9 @@ final class MusaPlayer {
     private(set) var isLoading = false
     private(set) var elapsed: Double = 0
     private(set) var duration: Double = 0
-    private(set) var errorMessage: String?
+    private(set) var errorMessage: String? {
+        didSet { if let errorMessage, errorMessage != oldValue { AppLog.error(.playback, errorMessage) } }
+    }
     private(set) var outputRoute = OutputRoute.current
 
     var current: QueueEntry? { queue.current }
@@ -587,6 +589,7 @@ final class MusaPlayer {
                 }
             } catch {
                 if self.prefetchEntryID == target.id { self.prefetchEntryID = nil }
+                AppLog.error(.playback, "Loading the next track ahead failed: \(error.localizedDescription)")
                 // The track loads again when its turn comes.
                 if !Task.isCancelled { self.failedPrefetchEntryID = target.id }
             }
@@ -1037,6 +1040,7 @@ final class MusaPlayer {
     }
 
     private func itemFailed(id: ObjectIdentifier, message: String?) {
+        AppLog.error(.playback, "The player stopped a track: \(message ?? "no reason given")")
         guard let failed = prepared[id] else { return }
         if session?.itemID == id {
             // Expired stream URLs are the usual cause, so fetch a new stream once.

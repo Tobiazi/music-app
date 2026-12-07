@@ -46,11 +46,6 @@ final class LyricsController {
         }
     }
 
-    /// Shows a test clip on the lock screen for a minute. See `LockScreenArt.runAnimationTest`.
-    func runLockScreenTest() async -> String {
-        await lockArt.runAnimationTest()
-    }
-
     // MARK: - Offset
 
     func adjustOffset(by delta: Double) {
@@ -87,7 +82,7 @@ final class LyricsController {
         if index != currentIndex { currentIndex = index }
 
         // The song timeline covers the time before the first line too.
-        if settings.lockScreenLyrics == .artwork, settings.lockScreenEngine == .timeline, LockScreenArt.isSupported {
+        if settings.lockScreenLyrics == .artwork, LockScreenArt.isSupported {
             player.setLockScreenLine(nil)
             lockArt.showTimeline(timeline(for: lyrics), elapsed: player.elapsed, isPlaying: player.isPlaying)
             upcomingTicks += 1
@@ -95,7 +90,7 @@ final class LyricsController {
         }
 
         guard let index else {
-            if !(settings.lockScreenLyrics == .artwork && settings.lockScreenEngine == .timeline && LockScreenArt.isSupported) {
+            if !(settings.lockScreenLyrics == .artwork && LockScreenArt.isSupported) {
                 clearLockScreen()
             }
             updateLiveActivity(line: nil, next: lyrics.lines.first.map { Self.shown($0.text) }, until: lyrics.lines.first.map(position(of:)))
@@ -113,7 +108,7 @@ final class LyricsController {
         case .line:
             lockArt.showLyrics(nil, upcoming: nil)
             player.setLockScreenLine(text)
-        case .artwork where settings.lockScreenEngine == .timeline && LockScreenArt.isSupported:
+        case .artwork where LockScreenArt.isSupported:
             break
         case .artwork:
             player.setLockScreenLine(nil)
@@ -165,13 +160,25 @@ final class LyricsController {
     }
 
     private func timeline(for lyrics: Lyrics, trackID: String, offset: Double, duration: Double) -> LyricTimeline {
+        Self.timeline(for: lyrics, trackID: trackID, offset: offset, duration: duration, style: settings.lyricArtworkStyle, settings: settings)
+    }
+
+    /// The lyrics as one timeline in `style`, as the lock screen shows
+    /// them. Downloaded tracks' clips are made ahead from this too.
+    static func timeline(for lyrics: Lyrics, trackID: String, offset: Double, duration: Double,
+                         style: LyricArtworkStyle, settings: AppSettings) -> LyricTimeline {
         LyricTimeline(
             trackID: trackID,
             lines: lyrics.lines.map { LyricTimeline.Line(start: max($0.time - offset, 0), text: Self.shown($0.text)) },
-            style: settings.lyricArtworkStyle, textScale: settings.lyricTextScale,
+            style: style, textScale: settings.lyricTextScale,
             transition: settings.lyricTransition, transitionSeconds: settings.lyricTransitionSeconds,
             duration: duration
         )
+    }
+
+    /// The offset set for a track, in seconds.
+    static func savedOffset(for trackID: String) -> Double {
+        (UserDefaults.standard.dictionary(forKey: offsetsKey) as? [String: Double])?[trackID] ?? 0
     }
 
     @ObservationIgnored private var upcomingTicks = 0
@@ -208,6 +215,10 @@ final class LyricsController {
         }
     }
 
+    private static func describe(_ lyrics: Lyrics) -> String {
+        lyrics.isSynced ? "Synced, \(lyrics.lines.count) lines" : "Not synced: only the Lyrics page shows them"
+    }
+
     /// An empty line is a pause in the singing.
     private static func shown(_ text: String) -> String {
         text.isEmpty ? "♪" : text
@@ -232,10 +243,26 @@ final class LyricsController {
         if let cached = cache[id] {
             lyrics = cached
             state = .loaded
+            LockArtStatus.shared.lyrics = Self.describe(cached)
             return
         }
         if missing.contains(id) {
             state = .none
+            LockArtStatus.shared.lyrics = "No lyrics"
+            return
+        }
+        // Downloaded tracks' lyrics are on the phone.
+        if let saved = LyricsDisk.load(id) {
+            if saved.isSynced || saved.text?.isEmpty == false {
+                cache[id] = saved
+                lyrics = saved
+                state = .loaded
+                LockArtStatus.shared.lyrics = Self.describe(saved)
+            } else {
+                missing.insert(id)
+                state = .none
+                LockArtStatus.shared.lyrics = "No lyrics"
+            }
             return
         }
         state = .loading
@@ -249,6 +276,8 @@ final class LyricsController {
                 // instead of remembering it as a track without lyrics.
                 guard !Task.isCancelled, self.trackID == id else { return }
                 self.state = .none
+                LockArtStatus.shared.lyrics = "Couldn't get lyrics: \(error.localizedDescription)"
+                AppLog.note(.lyrics, "Lyrics of \(id) failed: \(error.localizedDescription)")
                 return
             }
             guard !Task.isCancelled, self.trackID == id else { return }
@@ -256,9 +285,11 @@ final class LyricsController {
                 self.cache[id] = found
                 self.lyrics = found
                 self.state = .loaded
+                LockArtStatus.shared.lyrics = Self.describe(found)
             } else {
                 self.missing.insert(id)
                 self.state = .none
+                LockArtStatus.shared.lyrics = "No lyrics"
             }
         }
     }

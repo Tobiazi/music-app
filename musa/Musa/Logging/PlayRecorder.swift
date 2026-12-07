@@ -118,10 +118,14 @@ struct PlayUpload: Codable, Identifiable {
 final class PlayRecorder {
     private(set) var pendingCount = 0
     private(set) var isUploading = false
-    private(set) var lastResult: String?
+    private(set) var lastResult: String? {
+        didSet { if let lastResult { AppLog.note(.stats, lastResult) } }
+    }
     private(set) var lastUpload: Date?
     /// What the last run of `sendTrackDetails` did, for Settings.
-    private(set) var detailsResult: String?
+    private(set) var detailsResult: String? {
+        didSet { if let detailsResult, detailsResult != oldValue { AppLog.note(.stats, detailsResult) } }
+    }
 
     @ObservationIgnored private let settings: AppSettings
     @ObservationIgnored private let connection: StatsConnection

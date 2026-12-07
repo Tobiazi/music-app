@@ -106,7 +106,8 @@ struct LyricTimeline: Equatable, Sendable {
     var key: String {
         // Not the duration: the player's may differ a little from the
         // catalogue's, and clips made ahead from that should still be found.
-        var text = "\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
+        // v2: the accent colour as background.
+        var text = "v2|\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
         for line in lines { text += "|\(Int(line.start * 100)):\(line.text)" }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in text.utf8 {

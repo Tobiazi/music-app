@@ -40,6 +40,16 @@ struct SettingsView: View {
                     )
                 }
                 NavigationLink {
+                    LockScreenSettingsView()
+                } label: {
+                    SettingsRow(
+                        title: "Lock screen",
+                        systemImage: "lock.iphone",
+                        color: .pink,
+                        detail: settings.lockScreenLyrics == .artwork ? settings.lyricArtworkStyle.title : settings.lockScreenLyrics.title
+                    )
+                }
+                NavigationLink {
                     ReportingSettingsView()
                 } label: {
                     SettingsRow(
@@ -65,6 +75,11 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    LogsView()
+                } label: {
+                    SettingsRow(title: "Logs", systemImage: "doc.text.magnifyingglass", color: .teal, detail: nil)
+                }
                 NavigationLink {
                     DeveloperSettingsView()
                 } label: {
@@ -194,7 +209,7 @@ private struct AppearanceSettingsView: View {
                     ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.segmented)
-                Toggle("Colours from cover art", isOn: $settings.tintsFromArtwork)
+                Toggle("Cover colours behind pages", isOn: $settings.tintsFromArtwork)
                 Toggle("Spin the mini player cover", isOn: $settings.spinsMiniCover)
             } header: {
                 Text("Look")
@@ -243,16 +258,11 @@ private struct ThemeSwatch: View {
 
 private struct PlaybackSettingsView: View {
     @Environment(AppSettings.self) private var settings
-    /// The lyric text size while the slider is dragged. Saved when it's let go.
-    @State private var draggedTextScale: Double?
-    @State private var diagnostics = LockScreenDiagnostics.current
     @Environment(NetworkMonitor.self) private var network
     @Environment(MusaPlayer.self) private var player
 
     var body: some View {
         @Bindable var settings = settings
-        let textScale = draggedTextScale ?? settings.lyricTextScale
-        let textScaleBinding = Binding(get: { textScale }, set: { draggedTextScale = $0 })
         Form {
             Section {
                 Picker("Wi-Fi", selection: $settings.wifiQuality) {
@@ -310,144 +320,6 @@ private struct PlaybackSettingsView: View {
             } footer: {
                 Text("Uses the ReplayGain values that Tidal sends with each track. Loud tracks play quieter, so all tracks are about as loud. iOS can't play louder than full volume, so quiet tracks stay as they are. Automatic uses the album's value when you play an album, so its quiet songs stay quiet. Tracks downloaded before Musa 0.8 play without it.")
             }
-
-            if !diagnostics.blockers.isEmpty {
-                Section {
-                    ForEach(diagnostics.blockers, id: \.self) { blocker in
-                        Label(blocker, systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    }
-                } header: {
-                    Text("Nothing moves on the lock screen")
-                } footer: {
-                    Text("iOS shows still pictures instead of moving artwork while this is so. The Live Activity and still pictures still change.")
-                }
-            }
-
-            Section {
-                Picker("Lyrics", selection: $settings.lockScreenLyrics) {
-                    ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
-                }
-                if settings.lockScreenLyrics == .artwork {
-                    LyricStylePicker(selection: $settings.lyricArtworkStyle, textScale: textScale)
-                        .listRowInsets(EdgeInsets())
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text("Text size")
-                            Spacer()
-                            Text("\(Int((textScale * 100).rounded())) %")
-                                .foregroundStyle(.secondary)
-                                .monospacedDigit()
-                        }
-                        Slider(value: textScaleBinding, in: AppSettings.lyricTextScaleRange, step: 0.05) {
-                            Text("Text size")
-                        } minimumValueLabel: {
-                            Image(systemName: "textformat.size.smaller")
-                        } maximumValueLabel: {
-                            Image(systemName: "textformat.size.larger")
-                        } onEditingChanged: { editing in
-                            // Redraw the lock screen once the finger lets go,
-                            // not on every step of the drag.
-                            if !editing, let dragged = draggedTextScale {
-                                settings.lyricTextScale = dragged
-                                draggedTextScale = nil
-                            }
-                        }
-                    }
-                }
-                Picker("Line change", selection: $settings.lyricTransition) {
-                    ForEach(LyricTransition.allCases) { Text($0.title).tag($0) }
-                }
-                if settings.lyricTransition != .cut {
-                    Picker("Speed", selection: $settings.lyricTransitionSeconds) {
-                        ForEach(AppSettings.lyricTransitionSpeeds, id: \.seconds) { Text($0.title).tag($0.seconds) }
-                    }
-                    .pickerStyle(.segmented)
-                }
-                if settings.lockScreenLyrics == .artwork {
-                    LyricTransitionPreview(
-                        style: settings.lyricArtworkStyle, transition: settings.lyricTransition,
-                        seconds: settings.lyricTransitionSeconds, textScale: textScale
-                    )
-                }
-                Picker("Moving artwork", selection: $settings.lockScreenMotion) {
-                    ForEach(LockScreenMotion.allCases) { Text($0.title).tag($0) }
-                }
-                Toggle("Lyrics in a Live Activity", isOn: $settings.lyricsLiveActivity)
-                NavigationLink("Lock screen log") { LockArtLogView() }
-            } header: {
-                Text("Lock screen")
-            } footer: {
-                Text("Lyrics are for tracks with synced lyrics. As the artwork, the line being sung moves across the whole lock screen in the style you pick. Under the title, the line takes the place of the artist names. Moving artwork plays when no lyrics show: the album's video cover, or on Wi-Fi a part of the music video that follows the song. The Live Activity shows the line on the lock screen and in the Dynamic Island. Line change is how a new line takes the old one's place, on the artwork and in the Live Activity. On the artwork, Poster, Record, Cassette, Messages and Polaroid always fade, and a line cuts in when its transition isn't ready yet, such as right after you turn the screen on. iOS shows a still picture instead of anything moving in Low Power Mode, and when Reduce Motion or Auto-Play Animated Images is off.")
-            }
-
-            if settings.lockScreenLyrics == .artwork {
-                Section {
-                    Picker("Lyrics as", selection: $settings.lockScreenEngine) {
-                        ForEach(LockScreenEngine.allCases) { Text($0.title).tag($0) }
-                    }
-                    if settings.lockScreenEngine == .stills {
-                        Picker("Line change", selection: $settings.stillAnimation) {
-                            ForEach(StillAnimation.allCases) { Text($0.title).tag($0) }
-                        }
-                    } else {
-                        Picker("Video format", selection: $settings.lockScreenCodec) {
-                            ForEach(LockScreenCodec.allCases) { Text($0.title).tag($0) }
-                        }
-                        Toggle("Smaller clips", isOn: $settings.lightClips)
-                        Toggle("Answer the lock screen at once", isOn: $settings.answersAtOnce)
-                        if settings.lockScreenEngine == .timeline {
-                            Picker("Clip length", selection: $settings.timelineClipLength) {
-                                ForEach(TimelineClipLength.allCases) { Text($0.title).tag($0) }
-                            }
-                            Picker("Keep made clips", selection: $settings.lockScreenCacheMB) {
-                                ForEach(AppSettings.lockScreenCacheSizes, id: \.self) { megabytes in
-                                    Text(megabytes >= 1000 ? "\(megabytes / 1000) GB" : "\(megabytes) MB").tag(megabytes)
-                                }
-                            }
-                            MadeClipsRow()
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack {
-                                    Text("Extra start delay")
-                                    Spacer()
-                                    Text(String(format: "%.1f s", settings.lockScreenDelay))
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                }
-                                Slider(value: $settings.lockScreenDelay, in: 0...1.5, step: 0.1)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("Lock screen artwork, to try")
-                } footer: {
-                    Text("Ways to get the lyric artwork moving, to compare. A clip for each line hands the lock screen a new clip as each line starts. Song timeline clips hold 15 seconds of the song each, with the line changes inside them, made ahead while Musa is open or the lock screen is on, so the clip changes seldom. Each new clip stands still for a moment while the lock screen loads it, so Musa joins the parts into one clip for the rest of the song, and starts it as late in the song as the lock screen takes to load it, which Musa measures. If the lines still run late, add extra start delay. Made clips are kept, so a song played before moves at once, even if iOS won't let Musa make clips in the background; a song takes about 60 MB. Clip length sets how much one clip may hold, in case the lock screen doesn't play long clips. Still pictures never move, but they work in Low Power Mode: in-between pictures send a few steps of the change quickly so iOS blends them, and an animated image is a try at whether iOS plays one. H.264 only and HEVC only never fall back to Motion JPEG, which iOS may not play there. Answer at once gives the lock screen a quick still clip while the real one is made.")
-                }
-            }
-
-            if settings.lyricsLiveActivity {
-                Section {
-                    Picker("Karaoke", selection: $settings.liveActivityKaraoke) {
-                        ForEach(LyricKaraoke.allCases) { Text($0.title).tag($0) }
-                    }
-                    Toggle("Song progress", isOn: $settings.liveActivityProgress)
-                } header: {
-                    Text("Live Activity")
-                } footer: {
-                    Text("iOS moves these itself while the song plays, also when Musa can't update the activity: the line fills as it's sung, and the bar and times follow the song.")
-                }
-            }
-        }
-        .onAppear { diagnostics = LockScreenDiagnostics.current }
-        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
-            // Posted on any thread.
-            Task { @MainActor in diagnostics = LockScreenDiagnostics.current }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.reduceMotionStatusDidChangeNotification)) { _ in
-            diagnostics = LockScreenDiagnostics.current
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.videoAutoplayStatusDidChangeNotification)) { _ in
-            diagnostics = LockScreenDiagnostics.current
         }
         .navigationTitle("Playback")
         .onChange(of: settings.volumeLevelling) { _, _ in player.refreshVolume() }
@@ -850,228 +722,3 @@ private struct ReportDetailView: View {
 /// The lyric artwork styles side by side, each drawn with the playing
 /// track's cover, or a plain colour when nothing plays. Each preview shows
 /// the part of the clip that a phone's lock screen shows.
-private struct LyricStylePicker: View {
-    @Binding var selection: LyricArtworkStyle
-    var textScale: Double = 1
-
-    @Environment(MusaPlayer.self) private var player
-    @State private var previews: [LyricArtworkStyle: UIImage] = [:]
-
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(LyricArtworkStyle.allCases) { style in
-                    Button {
-                        selection = style
-                    } label: {
-                        VStack(spacing: 6) {
-                            Group {
-                                if let image = previews[style] {
-                                    Image(uiImage: image).resizable()
-                                } else {
-                                    Color.secondary.opacity(0.2)
-                                }
-                            }
-                            .frame(width: 74, height: 160)
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 14)
-                                    .strokeBorder(style == selection ? AnyShapeStyle(.tint) : AnyShapeStyle(.clear), lineWidth: 3)
-                            }
-                            Text(style.title)
-                                .font(.caption.weight(style == selection ? .semibold : .regular))
-                                .foregroundStyle(style == selection ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(style == selection ? .isSelected : [])
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-        }
-        .task(id: PreviewKey(track: player.current?.track.id, textScale: textScale)) {
-            // Waits a moment so dragging the size slider doesn't draw nine
-            // previews for every step.
-            if !previews.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
-            guard !Task.isCancelled else { return }
-            await drawPreviews()
-        }
-    }
-
-    private struct PreviewKey: Equatable {
-        var track: String?
-        var textScale: Double
-    }
-
-    private func drawPreviews() async {
-        let textScale = textScale
-        let track = player.current?.track
-        var look = LyricArtwork.Look.fallback
-        if let url = track?.coverURL(width: 640), let cover = await ImageStore.shared.image(for: url) {
-            look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
-        }
-        let title = track?.displayTitle ?? "Title"
-        let artist = track?.artistNames ?? "Artist"
-        for style in LyricArtworkStyle.allCases {
-            let image = await Task.detached(priority: .utility) { () -> UIImage in
-                let content = LyricArtwork.Content(
-                    previous: "The line before", current: "The line that's being sung right now",
-                    next: "The next line", style: style, lineStart: 0.6, textScale: textScale
-                )
-                let full = LyricArtwork.preview(LyricArtwork.Scene(look: look, content: content, title: title, artist: artist))
-                let visible = LyricArtwork.stage(for: CGRect(origin: .zero, size: full.size), tall: true).visible
-                // Small copies, so nine full frames don't stay in memory.
-                let size = CGSize(width: 222, height: 480)
-                let scale = size.height / visible.height
-                return LyricArtwork.image(size: size) { _ in
-                    full.draw(in: CGRect(x: -visible.minX * scale, y: 0, width: full.size.width * scale, height: full.size.height * scale))
-                }
-            }.value
-            previews[style] = image
-        }
-    }
-}
-
-/// The picked lyric style changing from one line to the next with the
-/// picked transition, over and over, as the lock screen would show it.
-private struct LyricTransitionPreview: View {
-    let style: LyricArtworkStyle
-    let transition: LyricTransition
-    let seconds: Double
-    let textScale: Double
-
-    @Environment(MusaPlayer.self) private var player
-    @State private var frames: [UIImage] = []
-
-    private struct Key: Equatable {
-        var track: String?
-        var style: LyricArtworkStyle
-        var transition: LyricTransition
-        var seconds: Double
-        var textScale: Double
-    }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: frames.isEmpty)) { timeline in
-            Group {
-                if frames.isEmpty {
-                    Color.secondary.opacity(0.2)
-                } else {
-                    let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 30)
-                    Image(uiImage: frames[tick % frames.count]).resizable()
-                }
-            }
-        }
-        .frame(width: 111, height: 240)
-        .clipShape(RoundedRectangle(cornerRadius: 18))
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 6)
-        .accessibilityLabel("Preview of the line change")
-        .task(id: Key(track: player.current?.track.id, style: style, transition: transition, seconds: seconds, textScale: textScale)) {
-            if !frames.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
-            guard !Task.isCancelled else { return }
-            await draw()
-        }
-    }
-
-    private func draw() async {
-        let track = player.current?.track
-        var look = LyricArtwork.Look.fallback
-        if let url = track?.coverURL(width: 640), let cover = await ImageStore.shared.image(for: url) {
-            look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
-        }
-        let title = track?.displayTitle ?? "Title"
-        let artist = track?.artistNames ?? "Artist"
-        let (style, transition, seconds, textScale) = (style, transition, seconds, textScale)
-        let made = await Task.detached(priority: .utility) { () -> [UIImage] in
-            let content = LyricArtwork.Content(
-                previous: "The line before", current: "The line that's being sung right now",
-                next: "The next line", style: style, lineStart: 0.6, textScale: textScale,
-                transition: transition, transitionSeconds: seconds
-            )
-            let scene = LyricArtwork.Scene(look: look, content: content, title: title, artist: artist)
-            var oldScene = scene
-            oldScene.content = LyricArtwork.outgoing(content) ?? content
-            let canvas = CGRect(origin: .zero, size: LyricArtwork.clipSize)
-            let from = LyricArtwork.prepare(oldScene, canvas: canvas, tall: true)
-            let to = LyricArtwork.prepare(scene, canvas: canvas, tall: true)
-            // Drawn straight at the small size, cut to what a phone shows.
-            let visible = to.stage.visible
-            let size = CGSize(width: 222, height: 480)
-            let scale = size.height / visible.height
-            func frame(_ body: (CGContext) -> Void) -> UIImage {
-                LyricArtwork.image(size: size) { context in
-                    let cg = context.cgContext
-                    cg.scaleBy(x: scale, y: scale)
-                    cg.translateBy(x: -visible.minX, y: 0)
-                    body(cg)
-                }
-            }
-            let old = frame { LyricArtwork.drawFrame(from, time: 0.6, $0) }
-            let new = frame { LyricArtwork.drawFrame(to, time: 0.6, $0) }
-            var frames = Array(repeating: old, count: 30)
-            if transition != .cut {
-                let count = LyricArtwork.introFrames(content)
-                for index in 0..<count {
-                    frames.append(frame {
-                        LyricArtwork.drawTransition(
-                            from: from, to: to, progress: Double(index) / Double(count),
-                            time: 0.6 + Double(index) / Double(LyricArtwork.transitionFPS), $0
-                        )
-                    })
-                }
-            }
-            frames += Array(repeating: new, count: 45)
-            return frames
-        }.value
-        guard !Task.isCancelled else { return }
-        frames = made
-    }
-}
-
-/// What the lock screen artwork did lately, newest first.
-/// How much the kept lock screen clips take, with a button to remove them.
-private struct MadeClipsRow: View {
-    @State private var usage: (bytes: Int, songs: Int)?
-
-    var body: some View {
-        HStack {
-            if let usage {
-                Text("\(ByteCountFormatter.string(fromByteCount: Int64(usage.bytes), countStyle: .file)), \(usage.songs) \(usage.songs == 1 ? "song" : "songs")")
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Remove", role: .destructive) {
-                Task {
-                    await LockArtStore.shared.removeAll()
-                    usage = await LockArtStore.shared.usage()
-                }
-            }
-            .buttonStyle(.borderless)
-        }
-        .task { usage = await LockArtStore.shared.usage() }
-    }
-}
-
-private struct LockArtLogView: View {
-    @State private var entries = LockArtLog.recent
-
-    var body: some View {
-        List {
-            if entries.isEmpty {
-                Text("Nothing yet. Play a track and lock the phone.").foregroundStyle(.secondary)
-            }
-            ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
-                Text(entry).font(.caption.monospaced()).textSelection(.enabled)
-            }
-        }
-        .navigationTitle("Lock screen log")
-        .refreshable { entries = LockArtLog.recent }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                ShareLink(item: entries.joined(separator: "\n")) { Image(systemName: "square.and.arrow.up") }
-            }
-        }
-    }
-}

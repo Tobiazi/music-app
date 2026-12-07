@@ -330,6 +330,10 @@ final class TidalPlayReporter {
     private func updateLog(_ id: UUID, _ change: (inout LogEntry) -> Void) {
         guard let index = log.firstIndex(where: { $0.id == id }) else { return }
         change(&log[index])
+        let entry = log[index]
+        let text = "\(entry.trackTitle) by \(entry.artistName): \(entry.outcome)\(entry.httpStatus.map { " (HTTP \($0))" } ?? "")"
+        let failed = entry.outcome.localizedCaseInsensitiveContains("fail") || (entry.httpStatus.map { !(200..<300).contains($0) } ?? false)
+        failed ? AppLog.error(.tidal, text) : AppLog.note(.tidal, text)
         saveLog()
     }
 

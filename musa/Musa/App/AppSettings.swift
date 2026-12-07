@@ -48,59 +48,8 @@ enum LockScreenLyricsStyle: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .off: "Off"
-        case .line: "Under the title"
-        case .artwork: "As the artwork"
-        }
-    }
-}
-
-/// How the lyric artwork gets onto the lock screen. Each is a different
-/// try at making it move, to compare on the phone.
-enum LockScreenEngine: String, CaseIterable, Identifiable {
-    /// A clip for each line, which opens with the change from the line before.
-    case perLine
-    /// Clips of 15 seconds of the song with all their lines and changes in
-    /// them, so the clip changes seldom and the changes play inside it.
-    case timeline
-    /// Still pictures only, as on phones without moving artwork. Works in
-    /// Low Power Mode.
-    case stills
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .perLine: "A clip for each line"
-        case .timeline: "Song timeline clips"
-        case .stills: "Still pictures"
-        }
-    }
-}
-
-/// How much of the song one timeline clip on the lock screen holds. Each
-/// new clip stands still for a moment while the lock screen loads it, so
-/// longer clips stand still less often.
-enum TimelineClipLength: String, CaseIterable, Identifiable {
-    case part
-    case minute
-    case song
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .part: "15 seconds"
-        case .minute: "1 minute"
-        case .song: "Rest of the song"
-        }
-    }
-
-    /// How many 15 second parts one clip joins at most.
-    var parts: Int {
-        switch self {
-        case .part: 1
-        case .minute: 4
-        case .song: 1000
+        case .line: "In place of the artist"
+        case .artwork: "As the cover"
         }
     }
 }
@@ -263,7 +212,7 @@ final class AppSettings {
 
     /// How big the lyric artwork's text is, 1 being each style's own size.
     var lyricTextScale: Double {
-        didSet { defaults.set(lyricTextScale, forKey: Keys.lyricTextScale) }
+        didSet { defaults.set(lyricTextScale, forKey: Keys.lyricTextScale); NotificationCenter.default.post(name: .lyricClipSettingsChanged, object: nil) }
     }
 
     static let lyricTextScaleRange: ClosedRange<Double> = 0.6...1.6
@@ -271,25 +220,17 @@ final class AppSettings {
     /// How one lyric line gives way to the next, on the lyric artwork and
     /// in the Live Activity.
     var lyricTransition: LyricTransition {
-        didSet { defaults.set(lyricTransition.rawValue, forKey: Keys.lyricTransition) }
+        didSet { defaults.set(lyricTransition.rawValue, forKey: Keys.lyricTransition); NotificationCenter.default.post(name: .lyricClipSettingsChanged, object: nil) }
     }
 
     /// How long a line takes to give way to the next, in seconds.
     var lyricTransitionSeconds: Double {
-        didSet { defaults.set(lyricTransitionSeconds, forKey: Keys.lyricTransitionSeconds) }
+        didSet { defaults.set(lyricTransitionSeconds, forKey: Keys.lyricTransitionSeconds); NotificationCenter.default.post(name: .lyricClipSettingsChanged, object: nil) }
     }
 
     struct TransitionSpeed: Hashable {
         var title: String
         var seconds: Double
-    }
-
-    var lockScreenEngine: LockScreenEngine {
-        didSet { defaults.set(lockScreenEngine.rawValue, forKey: Keys.lockScreenEngine) }
-    }
-
-    var timelineClipLength: TimelineClipLength {
-        didSet { defaults.set(timelineClipLength.rawValue, forKey: Keys.timelineClipLength) }
     }
 
     /// How many megabytes of made lock screen clips to keep, so songs
@@ -303,27 +244,15 @@ final class AppSettings {
 
     static let lockScreenCacheSizes = [300, 1000, 2000, 5000]
 
-    var stillAnimation: StillAnimation {
-        didSet { defaults.set(stillAnimation.rawValue, forKey: Keys.stillAnimation) }
-    }
-
-    var lockScreenCodec: LockScreenCodec {
-        didSet { defaults.set(lockScreenCodec.rawValue, forKey: Keys.lockScreenCodec) }
-    }
-
-    /// Clips at 720 by 960 instead of 1080 by 1440. Quicker to make.
-    var lightClips: Bool {
-        didSet { defaults.set(lightClips, forKey: Keys.lightClips) }
-    }
-
-    /// The lock screen gets a clip at once: a quick one when the real one
-    /// isn't made yet, which the real one replaces when it is.
-    var answersAtOnce: Bool {
-        didSet { defaults.set(answersAtOnce, forKey: Keys.answersAtOnce) }
+    /// The lyric styles that downloaded songs' lyric clips are made in
+    /// ahead, so they move at once, also offline. Empty makes none.
+    var downloadLyricStyles: Set<LyricArtworkStyle> {
+        didSet { defaults.set(downloadLyricStyles.map(\.rawValue).sorted(), forKey: Keys.downloadLyricStyles); NotificationCenter.default.post(name: .lyricClipSettingsChanged, object: nil) }
     }
 
     /// Seconds between handing the lock screen a clip and it starting to
-    /// play. Timeline clips are handed over this much early.
+    /// play, on top of the time Musa measures. Clips are handed over this
+    /// much early.
     var lockScreenDelay: Double {
         didSet { defaults.set(lockScreenDelay, forKey: Keys.lockScreenDelay) }
     }
@@ -389,14 +318,9 @@ final class AppSettings {
         static let lyricTextScale = "lyrics.textScale"
         static let lyricTransition = "lyrics.transition"
         static let lyricTransitionSeconds = "lyrics.transitionSeconds"
-        static let lockScreenEngine = "lockScreen.engine"
-        static let stillAnimation = "lockScreen.stillAnimation"
-        static let timelineClipLength = "lockScreen.timelineClipLength"
         static let lockScreenCacheMB = LockArtStore.limitKey
-        static let lockScreenCodec = "lockScreen.codec"
-        static let lightClips = "lockScreen.lightClips"
-        static let answersAtOnce = "lockScreen.answersAtOnce"
         static let lockScreenDelay = "lockScreen.delay"
+        static let downloadLyricStyles = "lockScreen.downloadStyles"
         static let liveActivityKaraoke = "liveActivity.karaoke"
         static let liveActivityProgress = "liveActivity.progress"
         static let lockScreenMotion = "lockScreen.motion"
@@ -426,19 +350,15 @@ final class AppSettings {
         downloadsOnMobileData = defaults.bool(forKey: Keys.downloadsOnMobileData)
         // Off until chosen in Settings. The on and off switch of 0.4 is ignored.
         lockScreenLyrics = defaults.string(forKey: Keys.lockScreenLyrics).flatMap(LockScreenLyricsStyle.init) ?? .off
-        lyricArtworkStyle = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .plain
+        lyricArtworkStyle = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .gradient
         let storedScale = defaults.object(forKey: Keys.lyricTextScale) as? Double ?? 1
         lyricTextScale = min(max(storedScale, Self.lyricTextScaleRange.lowerBound), Self.lyricTextScaleRange.upperBound)
         lyricTransition = defaults.string(forKey: Keys.lyricTransition).flatMap(LyricTransition.init) ?? .rise
         let storedSeconds = defaults.object(forKey: Keys.lyricTransitionSeconds) as? Double ?? 0.4
         lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
-        lockScreenEngine = defaults.string(forKey: Keys.lockScreenEngine).flatMap(LockScreenEngine.init) ?? .timeline
         lockScreenCacheMB = defaults.object(forKey: Keys.lockScreenCacheMB) as? Int ?? 1000
-        timelineClipLength = defaults.string(forKey: Keys.timelineClipLength).flatMap(TimelineClipLength.init) ?? .song
-        stillAnimation = defaults.string(forKey: Keys.stillAnimation).flatMap(StillAnimation.init) ?? .burst
-        lockScreenCodec = defaults.string(forKey: Keys.lockScreenCodec).flatMap(LockScreenCodec.init) ?? .automatic
-        lightClips = defaults.object(forKey: Keys.lightClips) as? Bool ?? true
-        answersAtOnce = defaults.object(forKey: Keys.answersAtOnce) as? Bool ?? true
+        downloadLyricStyles = (defaults.stringArray(forKey: Keys.downloadLyricStyles)).map { Set($0.compactMap(LyricArtworkStyle.init)) }
+            ?? [lyricArtworkStyle]
         lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0, 0), 2)
         liveActivityKaraoke = defaults.string(forKey: Keys.liveActivityKaraoke).flatMap(LyricKaraoke.init) ?? .fill
         liveActivityProgress = defaults.object(forKey: Keys.liveActivityProgress) as? Bool ?? true

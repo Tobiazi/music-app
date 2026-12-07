@@ -14,6 +14,8 @@ enum LockArtLog {
         if entries.count > 400 { entries.removeFirst(entries.count - 400) }
         lock.unlock()
         SessionLog.shared.write("lockart", ["text": text])
+        let failed = ["fail", "couldn't", "error", "late", "refused"].contains { text.localizedCaseInsensitiveContains($0) }
+        failed ? AppLog.error(.lockScreen, text) : AppLog.note(.lockScreen, text)
     }
 
     /// Newest first.

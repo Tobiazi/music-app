@@ -3,22 +3,10 @@ import UIKit
 
 /// How the lyric artwork on the lock screen looks.
 enum LyricArtworkStyle: String, CaseIterable, Identifiable, Sendable {
-    /// The line in big bold text on one colour, with a slow glow behind it.
-    case plain
-    /// The blurred cover across the whole lock screen, slowly breathing.
-    case blur
     /// Floating patches of the cover's colours behind the line.
     case gradient
-    /// The line in huge condensed capitals, with the artist running past.
-    case poster
     /// The cover as the label of a turning record, the line under it.
     case record
-    /// The line written on the label of a cassette with turning reels.
-    case cassette
-    /// The lines as chat bubbles from the artist, the next one typing.
-    case messages
-    /// The cover as a swaying instant photo with the line written under it.
-    case polaroid
     /// The line as a glowing neon sign that flickers now and then.
     case neon
 
@@ -26,14 +14,8 @@ enum LyricArtworkStyle: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .plain: "Plain"
-        case .blur: "Blur"
         case .gradient: "Gradient"
-        case .poster: "Poster"
         case .record: "Record"
-        case .cassette: "Cassette"
-        case .messages: "Messages"
-        case .polaroid: "Polaroid"
         case .neon: "Neon"
         }
     }
@@ -42,13 +24,8 @@ enum LyricArtworkStyle: String, CaseIterable, Identifiable, Sendable {
     /// whole number of times in it, so the clip loops without a jump.
     var loopSeconds: Double {
         switch self {
-        case .plain, .blur: 8
         case .gradient: 10
-        case .poster: 6
         case .record: 3
-        case .cassette: 1
-        case .messages: 2.4
-        case .polaroid: 4
         case .neon: 5
         }
     }
@@ -56,9 +33,8 @@ enum LyricArtworkStyle: String, CaseIterable, Identifiable, Sendable {
     /// Frames a second. Slow movements need fewer.
     var framesPerSecond: Int {
         switch self {
-        case .plain, .blur, .gradient, .neon: 12
-        case .poster, .messages, .polaroid: 20
-        case .record, .cassette: 24
+        case .gradient, .neon: 12
+        case .record: 24
         }
     }
 }
@@ -78,18 +54,26 @@ enum LyricArtworkStyle: String, CaseIterable, Identifiable, Sendable {
 enum LyricArtwork {
     /// The colours and cover of one track. Made once per track.
     struct Look: @unchecked Sendable {
+        /// The background: the track's accent colour, as Musa's accent is
+        /// when it's taken from the cover art.
         var color: UIColor
         /// The cover's main colours, strongest first. At least one.
         var palette: [UIColor]
         var cover: UIImage?
-        /// The cover at 48 pixels with a Gaussian blur, which drawn large
-        /// keeps only soft patches of colour.
-        var blurred: UIImage?
+
+        /// The text colour: white, or near black on a light accent.
+        var ink: UIColor { Self.isLight(color) ? UIColor(white: 0.08, alpha: 1) : .white }
+
+        static func isLight(_ color: UIColor) -> Bool {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.62
+        }
 
         static let fallback = Look(
-            color: UIColor(red: 0.16, green: 0.14, blue: 0.24, alpha: 1),
+            color: UIColor(red: 0.64, green: 0.47, blue: 1.0, alpha: 1),
             palette: [UIColor(red: 0.35, green: 0.25, blue: 0.6, alpha: 1), UIColor(red: 0.6, green: 0.2, blue: 0.45, alpha: 1)],
-            cover: nil, blurred: nil
+            cover: nil
         )
     }
 
@@ -128,22 +112,14 @@ enum LyricArtwork {
     /// without much colour gives its average grey.
     static func look(from cover: UIImage) -> Look {
         let palette = colors(of: cover)
-        let color = palette.first ?? Look.fallback.color
-        var blurred: UIImage?
-        if let image = cover.cgImage {
-            let small = Self.image(size: CGSize(width: 48, height: 48)) { _ in
-                UIImage(cgImage: image).draw(in: CGRect(x: 0, y: 0, width: 48, height: 48))
-            }
-            blurred = small
-            if let input = small.cgImage.map(CIImage.init(cgImage:)),
-               let output = CIFilter(name: "CIGaussianBlur", parameters: [
-                   kCIInputImageKey: input.clampedToExtent(), kCIInputRadiusKey: 6,
-               ])?.outputImage,
-               let soft = CIContext(options: [.useSoftwareRenderer: false]).createCGImage(output, from: input.extent) {
-                blurred = UIImage(cgImage: soft)
-            }
-        }
-        return Look(color: color, palette: palette.isEmpty ? Look.fallback.palette : palette, cover: cover, blurred: blurred)
+        let color = accent(of: cover) ?? Look.fallback.color
+        return Look(color: color, palette: palette.isEmpty ? Look.fallback.palette : palette, cover: cover)
+    }
+
+    /// The track's accent colour, worked out as Musa's accent "From cover
+    /// art" is: the cover's average colour, made bright and colourful.
+    static func accent(of cover: UIImage) -> UIColor? {
+        ArtworkColors.averageColor(of: cover)?.adjusted(saturation: 0.35...0.9, brightness: 0.85...1.0)
     }
 
     private static func colors(of cover: UIImage) -> [UIColor] {
@@ -281,39 +257,12 @@ enum LyricArtwork {
         let look = scene.look
         let content = scene.content
         let textScale = content.textScale
-        let handwriting = { (size: CGFloat) in UIFont(name: "Noteworthy-Bold", size: size) ?? UIFont.systemFont(ofSize: size, weight: .semibold) }
 
         switch content.style {
-        case .plain, .blur, .gradient:
+        case .gradient:
             prepared.front = image(size: size, opaque: false) { _ in
-                drawLines(content, in: safe, unit: u, alignment: content.style == .gradient ? .center : .left)
+                drawLines(content, in: safe, unit: u, alignment: .center, ink: look.ink)
             }
-            if content.style == .plain {
-                prepared.back = image(size: size) { context in
-                    look.color.setFill()
-                    context.fill(canvas)
-                }
-            }
-
-        case .poster:
-            prepared.back = image(size: size) { context in
-                look.color.setFill()
-                context.fill(canvas)
-                let label = NSAttributedString(string: scene.title.uppercased(), attributes: attributes(
-                    UIFont.systemFont(ofSize: u * 0.04, weight: .heavy, width: .condensed),
-                    color: UIColor(white: 1, alpha: 0.85), kern: u * 0.005, truncates: true
-                ))
-                draw(label, in: CGRect(x: safe.minX, y: safe.minY, width: safe.width, height: u * 0.06))
-                UIColor(white: 1, alpha: 0.85).setFill()
-                context.fill(CGRect(x: safe.minX, y: safe.minY + u * 0.07, width: safe.width, height: max(u * 0.006, 1)))
-                let box = CGRect(x: safe.minX, y: safe.minY + u * 0.11, width: safe.width, height: max(safe.height - u * 0.26, u * 0.1))
-                let line = fitted(content.current.uppercased(), width: box.width, maxHeight: box.height, largest: u * 0.2, smallest: u * 0.08, scale: textScale) { size in
-                    attributes(UIFont.systemFont(ofSize: size, weight: .black, width: .condensed), color: .white, lineHeight: 0.86)
-                }
-                draw(line, in: box)
-                context.fill(CGRect(x: safe.minX, y: safe.maxY - u * 0.11, width: safe.width, height: max(u * 0.006, 1)))
-            }
-            prepared.spot = CGRect(x: stage.visible.minX, y: safe.maxY - u * 0.09, width: stage.visible.width, height: u * 0.07)
 
         case .record:
             let radius = min(safe.width * 0.48, safe.height * 0.33)
@@ -336,7 +285,7 @@ enum LyricArtwork {
                 let top = center.y + radius + u * 0.06
                 let box = CGRect(x: safe.minX, y: top, width: safe.width, height: max(safe.maxY - top, u * 0.1))
                 let line = fitted(content.current, width: box.width, maxHeight: box.height, largest: u * 0.085, smallest: u * 0.05, scale: textScale) { size in
-                    attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: .white, alignment: .center)
+                    attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: look.ink, alignment: .center)
                 }
                 draw(line, in: box)
             }
@@ -353,116 +302,22 @@ enum LyricArtwork {
                 cg.fillEllipse(in: circle(center, u * 0.018))
             }
 
-        case .cassette:
-            let width = safe.width
-            let height = width * 0.64
-            let body = CGRect(x: safe.minX, y: safe.midY - height / 2, width: width, height: height)
-            let reelRadius = width * 0.1
-            prepared.spot = CGRect(x: body.minX + width * 0.3 - reelRadius, y: body.minY + height * 0.58 - reelRadius,
-                                   width: width * 0.4 + reelRadius * 2, height: reelRadius * 2)
-            prepared.back = image(size: size) { context in
-                let cg = context.cgContext
-                look.color.setFill()
-                cg.fill(canvas)
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: u * 0.012), blur: u * 0.04, color: UIColor(white: 0, alpha: 0.4).cgColor)
-                UIColor(white: 0.13, alpha: 1).setFill()
-                UIBezierPath(roundedRect: body, cornerRadius: width * 0.04).fill()
-                cg.restoreGState()
-                // The paper label with the line on it.
-                // The label reaches below the reel window, as on a real tape.
-                let label = CGRect(x: body.minX + width * 0.06, y: body.minY + height * 0.07, width: width * 0.88, height: height * 0.72)
-                UIColor(red: 0.96, green: 0.93, blue: 0.84, alpha: 1).setFill()
-                UIBezierPath(roundedRect: label, cornerRadius: width * 0.02).fill()
-                adjusted(look.palette.first ?? look.color, brightness: 2.2, saturation: 1.2).setFill()
-                cg.fill(CGRect(x: label.minX, y: label.minY + label.height * 0.08, width: label.width, height: label.height * 0.06))
-                let window = CGRect(x: body.minX + width * 0.22, y: body.minY + height * 0.44, width: width * 0.56, height: height * 0.28)
-                UIColor(white: 0.08, alpha: 1).setFill()
-                UIBezierPath(roundedRect: window, cornerRadius: window.height / 2).fill()
-                let text = CGRect(x: label.minX + label.width * 0.05, y: label.minY + label.height * 0.18,
-                                  width: label.width * 0.9, height: max(window.minY - label.minY - label.height * 0.2, 1))
-                let line = fitted(content.current, width: text.width, maxHeight: text.height, largest: u * 0.07, smallest: u * 0.035, scale: textScale) { size in
-                    attributes(handwriting(size), color: UIColor(white: 0.12, alpha: 1), alignment: .center, lineHeight: 0.85)
-                }
-                let lineHeight = min(Self.height(of: line, width: text.width), text.height)
-                draw(line, in: CGRect(x: text.minX, y: text.midY - lineHeight / 2, width: text.width, height: lineHeight))
-                // The raised part at the bottom, where the tape meets the head.
-                let foot = UIBezierPath()
-                foot.move(to: CGPoint(x: body.minX + width * 0.2, y: body.maxY))
-                foot.addLine(to: CGPoint(x: body.minX + width * 0.25, y: body.minY + height * 0.84))
-                foot.addLine(to: CGPoint(x: body.maxX - width * 0.25, y: body.minY + height * 0.84))
-                foot.addLine(to: CGPoint(x: body.maxX - width * 0.2, y: body.maxY))
-                foot.close()
-                UIColor(white: 0.19, alpha: 1).setFill()
-                foot.fill()
-                UIColor(white: 0.06, alpha: 1).setFill()
-                for x in [0.36, 0.64] {
-                    cg.fillEllipse(in: circle(CGPoint(x: body.minX + width * x, y: body.minY + height * 0.92), width * 0.02))
-                }
-                // Screws.
-                UIColor(white: 0.3, alpha: 1).setFill()
-                for corner in [CGPoint(x: body.minX + width * 0.03, y: body.minY + height * 0.05),
-                               CGPoint(x: body.maxX - width * 0.03, y: body.minY + height * 0.05),
-                               CGPoint(x: body.minX + width * 0.03, y: body.maxY - height * 0.06),
-                               CGPoint(x: body.maxX - width * 0.03, y: body.maxY - height * 0.06)] {
-                    cg.fillEllipse(in: circle(corner, width * 0.012))
-                }
-            }
-
-        case .messages:
-            var dots = CGRect.zero
-            prepared.back = image(size: size) { context in
-                look.color.setFill()
-                context.fill(canvas)
-                dots = drawMessages(scene, stage: stage, cg: context.cgContext)
-            }
-            prepared.spot = dots
-
-        case .polaroid:
-            let cardWidth = min(safe.width * 0.92, safe.height * 0.75)
-            let inset = cardWidth * 0.055
-            let photo = cardWidth - inset * 2
-            let captionHeight = cardWidth * 0.26
-            let cardSize = CGSize(width: cardWidth, height: inset + photo + captionHeight)
-            prepared.back = image(size: size) { context in
-                look.color.setFill()
-                context.fill(canvas)
-            }
-            let margin = u * 0.06
-            let pieceSize = CGSize(width: cardSize.width + margin * 2, height: cardSize.height + margin * 2)
-            prepared.piece = image(size: pieceSize, opaque: false) { context in
-                let cg = context.cgContext
-                let card = CGRect(x: margin, y: margin * 0.6, width: cardSize.width, height: cardSize.height)
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: u * 0.012), blur: u * 0.04, color: UIColor(white: 0, alpha: 0.4).cgColor)
-                UIColor(red: 0.98, green: 0.97, blue: 0.94, alpha: 1).setFill()
-                cg.fill(card)
-                cg.restoreGState()
-                let photoRect = CGRect(x: card.minX + inset, y: card.minY + inset, width: photo, height: photo)
-                if let cover = look.cover {
-                    cover.draw(in: photoRect)
-                } else {
-                    look.color.setFill()
-                    cg.fill(photoRect)
-                }
-                let caption = CGRect(x: photoRect.minX, y: photoRect.maxY + inset * 0.5, width: photo, height: max(captionHeight - inset, 1))
-                let line = fitted(content.current, width: caption.width, maxHeight: caption.height, largest: u * 0.065, smallest: u * 0.032, scale: textScale) { size in
-                    attributes(handwriting(size), color: UIColor(white: 0.15, alpha: 1), alignment: .center, lineHeight: 0.9)
-                }
-                let lineHeight = min(height(of: line, width: caption.width), caption.height)
-                draw(line, in: CGRect(x: caption.minX, y: caption.midY - lineHeight / 2, width: caption.width, height: lineHeight))
-            }
-            prepared.pieceRect = CGRect(x: safe.midX - pieceSize.width / 2, y: safe.midY - pieceSize.height / 2,
-                                        width: pieceSize.width, height: pieceSize.height)
-
         case .neon:
             let tube = adjusted(look.palette.first ?? look.color, brightness: 3, saturation: 1.3)
             prepared.back = image(size: size) { context in
                 let cg = context.cgContext
-                adjusted(look.color, brightness: 0.35).setFill()
+                look.color.setFill()
                 cg.fill(canvas)
-                // A wall lit by the sign.
-                radialGlow(tube.withAlphaComponent(0.22), at: CGPoint(x: safe.midX, y: safe.midY), radius: u * 0.75, cg)
+                // Darker towards the edges, so the sign's light shows.
+                radialGlow(UIColor(white: 1, alpha: 0.25), at: CGPoint(x: safe.midX, y: safe.midY), radius: u * 0.6, cg)
+                let shade = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                    UIColor(white: 0, alpha: 0).cgColor, UIColor(white: 0, alpha: 0.45).cgColor,
+                ] as CFArray, locations: [0.3, 1])
+                if let shade {
+                    let center = CGPoint(x: safe.midX, y: safe.midY)
+                    cg.drawRadialGradient(shade, startCenter: center, startRadius: 0, endCenter: center,
+                                          endRadius: max(size.width, size.height) * 0.7, options: .drawsAfterEndLocation)
+                }
             }
             let sign = { (glow: CGFloat, alpha: CGFloat) in
                 image(size: size, opaque: false) { context in
@@ -498,57 +353,21 @@ enum LyricArtwork {
         prepared.back?.draw(in: canvas)
 
         switch scene.content.style {
-        case .plain:
-            // A soft light going round behind the text.
-            let angle = 2 * Double.pi * phase(time, 8)
-            let center = CGPoint(x: stage.safe.midX + CGFloat(cos(angle)) * u * 0.25,
-                                 y: stage.safe.midY + CGFloat(sin(angle)) * u * 0.3)
-            radialGlow(adjusted(look.color, brightness: 1.9).withAlphaComponent(0.55), at: center, radius: u * 0.75, cg)
-
-        case .blur:
-            let breathe = 1.25 + 0.07 * CGFloat(sin(2 * Double.pi * phase(time, 8)))
-            if let blurred = look.blurred {
-                let side = max(canvas.width, canvas.height) * breathe
-                let drift = u * 0.03 * CGFloat(cos(2 * Double.pi * phase(time, 8)))
-                cg.interpolationQuality = .high
-                blurred.draw(in: CGRect(x: canvas.midX - side / 2 + drift, y: canvas.midY - side / 2, width: side, height: side))
-            } else {
-                look.color.setFill()
-                cg.fill(canvas)
-            }
-            UIColor(white: 0, alpha: 0.28).setFill()
-            cg.fill(canvas)
-
         case .gradient:
             look.color.setFill()
             cg.fill(canvas)
-            let colors = look.palette + [adjusted(look.color, brightness: 1.8)]
-            for (index, color) in colors.prefix(4).enumerated() {
+            // Lighter and deeper patches of the accent and the cover's
+            // colours drift over it.
+            let colors = [UIColor(white: 1, alpha: 0.45), adjusted(look.color, brightness: 0.6).withAlphaComponent(0.6)]
+                + look.palette.prefix(2).map { $0.adjusted(saturation: 0.4...0.85, brightness: 0.75...0.95).withAlphaComponent(0.65) }
+            for (index, color) in colors.enumerated() {
                 let a = 2 * Double.pi * (phase(time, 10) + Double(index) * 0.27)
                 let center = CGPoint(
                     x: stage.visible.midX + CGFloat(cos(a)) * stage.visible.width * 0.45,
                     y: stage.safe.midY + CGFloat(sin(2 * a + Double(index))) * canvas.height * 0.25
                 )
-                radialGlow(adjusted(color, brightness: 1.6).withAlphaComponent(0.8), at: center, radius: u * 0.9, cg)
+                radialGlow(color, at: center, radius: u * 0.9, cg)
             }
-
-        case .poster:
-            // The artist and title running past, one copy after another.
-            let spot = prepared.spot
-            let text = NSAttributedString(string: "\(scene.artist) · \(scene.title) · ".uppercased(), attributes: attributes(
-                UIFont.systemFont(ofSize: max(spot.height * 0.7, 1), weight: .heavy, width: .condensed),
-                color: UIColor(white: 1, alpha: 0.9), kern: u * 0.004
-            ))
-            let width = max(text.size().width, 1)
-            let shift = CGFloat(phase(time, 6)) * width
-            cg.saveGState()
-            cg.clip(to: spot)
-            var x = spot.minX - shift
-            while x < spot.maxX {
-                text.draw(at: CGPoint(x: x, y: spot.minY))
-                x += width
-            }
-            cg.restoreGState()
 
         case .record:
             let label = prepared.spot
@@ -567,56 +386,6 @@ enum LyricArtwork {
                 cg.fill(CGRect(x: -half * 0.1, y: -half, width: half * 0.2, height: half))
             }
             cg.restoreGState()
-
-        case .cassette:
-            // Six spokes repeat every sixth of a turn, so a one second clip loops.
-            let spot = prepared.spot
-            let radius = spot.height / 2
-            let angle = CGFloat(2 * Double.pi / 6 * phase(time, 1))
-            for center in [CGPoint(x: spot.minX + radius, y: spot.midY), CGPoint(x: spot.maxX - radius, y: spot.midY)] {
-                UIColor(red: 0.25, green: 0.18, blue: 0.12, alpha: 1).setFill()
-                cg.fillEllipse(in: circle(center, radius * 0.95))
-                UIColor(white: 0.92, alpha: 1).setFill()
-                cg.fillEllipse(in: circle(center, radius * 0.5))
-                cg.saveGState()
-                cg.translateBy(x: center.x, y: center.y)
-                cg.rotate(by: angle)
-                UIColor(white: 0.2, alpha: 1).setFill()
-                for spoke in 0..<6 {
-                    cg.saveGState()
-                    cg.rotate(by: CGFloat(spoke) * .pi / 3)
-                    cg.fill(CGRect(x: -radius * 0.05, y: radius * 0.16, width: radius * 0.1, height: radius * 0.28))
-                    cg.restoreGState()
-                }
-                cg.restoreGState()
-                UIColor(white: 0.2, alpha: 1).setFill()
-                cg.fillEllipse(in: circle(center, radius * 0.14))
-            }
-
-        case .messages:
-            // Three dots in the typing bubble, rising one after another.
-            let spot = prepared.spot
-            if spot.width > 0 {
-                let dot = u * 0.022
-                for index in 0..<3 {
-                    let wave = max(sin(2 * Double.pi * (phase(time, 1.2) - Double(index) * 0.15)), 0)
-                    let lift = CGFloat(wave) * dot * 0.8
-                    UIColor(white: 1, alpha: 0.45 + 0.4 * CGFloat(wave)).setFill()
-                    let x = spot.midX + (CGFloat(index) - 1) * dot * 1.8 - dot / 2
-                    cg.fillEllipse(in: CGRect(x: x, y: spot.midY - dot / 2 - lift, width: dot, height: dot))
-                }
-            }
-
-        case .polaroid:
-            if let piece = prepared.piece {
-                let sway = -0.05 + 0.03 * sin(2 * Double.pi * phase(time, 4))
-                let rect = prepared.pieceRect
-                cg.saveGState()
-                cg.translateBy(x: rect.midX, y: rect.minY + rect.height * 0.1)
-                cg.rotate(by: CGFloat(sway))
-                piece.draw(in: CGRect(x: -rect.width / 2, y: -rect.height * 0.1, width: rect.width, height: rect.height))
-                cg.restoreGState()
-            }
 
         case .neon:
             guard lines else { return }
@@ -643,8 +412,8 @@ enum LyricArtwork {
     /// the picture, so the whole picture cross-fades instead.
     static func movesLinesAlone(_ style: LyricArtworkStyle) -> Bool {
         switch style {
-        case .plain, .blur, .gradient, .neon: true
-        case .poster, .record, .cassette, .messages, .polaroid: false
+        case .gradient, .neon: true
+        case .record: false
         }
     }
 
@@ -776,15 +545,15 @@ enum LyricArtwork {
 
     /// The current line in big bold text and the next one dimmed below it,
     /// centred in `box` as a block.
-    private static func drawLines(_ content: Content, in box: CGRect, unit u: CGFloat, alignment: NSTextAlignment) {
+    private static func drawLines(_ content: Content, in box: CGRect, unit u: CGFloat, alignment: NSTextAlignment, ink: UIColor) {
         let width = box.width
         let current = fitted(content.current, width: width, maxHeight: box.height * 0.75, largest: u * 0.1, smallest: u * 0.06, scale: content.textScale) { size in
-            attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: .white, alignment: alignment, shadow: u)
+            attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: ink, alignment: alignment, shadow: ink == .white ? u : nil)
         }
         var next: NSAttributedString?
         if let text = content.next, !text.isEmpty {
             next = fitted(text, width: width, maxHeight: box.height * 0.22, largest: u * 0.055, smallest: u * 0.042, scale: content.textScale) { size in
-                attributes(UIFont.systemFont(ofSize: size, weight: .semibold), color: UIColor(white: 1, alpha: 0.5), alignment: alignment)
+                attributes(UIFont.systemFont(ofSize: size, weight: .semibold), color: ink.withAlphaComponent(0.55), alignment: alignment)
             }
         }
         let currentHeight = min(height(of: current, width: width), box.height * 0.75)
@@ -798,86 +567,6 @@ enum LyricArtwork {
             draw(next, in: CGRect(x: box.minX, y: y, width: width, height: nextHeight))
         }
     }
-
-    /// Draws the chat and returns where the typing dots go, or an empty
-    /// rect when no line follows.
-    private static func drawMessages(_ scene: Scene, stage: Stage, cg: CGContext) -> CGRect {
-        let u = stage.unit
-        let safe = stage.safe
-
-        let avatar = u * 0.13
-        let avatarRect = CGRect(x: safe.midX - avatar / 2, y: safe.minY, width: avatar, height: avatar)
-        cg.saveGState()
-        cg.addEllipse(in: avatarRect)
-        cg.clip()
-        if let cover = scene.look.cover {
-            cover.draw(in: avatarRect)
-        } else {
-            UIColor(white: 1, alpha: 0.2).setFill()
-            cg.fill(avatarRect)
-        }
-        cg.restoreGState()
-        let name = NSAttributedString(string: scene.artist, attributes: attributes(
-            UIFont.systemFont(ofSize: u * 0.038, weight: .semibold), color: UIColor(white: 1, alpha: 0.85),
-            alignment: .center, truncates: true
-        ))
-        draw(name, in: CGRect(x: safe.minX, y: avatarRect.maxY + u * 0.015, width: safe.width, height: u * 0.06))
-        let contentTop = avatarRect.maxY + u * 0.1
-
-        let maxBubble = safe.width * 0.88
-        let padX = u * 0.04, padY = u * 0.026
-        let textWidth = maxBubble - padX * 2
-        let spacing = u * 0.024
-
-        struct Bubble {
-            var text: NSAttributedString?
-            var fill: UIColor
-            var size: CGSize
-        }
-        func bubble(_ text: NSAttributedString, fill: UIColor, maxHeight: CGFloat) -> Bubble {
-            let bounds = text.boundingRect(with: CGSize(width: textWidth, height: .greatestFiniteMagnitude),
-                                           options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-            return Bubble(text: text, fill: fill, size: CGSize(
-                width: min(bounds.width.rounded(.up), textWidth) + padX * 2,
-                height: min(bounds.height.rounded(.up), maxHeight) + padY * 2
-            ))
-        }
-
-        var bubbles: [Bubble] = []
-        if let previous = scene.content.previous, !previous.isEmpty {
-            let text = NSAttributedString(string: previous, attributes: attributes(
-                UIFont.systemFont(ofSize: u * 0.05 * CGFloat(scene.content.textScale)), color: UIColor(white: 1, alpha: 0.8), truncates: true
-            ))
-            bubbles.append(bubble(text, fill: UIColor(white: 1, alpha: 0.16), maxHeight: u * 0.14))
-        }
-        let current = fitted(scene.content.current, width: textWidth, maxHeight: u * 0.36, largest: u * 0.072, smallest: u * 0.05, scale: scene.content.textScale) { size in
-            attributes(UIFont.systemFont(ofSize: size, weight: .medium), color: UIColor(white: 0.08, alpha: 1))
-        }
-        bubbles.append(bubble(current, fill: .white, maxHeight: u * 0.36))
-        if let next = scene.content.next, !next.isEmpty {
-            bubbles.append(Bubble(text: nil, fill: UIColor(white: 1, alpha: 0.16), size: CGSize(width: u * 0.18, height: u * 0.095)))
-        }
-
-        // Newest at the bottom. The oldest goes when there's no room.
-        var dots = CGRect.zero
-        var y = safe.maxY
-        for item in bubbles.reversed() {
-            let top = y - item.size.height
-            guard top >= contentTop else { break }
-            let rect = CGRect(x: safe.minX, y: top, width: item.size.width, height: item.size.height)
-            item.fill.setFill()
-            UIBezierPath(roundedRect: rect, cornerRadius: min(u * 0.05, rect.height / 2)).fill()
-            if let text = item.text {
-                draw(text, in: rect.insetBy(dx: padX, dy: padY))
-            } else {
-                dots = rect
-            }
-            y = top - spacing
-        }
-        return dots
-    }
-
-    // MARK: - Drawing helpers
 
     static func image(size: CGSize, opaque: Bool = true, _ actions: (UIGraphicsImageRendererContext) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat()

@@ -22,11 +22,13 @@ struct MusaApp: App {
     @State private var sessionRecorder: SessionRecorder
     @State private var history: PlayHistory
     @State private var browse = BrowseStore()
+    @State private var downloadLyricClips: DownloadLyricClips
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // Before any request, so a recorded session or the replay test sees them all.
         NetworkTap.install()
+        AppLog.note(.app, "Musa started")
         DiskCache.configureImageCache()
         let auth = TidalAuth()
         let settings = AppSettings()
@@ -70,7 +72,13 @@ struct MusaApp: App {
         _trackDetails = State(initialValue: trackDetails)
         _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection, details: trackDetails))
         // A downloaded track keeps its details, so its offline plays have them.
-        downloads.onTrackSaved = { trackDetails.prefetch([$0]) }
+        let downloadLyricClips = DownloadLyricClips(downloads: downloads, catalog: catalog, settings: settings)
+        _downloadLyricClips = State(initialValue: downloadLyricClips)
+        downloads.onTrackSaved = {
+            trackDetails.prefetch([$0])
+            downloadLyricClips.start()
+        }
+        downloadLyricClips.start()
         // Tracks downloaded before Musa kept details.
         trackDetails.prefetch(Array(downloads.tracks.keys))
     }
@@ -101,6 +109,7 @@ struct MusaApp: App {
         }
         .onChange(of: scenePhase) { _, phase in
             sessionRecorder.phaseChanged(to: phase)
+            AppLog.note(.app, phase == .active ? "Opened" : phase == .background ? "In the background" : "Inactive")
             if phase == .active {
                 reporter.flush()
                 recorder.flush()
