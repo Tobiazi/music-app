@@ -260,6 +260,199 @@ final class LockArtTests: XCTestCase {
         }
     }
 
+    // MARK: - Song timeline
+
+    private func timeline(_ style: LyricArtworkStyle = .plain, transition: LyricTransition = .rise) -> LyricTimeline {
+        LyricTimeline(
+            trackID: "t1",
+            lines: [
+                .init(start: 4.0, text: "First line here"),
+                .init(start: 9.5, text: "Second line comes"),
+                .init(start: 14.2, text: "♪"),
+                .init(start: 21.0, text: "Last line"),
+            ],
+            style: style, textScale: 1, transition: transition, transitionSeconds: 0.4, duration: 40
+        )
+    }
+
+    func testTimelineFindsLinesAndChanges() {
+        let line = timeline()
+        XCTAssertNil(line.index(at: 3.9))
+        XCTAssertEqual(line.index(at: 4.0), 0)
+        XCTAssertEqual(line.index(at: 14.1), 1)
+        XCTAssertEqual(line.index(at: 99), 3)
+        XCTAssertEqual(line.content(nil).current, "♪")
+        XCTAssertEqual(line.content(nil).next, "First line here")
+        XCTAssertEqual(line.content(1).previous, "First line here")
+        XCTAssertEqual(line.content(1).next, "♪")
+        XCTAssertEqual(line.content(1).lineEnd, 14.2)
+        XCTAssertNil(line.upcoming(after: 3))
+        XCTAssertEqual(line.upcoming(after: nil)?.current, "First line here")
+        // Half the change before the line starts, half after.
+        XCTAssertFalse(line.isChanging(at: 9.25))
+        XCTAssertTrue(line.isChanging(at: 9.35))
+        XCTAssertTrue(line.isChanging(at: 9.65))
+        XCTAssertFalse(line.isChanging(at: 9.75))
+        XCTAssertFalse(timeline(transition: .cut).isChanging(at: 9.5))
+        XCTAssertEqual(line.chunkCount, 3)
+        XCTAssertEqual(line.span(of: 0), 0...18)
+        XCTAssertEqual(line.span(of: 2), 30...40)
+        XCTAssertEqual(line.key, timeline().key, "the same every time")
+        XCTAssertNotEqual(line.key, timeline(.neon).key)
+    }
+
+    func testTimelineFramesSpeedUpForChanges() {
+        for style in LyricArtworkStyle.allCases {
+            let line = timeline(style)
+            let times = line.frameTimes(of: 0)
+            XCTAssertEqual(times.first, 0)
+            XCTAssertLessThan(times.last ?? 0, 18 * 600)
+            XCTAssertEqual(zip(times, times.dropFirst()).filter { $0 >= $1 }.count, 0, "\(style.rawValue) rises")
+            // Every frame in a change is a 30th of a second from the next.
+            let change = times.filter { line.isChanging(at: Double($0) / 600) }
+            XCTAssertGreaterThanOrEqual(change.count, 2 * 11, "\(style.rawValue): two changes in the first chunk")
+            for (a, b) in zip(change, change.dropFirst()) where b - a < 100 {
+                XCTAssertEqual(b - a, 20, style.rawValue)
+            }
+        }
+    }
+
+    func testTimelineDrawsTheRightLine() {
+        let line = timeline()
+        let look = scene(.plain).look
+        let size = CGSize(width: 270, height: 360)
+        let painter = LyricTimelinePainter(timeline: line, look: look, title: "T", artist: "A", size: LyricArtwork.clipSize)
+        let canvas = CGRect(origin: .zero, size: LyricArtwork.clipSize)
+        func alone(_ index: Int?, at time: Double) -> UIImage {
+            let prepared = LyricArtwork.prepare(LyricArtwork.Scene(look: look, content: line.content(index), title: "T", artist: "A"),
+                                                canvas: canvas, tall: true)
+            return LyricArtwork.image(size: size) { context in
+                context.cgContext.scaleBy(x: size.width / canvas.width, y: size.height / canvas.height)
+                LyricArtwork.drawFrame(prepared, time: time, context.cgContext)
+            }
+        }
+        XCTAssertLessThanOrEqual(difference(painter.image(at: 2, size: size), alone(nil, at: 2)), 3)
+        XCTAssertLessThanOrEqual(difference(painter.image(at: 7, size: size), alone(0, at: 7)), 3)
+        XCTAssertLessThanOrEqual(difference(painter.image(at: 12, size: size), alone(1, at: 12)), 3)
+        XCTAssertGreaterThan(difference(painter.image(at: 9.5, size: size), alone(1, at: 9.5)), 10, "mid-change")
+    }
+
+    func testTimelineClipAsH264() async throws {
+        let size = CGSize(width: 720, height: 960)
+        let url = try await LyricTimeline.makeClip(
+            timeline(), chunk: 0, look: scene(.plain).look, title: "T", artist: "A", size: size, codec: .h264,
+            at: folder.appendingPathComponent("chunk")
+        )
+        XCTAssertEqual(url.pathExtension, "mp4")
+        try await check(url, width: 720, height: 960, seconds: 18)
+        // The last chunk ends with the track.
+        let last = try await LyricTimeline.makeClip(
+            timeline(.record), chunk: 2, look: scene(.record).look, title: "T", artist: "A", size: size, codec: .automatic,
+            at: folder.appendingPathComponent("last")
+        )
+        try await check(last, width: 720, height: 960, seconds: 10)
+    }
+
+    func testClipsAsHEVC() async throws {
+        let url = try await LockScreenArt.makeIntroClip(
+            moving(.gradient, .zoom), options: .init(size: CGSize(width: 720, height: 960), codec: .hevc),
+            at: folder.appendingPathComponent("hevc")
+        )
+        let asset = AVURLAsset(url: url)
+        let track = try XCTUnwrap(try await asset.loadTracks(withMediaType: .video).first)
+        let formats = try await track.load(.formatDescriptions)
+        XCTAssertEqual(formats.first.map(CMFormatDescriptionGetMediaSubType), kCMVideoCodecType_HEVC)
+        try await check(url, width: 720, height: 960, seconds: LyricArtwork.introSeconds(moving(.gradient, .zoom).content))
+    }
+
+    func testTestClipAndStillClip() async throws {
+        let url = try await LockScreenTestClip.make(at: folder.appendingPathComponent("test"))
+        try await check(url, width: 720, height: 960, seconds: 4)
+        XCTAssertEqual(LockScreenTestClip.preview().size, CGSize(width: 720, height: 960))
+        let still = try await LockScreenArt.makeStillClip(
+            LyricArtwork.preview(scene(.plain)), options: .init(size: LyricArtwork.clipSize, codec: .automatic),
+            at: folder.appendingPathComponent("still")
+        )
+        try await check(still, width: 720, height: 960, seconds: 1)
+    }
+
+    // MARK: - Still pictures
+
+    func testStillTransitionsAndAnimatedImage() {
+        let size = CGSize(width: 300, height: 300)
+        let scene = moving(.plain, .rise)
+        let start = LyricArtwork.renderTransition(scene, progress: 0, size: size)
+        let end = LyricArtwork.renderTransition(scene, progress: 1, size: size)
+        var old = scene
+        old.content = LyricArtwork.outgoing(scene.content)!
+        XCTAssertLessThanOrEqual(difference(start, LyricArtwork.render(old, size: size)), 3)
+        XCTAssertLessThanOrEqual(difference(end, LyricArtwork.render(scene, size: size)), 3)
+        let animated = LyricArtwork.animatedTransition(scene, size: size)
+        let frames = try! XCTUnwrap(animated.images)
+        XCTAssertGreaterThan(frames.count, 8)
+        XCTAssertGreaterThan(animated.duration, 2)
+        XCTAssertNil(LyricArtwork.animatedTransition(self.scene(.plain), size: size).images, "a cut has nothing to animate")
+    }
+
+    // MARK: - Diagnostics and the Live Activity
+
+    func testDiagnosticsNameWhatBlocksMovingArtwork() {
+        var diagnostics = LockScreenDiagnostics(
+            lowPowerMode: false, reduceMotion: false, videoAutoplay: true, supportsTallArtwork: true, animatedKeys: [], h264Refused: false
+        )
+        XCTAssertTrue(diagnostics.blockers.isEmpty)
+        diagnostics.lowPowerMode = true
+        diagnostics.videoAutoplay = false
+        XCTAssertEqual(diagnostics.blockers.count, 2)
+        XCTAssertTrue(diagnostics.blockers[0].contains("Low Power Mode"))
+        XCTAssertTrue(diagnostics.summary.contains("low power on"))
+    }
+
+    func testLiveActivityTimesStaySteady() throws {
+        let now = Date()
+        XCTAssertEqual(LyricsLiveActivity.steady(now, now.addingTimeInterval(0.2)), now.addingTimeInterval(0.2))
+        XCTAssertEqual(LyricsLiveActivity.steady(now, now.addingTimeInterval(0.5)), now)
+        XCTAssertEqual(LyricsLiveActivity.steady(now, nil), now)
+        var state = LyricsActivityAttributes.ContentState(title: "T", artist: "A", line: "L", next: nil, isPlaying: true, cover: nil)
+        state.karaoke = .fill
+        state.lineStart = now
+        state.lineEnd = now.addingTimeInterval(3)
+        let data = try JSONEncoder().encode(state)
+        XCTAssertLessThan(data.count, 4096)
+        XCTAssertEqual(try JSONDecoder().decode(LyricsActivityAttributes.ContentState.self, from: data), state)
+    }
+
+    /// Saves the first timeline chunk around a change, and the test clip,
+    /// for a person to look at.
+    func testSaveTimelineToLookAt() throws {
+        guard let path = ProcessInfo.processInfo.environment["MUSA_FRAMES_DIR"] else {
+            throw XCTSkip("MUSA_FRAMES_DIR isn't set")
+        }
+        let output = URL(fileURLWithPath: path).appendingPathComponent("timeline")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        for style in [LyricArtworkStyle.plain, .neon, .messages] {
+            let painter = LyricTimelinePainter(timeline: timeline(style), look: scene(style).look, title: "T", artist: "A", size: LyricArtwork.clipSize)
+            let times = [3.7, 3.85, 4.0, 4.15, 9.3, 9.45, 9.6, 9.75]
+            let visible = LyricArtwork.stage(for: CGRect(origin: .zero, size: LyricArtwork.clipSize), tall: true).visible
+            let width = visible.width / 3, height = visible.height / 3
+            let sheet = LyricArtwork.image(size: CGSize(width: (width + 8) * CGFloat(times.count), height: height)) { context in
+                for (index, time) in times.enumerated() {
+                    let frame = painter.image(at: time, size: CGSize(width: LyricArtwork.clipSize.width / 3, height: LyricArtwork.clipSize.height / 3))
+                    let x = CGFloat(index) * (width + 8)
+                    context.cgContext.saveGState()
+                    context.cgContext.clip(to: CGRect(x: x, y: 0, width: width, height: height))
+                    frame.draw(at: CGPoint(x: x - visible.minX / 3, y: 0))
+                    context.cgContext.restoreGState()
+                }
+            }
+            try XCTUnwrap(sheet.pngData()).write(to: output.appendingPathComponent("\(style.rawValue).png"))
+        }
+        let test = LyricArtwork.image(size: CGSize(width: 720, height: 960)) { context in
+            LockScreenTestClip.draw(frame: 40, of: 120, fps: 30, size: CGSize(width: 720, height: 960), context.cgContext)
+        }
+        try XCTUnwrap(test.pngData()).write(to: output.appendingPathComponent("test-clip.png"))
+    }
+
     func testSquareVideoCoverIsCroppedToTall() async throws {
         let square = try await ClipWriter.write(to: folder.appendingPathComponent("square"), size: CGSize(width: 640, height: 640), fps: 25) { frame, context in
             guard frame < 50 else { return false }

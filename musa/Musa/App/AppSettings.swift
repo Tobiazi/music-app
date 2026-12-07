@@ -54,6 +54,73 @@ enum LockScreenLyricsStyle: String, CaseIterable, Identifiable {
     }
 }
 
+/// How the lyric artwork gets onto the lock screen. Each is a different
+/// try at making it move, to compare on the phone.
+enum LockScreenEngine: String, CaseIterable, Identifiable {
+    /// A clip for each line, which opens with the change from the line before.
+    case perLine
+    /// Clips of 15 seconds of the song with all their lines and changes in
+    /// them, so the clip changes seldom and the changes play inside it.
+    case timeline
+    /// Still pictures only, as on phones without moving artwork. Works in
+    /// Low Power Mode.
+    case stills
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .perLine: "A clip for each line"
+        case .timeline: "Song timeline clips"
+        case .stills: "Still pictures"
+        }
+    }
+}
+
+/// How still lyric pictures change from one line to the next.
+enum StillAnimation: String, CaseIterable, Identifiable {
+    /// The new picture at once.
+    case none
+    /// A few pictures between the old and new line, sent quickly one after
+    /// another, so iOS's own short cross-fade blends them.
+    case burst
+    /// An animated image of the change, in case iOS plays it.
+    case animatedImage
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: "One picture"
+        case .burst: "In-between pictures"
+        case .animatedImage: "Animated image"
+        }
+    }
+}
+
+/// The video format of lock screen clips.
+enum LockScreenCodec: String, CaseIterable, Identifiable {
+    /// H.264, or Motion JPEG when iOS won't encode H.264 in the background.
+    case automatic
+    /// H.264 only. A clip that can't be H.264 isn't made.
+    case h264
+    /// HEVC only.
+    case hevc
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .automatic: "H.264 or Motion JPEG"
+        case .h264: "H.264 only"
+        case .hevc: "HEVC only"
+        }
+    }
+
+    var codec: ClipWriter.Codec { self == .hevc ? .hevc : .h264 }
+    var allowsJPEG: Bool { self == .automatic }
+}
+
 /// The haptic tap when changing tabs.
 enum TabHaptics: String, CaseIterable, Identifiable {
     case off
@@ -189,6 +256,44 @@ final class AppSettings {
         var seconds: Double
     }
 
+    var lockScreenEngine: LockScreenEngine {
+        didSet { defaults.set(lockScreenEngine.rawValue, forKey: Keys.lockScreenEngine) }
+    }
+
+    var stillAnimation: StillAnimation {
+        didSet { defaults.set(stillAnimation.rawValue, forKey: Keys.stillAnimation) }
+    }
+
+    var lockScreenCodec: LockScreenCodec {
+        didSet { defaults.set(lockScreenCodec.rawValue, forKey: Keys.lockScreenCodec) }
+    }
+
+    /// Clips at 720 by 960 instead of 1080 by 1440. Quicker to make.
+    var lightClips: Bool {
+        didSet { defaults.set(lightClips, forKey: Keys.lightClips) }
+    }
+
+    /// The lock screen gets a clip at once: a quick one when the real one
+    /// isn't made yet, which the real one replaces when it is.
+    var answersAtOnce: Bool {
+        didSet { defaults.set(answersAtOnce, forKey: Keys.answersAtOnce) }
+    }
+
+    /// Seconds between handing the lock screen a clip and it starting to
+    /// play. Timeline clips are handed over this much early.
+    var lockScreenDelay: Double {
+        didSet { defaults.set(lockScreenDelay, forKey: Keys.lockScreenDelay) }
+    }
+
+    var liveActivityKaraoke: LyricKaraoke {
+        didSet { defaults.set(liveActivityKaraoke.rawValue, forKey: Keys.liveActivityKaraoke) }
+    }
+
+    /// A bar in the Live Activity that follows the song.
+    var liveActivityProgress: Bool {
+        didSet { defaults.set(liveActivityProgress, forKey: Keys.liveActivityProgress) }
+    }
+
     static let lyricTransitionSpeeds = [
         TransitionSpeed(title: "Quick", seconds: 0.25),
         TransitionSpeed(title: "Normal", seconds: 0.4),
@@ -241,6 +346,14 @@ final class AppSettings {
         static let lyricTextScale = "lyrics.textScale"
         static let lyricTransition = "lyrics.transition"
         static let lyricTransitionSeconds = "lyrics.transitionSeconds"
+        static let lockScreenEngine = "lockScreen.engine"
+        static let stillAnimation = "lockScreen.stillAnimation"
+        static let lockScreenCodec = "lockScreen.codec"
+        static let lightClips = "lockScreen.lightClips"
+        static let answersAtOnce = "lockScreen.answersAtOnce"
+        static let lockScreenDelay = "lockScreen.delay"
+        static let liveActivityKaraoke = "liveActivity.karaoke"
+        static let liveActivityProgress = "liveActivity.progress"
         static let lockScreenMotion = "lockScreen.motion"
         static let lyricsLiveActivity = "lyrics.liveActivity"
         static let downloadQuality = "downloads.quality"
@@ -274,6 +387,14 @@ final class AppSettings {
         lyricTransition = defaults.string(forKey: Keys.lyricTransition).flatMap(LyricTransition.init) ?? .rise
         let storedSeconds = defaults.object(forKey: Keys.lyricTransitionSeconds) as? Double ?? 0.4
         lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
+        lockScreenEngine = defaults.string(forKey: Keys.lockScreenEngine).flatMap(LockScreenEngine.init) ?? .timeline
+        stillAnimation = defaults.string(forKey: Keys.stillAnimation).flatMap(StillAnimation.init) ?? .burst
+        lockScreenCodec = defaults.string(forKey: Keys.lockScreenCodec).flatMap(LockScreenCodec.init) ?? .automatic
+        lightClips = defaults.bool(forKey: Keys.lightClips)
+        answersAtOnce = defaults.object(forKey: Keys.answersAtOnce) as? Bool ?? true
+        lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0.3, 0), 2)
+        liveActivityKaraoke = defaults.string(forKey: Keys.liveActivityKaraoke).flatMap(LyricKaraoke.init) ?? .fill
+        liveActivityProgress = defaults.object(forKey: Keys.liveActivityProgress) as? Bool ?? true
         lockScreenMotion = defaults.string(forKey: Keys.lockScreenMotion).flatMap(LockScreenMotion.init) ?? .albumCovers
         lyricsLiveActivity = defaults.bool(forKey: Keys.lyricsLiveActivity)
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)

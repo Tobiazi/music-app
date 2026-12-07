@@ -14,7 +14,7 @@ import VideoToolbox
 /// AVAssetWriter only puts the frames in a QuickTime file.
 enum ClipWriter {
     enum Codec: String, Sendable {
-        case h264, jpeg
+        case h264, hevc, jpeg
     }
 
     enum Failure: Error {
@@ -56,15 +56,15 @@ enum ClipWriter {
         let time: (Int) -> CMTime = { frame in
             frameTime?(frame) ?? CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
         }
-        if codec == .h264, !(h264Refused && fallback) {
+        if codec != .jpeg, !(h264Refused && fallback) {
             do {
                 let file = url.deletingPathExtension().appendingPathExtension("mp4")
-                try await writeH264(to: file, size: size, fps: fps, time: time, draw: draw)
-                return (file, .h264)
+                try await writeH264(to: file, size: size, fps: fps, hevc: codec == .hevc, time: time, draw: draw)
+                return (file, codec)
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
                 setH264Refused(true)
-                LockArtLog.note("H.264 failed (\(error))")
+                LockArtLog.note("\(codec == .hevc ? "HEVC" : "H.264") failed (\(error))")
                 if !fallback { throw error }
             }
         }
@@ -75,19 +75,23 @@ enum ClipWriter {
 
     // MARK: - H.264
 
-    private static func writeH264(to url: URL, size: CGSize, fps: Int, time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool) async throws {
+    /// H.264, or HEVC with `hevc`. Both need the hardware encoder.
+    private static func writeH264(
+        to url: URL, size: CGSize, fps: Int, hevc: Bool = false, time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool
+    ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
+        var compression: [String: Any] = [
+            AVVideoAverageBitRateKey: 5_000_000,
+            AVVideoMaxKeyFrameIntervalKey: fps * 2,
+        ]
+        if !hevc { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoCodecKey: hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: 5_000_000,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                AVVideoMaxKeyFrameIntervalKey: fps * 2,
-            ],
+            AVVideoCompressionPropertiesKey: compression,
         ])
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [

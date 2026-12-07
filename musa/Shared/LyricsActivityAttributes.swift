@@ -16,5 +16,14 @@ struct LyricsActivityAttributes: ActivityAttributes {
         var cover: Data?
         /// How a new line takes the old one's place.
         var transition: LyricTransition = .fade
+        /// When the line started and when the next one starts, while
+        /// playing. iOS moves the karaoke between them by itself.
+        var lineStart: Date?
+        var lineEnd: Date?
+        var karaoke: LyricKaraoke = .off
+        /// When the track started and ends, while playing, for a bar that
+        /// follows the song. Nil hides the bar.
+        var songStart: Date?
+        var songEnd: Date?
     }
 }

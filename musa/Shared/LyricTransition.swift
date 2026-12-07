@@ -26,3 +26,23 @@ enum LyricTransition: String, CaseIterable, Identifiable, Codable, Hashable, Sen
         }
     }
 }
+
+/// What moves in the lyrics Live Activity while a line is sung. iOS moves
+/// these itself from start and end times, without updates from Musa.
+enum LyricKaraoke: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case off
+    /// The line fills with colour from left to right as it's sung.
+    case fill
+    /// A bar under the line fills as it's sung.
+    case bar
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .fill: "Fill the line"
+        case .bar: "Bar under the line"
+        }
+    }
+}

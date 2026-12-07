@@ -245,6 +245,7 @@ private struct PlaybackSettingsView: View {
     @Environment(AppSettings.self) private var settings
     /// The lyric text size while the slider is dragged. Saved when it's let go.
     @State private var draggedTextScale: Double?
+    @State private var diagnostics = LockScreenDiagnostics.current
     @Environment(NetworkMonitor.self) private var network
     @Environment(MusaPlayer.self) private var player
 
@@ -310,6 +311,19 @@ private struct PlaybackSettingsView: View {
                 Text("Uses the ReplayGain values that Tidal sends with each track. Loud tracks play quieter, so all tracks are about as loud. iOS can't play louder than full volume, so quiet tracks stay as they are. Automatic uses the album's value when you play an album, so its quiet songs stay quiet. Tracks downloaded before Musa 0.8 play without it.")
             }
 
+            if !diagnostics.blockers.isEmpty {
+                Section {
+                    ForEach(diagnostics.blockers, id: \.self) { blocker in
+                        Label(blocker, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                    }
+                } header: {
+                    Text("Nothing moves on the lock screen")
+                } footer: {
+                    Text("iOS shows still pictures instead of moving artwork while this is so. The Live Activity and still pictures still change.")
+                }
+            }
+
             Section {
                 Picker("Lyrics", selection: $settings.lockScreenLyrics) {
                     ForEach(LockScreenLyricsStyle.allCases) { Text($0.title).tag($0) }
@@ -366,6 +380,65 @@ private struct PlaybackSettingsView: View {
             } footer: {
                 Text("Lyrics are for tracks with synced lyrics. As the artwork, the line being sung moves across the whole lock screen in the style you pick. Under the title, the line takes the place of the artist names. Moving artwork plays when no lyrics show: the album's video cover, or on Wi-Fi a part of the music video that follows the song. The Live Activity shows the line on the lock screen and in the Dynamic Island. Line change is how a new line takes the old one's place, on the artwork and in the Live Activity. On the artwork, Poster, Record, Cassette, Messages and Polaroid always fade, and a line cuts in when its transition isn't ready yet, such as right after you turn the screen on. iOS shows a still picture instead of anything moving in Low Power Mode, and when Reduce Motion or Auto-Play Animated Images is off.")
             }
+
+            if settings.lockScreenLyrics == .artwork {
+                Section {
+                    Picker("Lyrics as", selection: $settings.lockScreenEngine) {
+                        ForEach(LockScreenEngine.allCases) { Text($0.title).tag($0) }
+                    }
+                    if settings.lockScreenEngine == .stills {
+                        Picker("Line change", selection: $settings.stillAnimation) {
+                            ForEach(StillAnimation.allCases) { Text($0.title).tag($0) }
+                        }
+                    } else {
+                        Picker("Video format", selection: $settings.lockScreenCodec) {
+                            ForEach(LockScreenCodec.allCases) { Text($0.title).tag($0) }
+                        }
+                        Toggle("Smaller clips", isOn: $settings.lightClips)
+                        Toggle("Answer the lock screen at once", isOn: $settings.answersAtOnce)
+                        if settings.lockScreenEngine == .timeline {
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack {
+                                    Text("Hand clips over early")
+                                    Spacer()
+                                    Text(String(format: "%.1f s", settings.lockScreenDelay))
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                }
+                                Slider(value: $settings.lockScreenDelay, in: 0...1.5, step: 0.1)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Lock screen artwork, to try")
+                } footer: {
+                    Text("Ways to get the lyric artwork moving, to compare. A clip for each line hands the lock screen a new clip as each line starts. Song timeline clips hold 15 seconds of the song each, with the line changes inside them, made ahead while Musa is open or the lock screen is on, so the clip changes seldom. If the lines run late or early, change how early clips are handed over. Still pictures never move, but they work in Low Power Mode: in-between pictures send a few steps of the change quickly so iOS blends them, and an animated image is a try at whether iOS plays one. H.264 only and HEVC only never fall back to Motion JPEG, which iOS may not play there. Answer at once gives the lock screen a quick still clip while the real one is made.")
+                }
+            }
+
+            if settings.lyricsLiveActivity {
+                Section {
+                    Picker("Karaoke", selection: $settings.liveActivityKaraoke) {
+                        ForEach(LyricKaraoke.allCases) { Text($0.title).tag($0) }
+                    }
+                    Toggle("Song progress", isOn: $settings.liveActivityProgress)
+                } header: {
+                    Text("Live Activity")
+                } footer: {
+                    Text("iOS moves these itself while the song plays, also when Musa can't update the activity: the line fills as it's sung, and the bar and times follow the song.")
+                }
+            }
+        }
+        .onAppear { diagnostics = LockScreenDiagnostics.current }
+        .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange)) { _ in
+            // Posted on any thread.
+            Task { @MainActor in diagnostics = LockScreenDiagnostics.current }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.reduceMotionStatusDidChangeNotification)) { _ in
+            diagnostics = LockScreenDiagnostics.current
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.videoAutoplayStatusDidChangeNotification)) { _ in
+            diagnostics = LockScreenDiagnostics.current
         }
         .navigationTitle("Playback")
         .onChange(of: settings.volumeLevelling) { _, _ in player.refreshVolume() }

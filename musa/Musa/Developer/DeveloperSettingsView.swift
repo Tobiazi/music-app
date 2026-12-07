@@ -5,9 +5,37 @@ struct DeveloperSettingsView: View {
     @Environment(SessionRecorder.self) private var recorder
     @State private var status = SessionLog.shared.status
     @State private var confirmsDelete = false
+    @Environment(LyricsController.self) private var lyrics
+    @State private var testing = false
+    @State private var testResult: String?
 
     var body: some View {
         Form {
+            Section {
+                Button {
+                    testing = true
+                    Task {
+                        testResult = await lyrics.runLockScreenTest()
+                        testing = false
+                    }
+                } label: {
+                    HStack {
+                        Text("Lock screen animation test")
+                        Spacer()
+                        if testing { ProgressView() }
+                    }
+                }
+                .disabled(testing)
+                if let testResult {
+                    Text(testResult)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                NavigationLink("Lock screen log") { LockScreenLogList() }
+            } footer: {
+                Text("Plays a clip of changing colours with a counter on the lock screen for 60 seconds, instead of the lyrics. If the lock screen shows it moving, moving artwork works on this phone. Play a track first.")
+            }
+
             Section {
                 Toggle("Record session", isOn: Binding(
                     get: { recorder.isRecording },
@@ -71,5 +99,20 @@ struct DeveloperSettingsView: View {
                 try? await Task.sleep(for: .seconds(1))
             }
         }
+    }
+}
+
+/// What the lock screen artwork did lately, newest first, to read after
+/// the test.
+private struct LockScreenLogList: View {
+    @State private var entries = LockArtLog.recent
+
+    var body: some View {
+        List(Array(entries.enumerated()), id: \.offset) { _, entry in
+            Text(entry).font(.caption.monospaced())
+        }
+        .refreshable { entries = LockArtLog.recent }
+        .navigationTitle("Lock screen log")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

@@ -46,6 +46,11 @@ final class LyricsController {
         }
     }
 
+    /// Shows a test clip on the lock screen for a minute. See `LockScreenArt.runAnimationTest`.
+    func runLockScreenTest() async -> String {
+        await lockArt.runAnimationTest()
+    }
+
     // MARK: - Offset
 
     func adjustOffset(by delta: Double) {
@@ -81,20 +86,33 @@ final class LyricsController {
         let index = lyrics.lineIndex(at: player.elapsed + offset)
         if index != currentIndex { currentIndex = index }
 
+        // The song timeline covers the time before the first line too.
+        if settings.lockScreenLyrics == .artwork, settings.lockScreenEngine == .timeline, LockScreenArt.isSupported {
+            player.setLockScreenLine(nil)
+            lockArt.showTimeline(timeline(for: lyrics), elapsed: player.elapsed, isPlaying: player.isPlaying)
+        }
+
         guard let index else {
-            clearLockScreen()
-            updateLiveActivity(line: nil, next: lyrics.lines.first.map { Self.shown($0.text) })
+            if !(settings.lockScreenLyrics == .artwork && settings.lockScreenEngine == .timeline && LockScreenArt.isSupported) {
+                clearLockScreen()
+            }
+            updateLiveActivity(line: nil, next: lyrics.lines.first.map { Self.shown($0.text) }, until: lyrics.lines.first.map(position(of:)))
             return
         }
         let text = Self.shown(lyrics.lines[index].text)
         let next = lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil
-        updateLiveActivity(line: text, next: next)
+        updateLiveActivity(
+            line: text, next: next, from: position(of: lyrics.lines[index]),
+            until: lyrics.lines.indices.contains(index + 1) ? position(of: lyrics.lines[index + 1]) : nil
+        )
         switch settings.lockScreenLyrics {
         case .off:
             clearLockScreen()
         case .line:
             lockArt.showLyrics(nil, upcoming: nil)
             player.setLockScreenLine(text)
+        case .artwork where settings.lockScreenEngine == .timeline && LockScreenArt.isSupported:
+            break
         case .artwork:
             player.setLockScreenLine(nil)
             // With a transition, the artwork changes a little early, so the
@@ -122,14 +140,31 @@ final class LyricsController {
         )
     }
 
-    private func updateLiveActivity(line: String?, next: String?) {
+    /// `from` and `until` are where the line starts and the next one
+    /// starts, in seconds into the track, for what moves on its own.
+    private func updateLiveActivity(line: String?, next: String?, from start: Double? = nil, until end: Double? = nil) {
         liveActivity.update(
             enabled: settings.lyricsLiveActivity,
             track: player.current?.track,
             line: line,
             next: next,
             isPlaying: player.isPlaying,
-            transition: settings.lyricTransition
+            transition: settings.lyricTransition,
+            timing: LyricsLiveActivity.Timing(
+                elapsed: player.elapsed, duration: player.duration, lineStart: start, lineEnd: end,
+                karaoke: settings.liveActivityKaraoke, showsProgress: settings.liveActivityProgress
+            )
+        )
+    }
+
+    /// The lyrics as one timeline for the lock screen.
+    private func timeline(for lyrics: Lyrics) -> LyricTimeline {
+        LyricTimeline(
+            trackID: trackID ?? "",
+            lines: lyrics.lines.map { LyricTimeline.Line(start: position(of: $0), text: Self.shown($0.text)) },
+            style: settings.lyricArtworkStyle, textScale: settings.lyricTextScale,
+            transition: settings.lyricTransition, transitionSeconds: settings.lyricTransitionSeconds,
+            duration: player.duration
         )
     }
 

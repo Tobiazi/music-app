@@ -18,7 +18,21 @@ final class LyricsLiveActivity {
         }
     }
 
-    func update(enabled: Bool, track: Track?, line: String?, next: String?, isPlaying: Bool, transition: LyricTransition = .fade) {
+    /// Where playback is, for the parts of the activity that iOS moves on
+    /// its own between updates.
+    struct Timing {
+        var elapsed: Double
+        var duration: Double
+        var lineStart: Double?
+        var lineEnd: Double?
+        var karaoke: LyricKaraoke
+        var showsProgress: Bool
+    }
+
+    func update(
+        enabled: Bool, track: Track?, line: String?, next: String?, isPlaying: Bool,
+        transition: LyricTransition = .fade, timing: Timing? = nil
+    ) {
         guard enabled, let track, ActivityAuthorizationInfo().areActivitiesEnabled else {
             end()
             return
@@ -28,10 +42,22 @@ final class LyricsLiveActivity {
             cover = nil
             loadCover(for: track)
         }
-        let newState = LyricsActivityAttributes.ContentState(
+        var newState = LyricsActivityAttributes.ContentState(
             title: track.displayTitle, artist: track.artistNames,
             line: line, next: next, isPlaying: isPlaying, cover: cover, transition: transition
         )
+        if let timing, isPlaying {
+            let now = Date()
+            newState.karaoke = timing.karaoke
+            if timing.karaoke != .off, line != nil, let start = timing.lineStart, let end = timing.lineEnd, end > start {
+                newState.lineStart = Self.steady(now.addingTimeInterval(start - timing.elapsed), state?.lineStart)
+                newState.lineEnd = Self.steady(now.addingTimeInterval(end - timing.elapsed), state?.lineEnd)
+            }
+            if timing.showsProgress, timing.duration > 0 {
+                newState.songStart = Self.steady(now.addingTimeInterval(-timing.elapsed), state?.songStart)
+                newState.songEnd = Self.steady(now.addingTimeInterval(timing.duration - timing.elapsed), state?.songEnd)
+            }
+        }
         guard newState != state else { return }
         state = newState
         let content = ActivityContent(state: newState, staleDate: nil)
@@ -47,6 +73,13 @@ final class LyricsLiveActivity {
             }
             starting = false
         }
+    }
+
+    /// The time already sent when it's within a third of a second of the
+    /// new one, so small wobbles in the playback clock don't cause updates.
+    nonisolated static func steady(_ new: Date, _ old: Date?) -> Date {
+        guard let old, abs(old.timeIntervalSince(new)) < 0.35 else { return new }
+        return old
     }
 
     private func end() {

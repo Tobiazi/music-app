@@ -74,6 +74,8 @@ final class MusaPlayer {
     /// The artwork with the current lyric lines. Shown in place of the cover.
     @ObservationIgnored private var lyricArtwork: MPMediaItemArtwork?
     @ObservationIgnored private var lyricContent: LyricArtwork.Content?
+    @ObservationIgnored private var lyricAnimation: StillAnimation = .none
+    @ObservationIgnored private var stillTask: Task<Void, Never>?
     /// The 3:4 moving artwork that fills the lock screen, and its track.
     @ObservationIgnored private var tallArtwork: MPMediaItemAnimatedArtwork?
     @ObservationIgnored private var tallArtworkTrackID: String?
@@ -268,18 +270,47 @@ final class MusaPlayer {
     }
 
     /// Draws the lyric lines in the chosen style and shows that as the lock
-    /// screen artwork. Nil shows the cover again.
-    func setLockScreenLyrics(_ content: LyricArtwork.Content?) {
-        if content == lyricContent { return }
+    /// screen artwork. Nil shows the cover again. `animation` is how the
+    /// still changes from the line before.
+    func setLockScreenLyrics(_ content: LyricArtwork.Content?, animation: StillAnimation = .none) {
+        if content == lyricContent, animation == lyricAnimation { return }
         lyricContent = content
-        if let content, let track = queue.current?.track {
-            lyricArtwork = Self.makeLyricArtwork(LyricArtwork.Scene(
-                look: lyricLook ?? .fallback, content: content,
-                title: track.displayTitle, artist: track.artistNames
-            ))
-        } else {
+        lyricAnimation = animation
+        stillTask?.cancel()
+        guard let content, let track = queue.current?.track else {
             lyricArtwork = nil
+            applyLyricArtwork()
+            return
         }
+        let scene = LyricArtwork.Scene(look: lyricLook ?? .fallback, content: content, title: track.displayTitle, artist: track.artistNames)
+        let changes = LyricArtwork.hasIntro(content)
+        switch animation {
+        case .animatedImage where changes:
+            lyricArtwork = Self.makeAnimatedLyricArtwork(scene)
+            applyLyricArtwork()
+        case .burst where changes:
+            // Pictures partway through the change, one after another. iOS
+            // cross-fades each new artwork a little, which smooths the steps.
+            let steps = [1.0 / 3, 2.0 / 3]
+            let pause = content.transitionSeconds / Double(steps.count + 1)
+            stillTask = Task { [weak self] in
+                for progress in steps {
+                    guard let self, !Task.isCancelled else { return }
+                    self.lyricArtwork = Self.makeLyricTransitionArtwork(scene, progress: progress)
+                    self.applyLyricArtwork()
+                    try? await Task.sleep(for: .seconds(pause))
+                }
+                guard let self, !Task.isCancelled else { return }
+                self.lyricArtwork = Self.makeLyricArtwork(scene)
+                self.applyLyricArtwork()
+            }
+        default:
+            lyricArtwork = Self.makeLyricArtwork(scene)
+            applyLyricArtwork()
+        }
+    }
+
+    private func applyLyricArtwork() {
         guard queue.current != nil, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPMediaItemPropertyArtwork] = lyricArtwork ?? (artworkTrackID == queue.current?.track.id ? artwork : nil)
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -1304,7 +1335,7 @@ final class MusaPlayer {
             // Lines that arrived before the cover get its colour now.
             if let content = self.lyricContent {
                 self.lyricContent = nil
-                self.setLockScreenLyrics(content)
+                self.setLockScreenLyrics(content, animation: self.lyricAnimation)
             }
         }
     }
@@ -1318,6 +1349,25 @@ final class MusaPlayer {
     nonisolated private static func makeLyricArtwork(_ scene: LyricArtwork.Scene) -> MPMediaItemArtwork {
         MPMediaItemArtwork(boundsSize: CGSize(width: 1200, height: 1200)) { size in
             LyricArtwork.render(scene, size: size)
+        }
+    }
+
+    /// A still partway through the change from the line before.
+    nonisolated private static func makeLyricTransitionArtwork(_ scene: LyricArtwork.Scene, progress: Double) -> MPMediaItemArtwork {
+        let handed = Date()
+        return MPMediaItemArtwork(boundsSize: CGSize(width: 1200, height: 1200)) { size in
+            LockArtLog.note("Still at \(Int(progress * 100)) % asked \(String(format: "%.2f", Date().timeIntervalSince(handed))) s after hand-over")
+            return LyricArtwork.renderTransition(scene, progress: progress, size: size)
+        }
+    }
+
+    /// An animated image of the change, in case the lock screen plays it.
+    nonisolated private static func makeAnimatedLyricArtwork(_ scene: LyricArtwork.Scene) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: CGSize(width: 1200, height: 1200)) { size in
+            LockArtLog.note("Animated still asked at \(Int(size.width)) px")
+            // Smaller, since every frame is drawn and sent.
+            let side = min(size.width, 600)
+            return LyricArtwork.animatedTransition(scene, size: CGSize(width: side, height: side))
         }
     }
 }
