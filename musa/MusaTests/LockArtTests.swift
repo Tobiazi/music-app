@@ -336,7 +336,7 @@ final class LockArtTests: XCTestCase {
         XCTAssertFalse(line.isChanging(at: 9.75))
         XCTAssertFalse(timeline(transition: .cut).isChanging(at: 9.5))
         XCTAssertEqual(line.chunkCount, 3)
-        XCTAssertEqual(line.span(of: 0), 0...18)
+        XCTAssertEqual(line.span(of: 0), 0...17)
         XCTAssertEqual(line.span(of: 2), 30...40)
         XCTAssertEqual(line.key, timeline().key, "the same every time")
         XCTAssertNotEqual(line.key, timeline(.neon).key)

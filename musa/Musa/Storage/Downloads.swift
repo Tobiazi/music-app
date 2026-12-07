@@ -281,6 +281,8 @@ final class DownloadStore {
             let partial = Self.folder.appending(path: "\(track.id)-\(runID.uuidString).part")
             let bytes = try await saveSegments(of: stream.url, to: partial) { [weak self] fraction in
                 guard let self, self.tasks[track.id]?.runID == runID, self.active[track.id] != nil else { return }
+                // In steps of 2 %: each change redraws every view that shows downloads.
+                if case .downloading(let shown) = self.active[track.id], fraction - shown < 0.02 { return }
                 self.active[track.id] = .downloading(fraction)
             }
             await Self.saveCovers([track.coverURL(width: 160), track.coverURL(width: 640), track.coverURL(width: 1080)])
