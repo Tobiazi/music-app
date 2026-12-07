@@ -732,13 +732,11 @@ enum LyricArtwork {
             layer(from.front, dy: -distance * p, alpha: 1 - p)
             layer(to.front, dy: distance * (1 - p), alpha: p)
         case .push:
-            // Like a list scrolling up, kept between the clock and the controls.
+            // Like a list scrolling up. The old line is gone before it
+            // reaches the clock.
             let distance = box.height * 0.6
-            cg.saveGState()
-            cg.clip(to: box.insetBy(dx: -u * 0.2, dy: -u * 0.12))
-            layer(from.front, dy: -distance * p, alpha: 1 - p * p)
+            layer(from.front, dy: -distance * p, alpha: max(1 - p * 1.6, 0))
             layer(to.front, dy: distance * (1 - p), alpha: min(p * 2, 1))
-            cg.restoreGState()
         case .zoom:
             layer(from.front, scale: 1 + 0.15 * p, alpha: 1 - p)
             layer(to.front, scale: 0.85 + 0.15 * p, alpha: p)
