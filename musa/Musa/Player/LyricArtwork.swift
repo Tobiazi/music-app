@@ -67,7 +67,7 @@ enum LyricArtwork {
         static func isLight(_ color: UIColor) -> Bool {
             var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
             color.getRed(&red, green: &green, blue: &blue, alpha: nil)
-            return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.62
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.55
         }
 
         static let fallback = Look(
@@ -303,7 +303,11 @@ enum LyricArtwork {
             }
 
         case .neon:
-            let tube = adjusted(look.palette.first ?? look.color, brightness: 3, saturation: 1.3)
+            // On a light wall the white tube glows in a deep shade of the
+            // accent, so it stands out.
+            let tube = Look.isLight(look.color)
+                ? adjusted(look.color, brightness: 0.35, saturation: 1.3)
+                : adjusted(look.palette.first ?? look.color, brightness: 3, saturation: 1.3)
             prepared.back = image(size: size) { context in
                 let cg = context.cgContext
                 look.color.setFill()

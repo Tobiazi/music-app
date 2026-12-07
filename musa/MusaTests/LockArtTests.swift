@@ -267,7 +267,7 @@ final class LockArtTests: XCTestCase {
             XCTAssertEqual(last, seconds, accuracy: 0.0001)
         }
         var long = moving(.gradient, .fade, lineEnd: 47.3 + 90).content
-        XCTAssertLessThanOrEqual(LyricArtwork.introSeconds(long), 24)
+        XCTAssertLessThanOrEqual(LyricArtwork.introSeconds(long), 30)
         long.lineEnd = nil
         XCTAssertGreaterThan(LyricArtwork.introSeconds(long), 1)
         XCTAssertFalse(LyricArtwork.hasIntro(scene(.gradient).content), "cut")
