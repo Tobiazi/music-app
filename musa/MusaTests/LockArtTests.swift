@@ -123,6 +123,143 @@ final class LockArtTests: XCTestCase {
         try await check(result.url, width: 1080, height: 1440, seconds: style.loopSeconds)
     }
 
+    // MARK: - Line changes
+
+    private func moving(_ style: LyricArtworkStyle, _ transition: LyricTransition, lineEnd: Double? = 50.1) -> LyricArtwork.Scene {
+        var result = self.scene(style)
+        result.content.transition = transition
+        result.content.transitionSeconds = 0.4
+        result.content.lineEnd = lineEnd
+        return result
+    }
+
+    private func pair(_ scene: LyricArtwork.Scene) -> (from: LyricArtwork.Prepared, to: LyricArtwork.Prepared) {
+        let canvas = CGRect(origin: .zero, size: LyricArtwork.clipSize)
+        var old = scene
+        old.content = LyricArtwork.outgoing(scene.content)!
+        return (LyricArtwork.prepare(old, canvas: canvas, tall: true), LyricArtwork.prepare(scene, canvas: canvas, tall: true))
+    }
+
+    private func pixels(_ image: UIImage) -> [UInt8] {
+        let cg = image.cgImage!
+        var bytes = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+        let context = CGContext(data: &bytes, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: cg.width * 4,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+        return bytes
+    }
+
+    /// The largest difference of any channel of any pixel.
+    private func difference(_ a: UIImage, _ b: UIImage) -> Int {
+        zip(pixels(a), pixels(b)).map { abs(Int($0) - Int($1)) }.max() ?? 255
+    }
+
+    /// An intro starts on the old line, as the lock screen showed it, and
+    /// ends on the new one, so swapping clips doesn't show.
+    func testTransitionsStartOnTheOldLineAndEndOnTheNew() {
+        let size = CGSize(width: 270, height: 360)
+        for style in LyricArtworkStyle.allCases {
+            for transition in LyricTransition.allCases where transition != .cut {
+                let scene = moving(style, transition)
+                let small = scene.content.lineStart
+                let (from, to) = pair(scene)
+                // Small copies keep the test quick. The neon sign flickers,
+                // so frames are taken at a time it doesn't.
+                let time = style == .neon ? small - small.truncatingRemainder(dividingBy: 5) + 0.1 : small
+                func draw(_ body: @escaping (CGContext) -> Void) -> UIImage {
+                    LyricArtwork.image(size: size) { context in
+                        context.cgContext.scaleBy(x: size.width / LyricArtwork.clipSize.width, y: size.height / LyricArtwork.clipSize.height)
+                        body(context.cgContext)
+                    }
+                }
+                let label = "\(style.rawValue) \(transition.rawValue)"
+                let start = draw { LyricArtwork.drawTransition(from: from, to: to, progress: 0, time: time, $0) }
+                let old = draw { LyricArtwork.drawFrame(from, time: time, $0) }
+                XCTAssertLessThanOrEqual(difference(start, old), 3, label)
+                let end = draw { LyricArtwork.drawTransition(from: from, to: to, progress: 1, time: time, $0) }
+                let new = draw { LyricArtwork.drawFrame(to, time: time, $0) }
+                XCTAssertLessThanOrEqual(difference(end, new), 3, label)
+                let middle = draw { LyricArtwork.drawTransition(from: from, to: to, progress: 0.5, time: time, $0) }
+                XCTAssertGreaterThan(difference(middle, new), 10, "\(label) moves")
+            }
+        }
+    }
+
+    func testIntroLengthCoversTheLineInWholeLoops() {
+        for style in LyricArtworkStyle.allCases {
+            let content = moving(style, .rise).content
+            let seconds = LyricArtwork.introSeconds(content)
+            XCTAssertGreaterThanOrEqual(seconds, 50.1 - 47.3, style.rawValue)
+            XCTAssertLessThanOrEqual(seconds, 24 + style.loopSeconds, style.rawValue)
+            let loops = seconds / style.loopSeconds
+            XCTAssertEqual(loops, loops.rounded(), accuracy: 0.0001, style.rawValue)
+            let plan = LyricIntroPlan(content)
+            XCTAssertEqual(plan.transitionFrames, 12)
+            var last = -1.0
+            for frame in 0...plan.frames {
+                let time = plan.seconds(at: frame)
+                XCTAssertGreaterThan(time, last, "\(style.rawValue) frame \(frame)")
+                XCTAssertEqual(time * 600, (time * 600).rounded(), accuracy: 0.001, "\(style.rawValue) frame \(frame) on the 600 grid")
+                last = time
+            }
+            XCTAssertEqual(last, seconds, accuracy: 0.0001)
+        }
+        var long = moving(.plain, .fade, lineEnd: 47.3 + 90).content
+        XCTAssertLessThanOrEqual(LyricArtwork.introSeconds(long), 24)
+        long.lineEnd = nil
+        XCTAssertGreaterThan(LyricArtwork.introSeconds(long), 1)
+        XCTAssertFalse(LyricArtwork.hasIntro(scene(.plain).content), "cut")
+    }
+
+    func testIntroClipAsH264() async throws {
+        let scene = moving(.plain, .rise)
+        let url = try await LockScreenArt.makeIntroClip(scene, at: folder.appendingPathComponent("intro"))
+        XCTAssertEqual(url.pathExtension, "mp4")
+        try await check(url, width: 1080, height: 1440, seconds: LyricArtwork.introSeconds(scene.content))
+    }
+
+    func testIntroClipAsMotionJPEG() async throws {
+        ClipWriter.setH264Refused(true)
+        defer { ClipWriter.setH264Refused(false) }
+        let scene = moving(.messages, .fade)
+        let url = try await LockScreenArt.makeIntroClip(scene, at: folder.appendingPathComponent("intro"))
+        XCTAssertEqual(url.pathExtension, "mov")
+        try await check(url, width: 1080, height: 1440, seconds: LyricArtwork.introSeconds(scene.content))
+    }
+
+    /// Saves each transition of each style at four points, for a person to
+    /// look at, next to the style sheets.
+    func testSaveTransitionsToLookAt() throws {
+        guard let path = ProcessInfo.processInfo.environment["MUSA_FRAMES_DIR"] else {
+            throw XCTSkip("MUSA_FRAMES_DIR isn't set")
+        }
+        let output = URL(fileURLWithPath: path).appendingPathComponent("transitions")
+        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+        let steps = [0.0, 0.33, 0.66, 1.0]
+        for style in LyricArtworkStyle.allCases {
+            for transition in LyricTransition.allCases where transition != .cut {
+                let (from, to) = pair(moving(style, transition))
+                let visible = to.stage.visible
+                let scale = 0.5
+                let width = visible.width * scale, height = visible.height * scale
+                let sheet = LyricArtwork.image(size: CGSize(width: (width + 10) * CGFloat(steps.count) - 10, height: height)) { context in
+                    let cg = context.cgContext
+                    for (index, progress) in steps.enumerated() {
+                        cg.saveGState()
+                        let x = CGFloat(index) * (width + 10)
+                        cg.clip(to: CGRect(x: x, y: 0, width: width, height: height))
+                        cg.translateBy(x: x, y: 0)
+                        cg.scaleBy(x: scale, y: scale)
+                        cg.translateBy(x: -visible.minX, y: 0)
+                        LyricArtwork.drawTransition(from: from, to: to, progress: progress, time: 47.3 + progress * 0.4, cg)
+                        cg.restoreGState()
+                    }
+                }
+                try XCTUnwrap(sheet.pngData()).write(to: output.appendingPathComponent("\(style.rawValue)-\(transition.rawValue).png"))
+            }
+        }
+    }
+
     func testSquareVideoCoverIsCroppedToTall() async throws {
         let square = try await ClipWriter.write(to: folder.appendingPathComponent("square"), size: CGSize(width: 640, height: 640), fps: 25) { frame, context in
             guard frame < 50 else { return false }

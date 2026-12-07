@@ -97,7 +97,11 @@ final class LyricsController {
             player.setLockScreenLine(text)
         case .artwork:
             player.setLockScreenLine(nil)
-            lockArt.showLyrics(artworkContent(lyrics, index), upcoming: artworkContent(lyrics, index + 1))
+            // With a transition, the artwork changes a little early, so the
+            // new line is halfway in as it's sung.
+            let lead = settings.lyricTransition == .cut ? 0 : settings.lyricTransitionSeconds / 2
+            let shown = lyrics.lineIndex(at: player.elapsed + offset + lead) ?? index
+            lockArt.showLyrics(artworkContent(lyrics, shown), upcoming: artworkContent(lyrics, shown + 1))
         }
     }
 
@@ -111,7 +115,10 @@ final class LyricsController {
             next: lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil,
             style: settings.lyricArtworkStyle,
             lineStart: position(of: line),
-            textScale: settings.lyricTextScale
+            textScale: settings.lyricTextScale,
+            transition: settings.lyricTransition,
+            transitionSeconds: settings.lyricTransitionSeconds,
+            lineEnd: lyrics.lines.indices.contains(index + 1) ? position(of: lyrics.lines[index + 1]) : nil
         )
     }
 
@@ -121,7 +128,8 @@ final class LyricsController {
             track: player.current?.track,
             line: line,
             next: next,
-            isPlaying: player.isPlaying
+            isPlaying: player.isPlaying,
+            transition: settings.lyricTransition
         )
     }
 

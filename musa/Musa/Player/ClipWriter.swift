@@ -45,14 +45,21 @@ enum ClipWriter {
     /// Returns the file's URL and the codec that worked.
     /// With `fallback` false, a failed H.264 try throws instead of
     /// drawing the frames again as Motion JPEG.
+    /// `frameTime` gives each frame its own time in the clip, for clips
+    /// whose frame rate changes partway. It must keep rising. Without it,
+    /// frames are 1/`fps` apart.
     static func write(
         to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
+        frameTime: ((Int) -> CMTime)? = nil,
         draw: (Int, CGContext) -> Bool
     ) async throws -> (url: URL, codec: Codec) {
+        let time: (Int) -> CMTime = { frame in
+            frameTime?(frame) ?? CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
+        }
         if codec == .h264, !(h264Refused && fallback) {
             do {
                 let file = url.deletingPathExtension().appendingPathExtension("mp4")
-                try await writeH264(to: file, size: size, fps: fps, draw: draw)
+                try await writeH264(to: file, size: size, fps: fps, time: time, draw: draw)
                 return (file, .h264)
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
@@ -62,13 +69,13 @@ enum ClipWriter {
             }
         }
         let file = url.deletingPathExtension().appendingPathExtension("mov")
-        try await writeJPEG(to: file, size: size, fps: fps, draw: draw)
+        try await writeJPEG(to: file, size: size, time: time, draw: draw)
         return (file, .jpeg)
     }
 
     // MARK: - H.264
 
-    private static func writeH264(to url: URL, size: CGSize, fps: Int, draw: (Int, CGContext) -> Bool) async throws {
+    private static func writeH264(to url: URL, size: CGSize, fps: Int, time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
@@ -105,8 +112,7 @@ enum ClipWriter {
             guard let buffer else { throw Failure.failed("no pixel buffer") }
             let more = drawInto(buffer, size: size) { draw(frame, $0) }
             guard more else { break }
-            let time = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
-            guard adaptor.append(buffer, withPresentationTime: time) else {
+            guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
                 throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
             }
             frame += 1
@@ -116,6 +122,8 @@ enum ClipWriter {
             throw Failure.failed("no frames")
         }
         input.markAsFinished()
+        // The last frame lasts until the next one would have started.
+        writer.endSession(atSourceTime: time(frame))
         await writer.finishWriting()
         guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
     }
@@ -144,7 +152,7 @@ enum ClipWriter {
 
     // MARK: - Motion JPEG
 
-    private static func writeJPEG(to url: URL, size: CGSize, fps: Int, draw: (Int, CGContext) -> Bool) async throws {
+    private static func writeJPEG(to url: URL, size: CGSize, time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
         var format: CMVideoFormatDescription?
@@ -176,7 +184,9 @@ enum ClipWriter {
             UIGraphicsPopContext()
             guard more else { break }
             guard let image = context.makeImage(), let jpeg = jpegData(image) else { throw Failure.failed("JPEG encoding failed") }
-            let sample = try sampleBuffer(jpeg, format: format, frame: frame, fps: fps)
+            let start = time(frame)
+            let sample = try sampleBuffer(jpeg, format: format, presentation: start, decode: .invalid,
+                                          duration: CMTimeSubtract(time(frame + 1), start), isKeyFrame: true)
             while !input.isReadyForMoreMediaData {
                 if writer.status == .failed { throw Failure.failed(writer.error?.localizedDescription ?? "writer failed") }
                 try await Task.sleep(for: .milliseconds(2))
@@ -189,6 +199,8 @@ enum ClipWriter {
             throw Failure.failed("no frames")
         }
         input.markAsFinished()
+        // The last frame lasts until the next one would have started.
+        writer.endSession(atSourceTime: time(frame))
         await writer.finishWriting()
         guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
     }

@@ -173,6 +173,28 @@ final class AppSettings {
 
     static let lyricTextScaleRange: ClosedRange<Double> = 0.6...1.6
 
+    /// How one lyric line gives way to the next, on the lyric artwork and
+    /// in the Live Activity.
+    var lyricTransition: LyricTransition {
+        didSet { defaults.set(lyricTransition.rawValue, forKey: Keys.lyricTransition) }
+    }
+
+    /// How long a line takes to give way to the next, in seconds.
+    var lyricTransitionSeconds: Double {
+        didSet { defaults.set(lyricTransitionSeconds, forKey: Keys.lyricTransitionSeconds) }
+    }
+
+    struct TransitionSpeed: Hashable {
+        var title: String
+        var seconds: Double
+    }
+
+    static let lyricTransitionSpeeds = [
+        TransitionSpeed(title: "Quick", seconds: 0.25),
+        TransitionSpeed(title: "Normal", seconds: 0.4),
+        TransitionSpeed(title: "Slow", seconds: 0.6),
+    ]
+
     /// Seconds that the end of one track overlaps the start of the next. 0 is off.
     var crossfadeSeconds: Int {
         didSet { defaults.set(crossfadeSeconds, forKey: Keys.crossfadeSeconds) }
@@ -217,6 +239,8 @@ final class AppSettings {
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let lyricArtworkStyle = "lyrics.artworkStyle"
         static let lyricTextScale = "lyrics.textScale"
+        static let lyricTransition = "lyrics.transition"
+        static let lyricTransitionSeconds = "lyrics.transitionSeconds"
         static let lockScreenMotion = "lockScreen.motion"
         static let lyricsLiveActivity = "lyrics.liveActivity"
         static let downloadQuality = "downloads.quality"
@@ -247,6 +271,9 @@ final class AppSettings {
         lyricArtworkStyle = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .plain
         let storedScale = defaults.object(forKey: Keys.lyricTextScale) as? Double ?? 1
         lyricTextScale = min(max(storedScale, Self.lyricTextScaleRange.lowerBound), Self.lyricTextScaleRange.upperBound)
+        lyricTransition = defaults.string(forKey: Keys.lyricTransition).flatMap(LyricTransition.init) ?? .rise
+        let storedSeconds = defaults.object(forKey: Keys.lyricTransitionSeconds) as? Double ?? 0.4
+        lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
         lockScreenMotion = defaults.string(forKey: Keys.lockScreenMotion).flatMap(LockScreenMotion.init) ?? .albumCovers
         lyricsLiveActivity = defaults.bool(forKey: Keys.lyricsLiveActivity)
         crossfadeSeconds = min(max(defaults.integer(forKey: Keys.crossfadeSeconds), 0), 12)

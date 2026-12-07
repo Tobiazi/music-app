@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import MediaPlayer
 import UIKit
@@ -47,6 +48,14 @@ actor LockArtStore {
     /// True when the lock screen asked for a clip in the last 20 seconds,
     /// which means the screen is probably on.
     var screenRecentlyOn: Bool { Date().timeIntervalSince(lastRequest) < 20 }
+
+    /// Whether the clip for `id` is made and waiting.
+    func has(_ id: String) -> Bool {
+        let name = Self.fileName(id)
+        return ["mp4", "mov"].contains { ext in
+            FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).appendingPathExtension(ext).path)
+        }
+    }
 
     /// The clip for `id`, made by `make` the first time.
     func clip(id: String, requested: Bool = true, make: @escaping @Sendable (URL) async throws -> URL) async -> URL? {
@@ -119,6 +128,8 @@ final class LockScreenArt {
     private var lyric: LyricArtwork.Content?
     private var shownID: String?
     private var lyricTask: Task<Void, Never>?
+    /// The line whose intro clip shows, until it gives way to its loop.
+    private var intro: (content: LyricArtwork.Content, scene: LyricArtwork.Scene, loopID: String, ends: Double)?
     private var albumCovers: [String: URL?] = [:]
     private var musicVideos: [String: (video: MusicVideo, playlist: URL)?] = [:]
     private var lookups: Set<String> = []
@@ -161,6 +172,7 @@ final class LockScreenArt {
         player.setLockScreenLyrics(nil)
         guard content != lyric else { return }
         lyric = content
+        intro = nil
         guard let content, let track = player.current?.track else {
             refresh()
             return
@@ -170,6 +182,67 @@ final class LockScreenArt {
         let next = upcoming.map { LyricArtwork.Scene(look: look ?? .fallback, content: $0, title: track.displayTitle, artist: track.artistNames) }
         lyricTask?.cancel()
         lyricTask = Task { [weak self] in
+            // The clip that opens with the previous line giving way to this
+            // one, if it's made already. Making it takes a few seconds, and
+            // all that time the lock screen would show the old line, so a
+            // line without one cuts in as before.
+            var ready: String?
+            if LyricArtwork.hasIntro(content) {
+                let wanted = Self.introID(track: track.id, scene: scene)
+                if await LockArtStore.shared.has(wanted) { ready = wanted }
+            }
+            let introID = ready
+            let shown = introID ?? id
+            let preview = await Task.detached(priority: .userInitiated) {
+                introID == nil ? LyricArtwork.preview(scene) : LyricArtwork.introPreview(scene)
+            }.value
+            guard let self, !Task.isCancelled, self.lyric == content else { return }
+            let artwork = Self.makeArtwork(id: shown, preview: preview) {
+                await LockArtStore.shared.clip(id: shown) { target in
+                    if introID == nil {
+                        return try await Self.makeLyricClip(scene, at: target)
+                    }
+                    return try await Self.makeIntroClip(scene, at: target)
+                }
+            }
+            self.shownID = shown
+            self.player.setTallArtwork(artwork, trackID: track.id)
+            if introID != nil {
+                self.intro = (content, scene, id, content.lineStart + LyricArtwork.introSeconds(content))
+            }
+            // While the screen is on, the next line's clip is made ahead.
+            if let next, await LockArtStore.shared.screenRecentlyOn {
+                if LyricArtwork.hasIntro(next.content) {
+                    _ = await LockArtStore.shared.clip(id: Self.introID(track: track.id, scene: next), requested: false) { target in
+                        try await Self.makeIntroClip(next, at: target)
+                    }
+                } else {
+                    _ = await LockArtStore.shared.clip(id: Self.lyricID(track: track.id, scene: next), requested: false) { target in
+                        try await Self.makeLyricClip(next, at: target)
+                    }
+                }
+            }
+        }
+    }
+
+    /// An intro clip plays once and would start over if left looping, so
+    /// near its end, or when playback stops partway through the line, the
+    /// line's looping clip takes over. Both show the same line.
+    private func endIntroIfDue() {
+        guard let intro, lyric == intro.content, let track = player.current?.track else {
+            self.intro = nil
+            return
+        }
+        let elapsed = player.elapsed
+        let content = intro.content
+        let transitionDone = elapsed > content.lineStart + content.transitionSeconds + 0.5
+        let due = elapsed > intro.ends - 1.5 || elapsed < content.lineStart - 1 || (!player.isPlaying && transitionDone)
+        guard due else { return }
+        self.intro = nil
+        let scene = intro.scene
+        let id = intro.loopID
+        lyricTask?.cancel()
+        lyricTask = Task { [weak self] in
             let preview = await Task.detached(priority: .userInitiated) { LyricArtwork.preview(scene) }.value
             guard let self, !Task.isCancelled, self.lyric == content else { return }
             let artwork = Self.makeArtwork(id: id, preview: preview) {
@@ -177,13 +250,7 @@ final class LockScreenArt {
             }
             self.shownID = id
             self.player.setTallArtwork(artwork, trackID: track.id)
-            // While the screen is on, the next line's clip is made ahead.
-            if let next, await LockArtStore.shared.screenRecentlyOn {
-                let nextID = Self.lyricID(track: track.id, scene: next)
-                _ = await LockArtStore.shared.clip(id: nextID, requested: false) { target in
-                    try await Self.makeLyricClip(next, at: target)
-                }
-            }
+            LockArtLog.note("Intro of \(id) gave way to its loop")
         }
     }
 
@@ -192,10 +259,17 @@ final class LockScreenArt {
         hasher.combine(scene.content.current)
         hasher.combine(scene.content.previous)
         hasher.combine(scene.content.next)
+        hasher.combine(scene.content.textScale)
         hasher.combine(scene.look.color.description)
         let key = String(UInt(bitPattern: hasher.finalize()), radix: 36)
         // Hasher is seeded per launch, so the start time and style keep ids apart too.
         return "lyric-\(track)-\(scene.content.style.rawValue)-\(Int(scene.content.lineStart * 10))-\(key)"
+    }
+
+    private static func introID(track: String, scene: LyricArtwork.Scene) -> String {
+        let content = scene.content
+        let end = content.lineEnd.map { Int($0 * 10) } ?? -1
+        return "\(lyricID(track: track, scene: scene))-in-\(content.transition.rawValue)-\(Int(content.transitionSeconds * 100))-\(end)"
     }
 
     nonisolated private static func makeLyricClip(_ scene: LyricArtwork.Scene, at target: URL) async throws -> URL {
@@ -211,6 +285,35 @@ final class LockScreenArt {
         }.url
     }
 
+    /// A clip that opens with the previous line giving way to this one, at
+    /// `LyricArtwork.transitionFPS`, and goes on at the style's own rate
+    /// to the end of the line. It plays once.
+    nonisolated static func makeIntroClip(_ scene: LyricArtwork.Scene, at target: URL) async throws -> URL {
+        let canvas = CGRect(origin: .zero, size: LyricArtwork.clipSize)
+        let content = scene.content
+        let to = LyricArtwork.prepare(scene, canvas: canvas, tall: true)
+        var oldScene = scene
+        oldScene.content = LyricArtwork.outgoing(content) ?? content
+        let from = LyricArtwork.prepare(oldScene, canvas: canvas, tall: true)
+        let plan = LyricIntroPlan(content)
+        let start = content.lineStart
+        return try await ClipWriter.write(
+            to: target, size: LyricArtwork.clipSize, fps: max(plan.fps, LyricArtwork.transitionFPS),
+            frameTime: { CMTime(value: CMTimeValue((plan.seconds(at: $0) * 600).rounded()), timescale: 600) }
+        ) { frame, context in
+            guard frame < plan.frames else { return false }
+            let time = start + plan.seconds(at: frame)
+            if frame < plan.transitionFrames {
+                LyricArtwork.drawTransition(
+                    from: from, to: to, progress: Double(frame) / Double(plan.transitionFrames), time: time, context
+                )
+            } else {
+                LyricArtwork.drawFrame(to, time: time, context)
+            }
+            return true
+        }.url
+    }
+
     // MARK: - Track changes and moving covers
 
     private func tick() {
@@ -219,12 +322,13 @@ final class LockScreenArt {
             trackID = track?.id
             look = nil
             lyric = nil
+            intro = nil
             shownID = nil
             lyricTask?.cancel()
             player.setTallArtwork(nil, trackID: nil)
             if let track { loadLook(for: track) }
         }
-        if lyric == nil { refresh() }
+        if lyric == nil { refresh() } else { endIntroIfDue() }
     }
 
     private func loadLook(for track: Track) {
@@ -391,5 +495,30 @@ final class LockScreenArt {
 
     private struct UncheckedImage: @unchecked Sendable {
         let image: UIImage?
+    }
+}
+
+/// When each frame of an intro clip comes. Times are whole 600ths of
+/// a second, which every frame rate used here divides evenly.
+struct LyricIntroPlan: Sendable {
+    let transitionFrames: Int
+    let fps: Int
+    let transitionEnd: Double
+    let length: Double
+    let frames: Int
+
+    init(_ content: LyricArtwork.Content) {
+        transitionFrames = LyricArtwork.introFrames(content)
+        fps = content.style.framesPerSecond
+        transitionEnd = Double(transitionFrames) / Double(LyricArtwork.transitionFPS)
+        length = LyricArtwork.introSeconds(content)
+        frames = transitionFrames + max(Int(((length - transitionEnd) * Double(fps)).rounded(.up)), 1)
+    }
+
+    /// Seconds into the clip of `frame`. Past the last frame, where the clip ends.
+    func seconds(at frame: Int) -> Double {
+        if frame < transitionFrames { return Double(frame) / Double(LyricArtwork.transitionFPS) }
+        if frame >= frames { return length }
+        return transitionEnd + Double(frame - transitionFrames) / Double(fps)
     }
 }

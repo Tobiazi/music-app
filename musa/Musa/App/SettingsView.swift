@@ -341,6 +341,21 @@ private struct PlaybackSettingsView: View {
                         }
                     }
                 }
+                Picker("Line change", selection: $settings.lyricTransition) {
+                    ForEach(LyricTransition.allCases) { Text($0.title).tag($0) }
+                }
+                if settings.lyricTransition != .cut {
+                    Picker("Speed", selection: $settings.lyricTransitionSeconds) {
+                        ForEach(AppSettings.lyricTransitionSpeeds, id: \.seconds) { Text($0.title).tag($0.seconds) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if settings.lockScreenLyrics == .artwork {
+                    LyricTransitionPreview(
+                        style: settings.lyricArtworkStyle, transition: settings.lyricTransition,
+                        seconds: settings.lyricTransitionSeconds, textScale: textScale
+                    )
+                }
                 Picker("Moving artwork", selection: $settings.lockScreenMotion) {
                     ForEach(LockScreenMotion.allCases) { Text($0.title).tag($0) }
                 }
@@ -349,7 +364,7 @@ private struct PlaybackSettingsView: View {
             } header: {
                 Text("Lock screen")
             } footer: {
-                Text("Lyrics are for tracks with synced lyrics. As the artwork, the line being sung moves across the whole lock screen in the style you pick. Under the title, the line takes the place of the artist names. Moving artwork plays when no lyrics show: the album's video cover, or on Wi-Fi a part of the music video that follows the song. The Live Activity shows the line on the lock screen and in the Dynamic Island. iOS shows a still picture instead of anything moving in Low Power Mode, and when Reduce Motion or Auto-Play Animated Images is off.")
+                Text("Lyrics are for tracks with synced lyrics. As the artwork, the line being sung moves across the whole lock screen in the style you pick. Under the title, the line takes the place of the artist names. Moving artwork plays when no lyrics show: the album's video cover, or on Wi-Fi a part of the music video that follows the song. The Live Activity shows the line on the lock screen and in the Dynamic Island. Line change is how a new line takes the old one's place, on the artwork and in the Live Activity. On the artwork, Poster, Record, Cassette, Messages and Polaroid always fade, and a line cuts in when its transition isn't ready yet, such as right after you turn the screen on. iOS shows a still picture instead of anything moving in Low Power Mode, and when Reduce Motion or Auto-Play Animated Images is off.")
             }
         }
         .navigationTitle("Playback")
@@ -833,6 +848,103 @@ private struct LyricStylePicker: View {
             }.value
             previews[style] = image
         }
+    }
+}
+
+/// The picked lyric style changing from one line to the next with the
+/// picked transition, over and over, as the lock screen would show it.
+private struct LyricTransitionPreview: View {
+    let style: LyricArtworkStyle
+    let transition: LyricTransition
+    let seconds: Double
+    let textScale: Double
+
+    @Environment(MusaPlayer.self) private var player
+    @State private var frames: [UIImage] = []
+
+    private struct Key: Equatable {
+        var track: String?
+        var style: LyricArtworkStyle
+        var transition: LyricTransition
+        var seconds: Double
+        var textScale: Double
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: frames.isEmpty)) { timeline in
+            Group {
+                if frames.isEmpty {
+                    Color.secondary.opacity(0.2)
+                } else {
+                    let tick = Int(timeline.date.timeIntervalSinceReferenceDate * 30)
+                    Image(uiImage: frames[tick % frames.count]).resizable()
+                }
+            }
+        }
+        .frame(width: 111, height: 240)
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .accessibilityLabel("Preview of the line change")
+        .task(id: Key(track: player.current?.track.id, style: style, transition: transition, seconds: seconds, textScale: textScale)) {
+            if !frames.isEmpty { try? await Task.sleep(for: .milliseconds(150)) }
+            guard !Task.isCancelled else { return }
+            await draw()
+        }
+    }
+
+    private func draw() async {
+        let track = player.current?.track
+        var look = LyricArtwork.Look.fallback
+        if let url = track?.coverURL(width: 640), let cover = await ImageStore.shared.image(for: url) {
+            look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+        }
+        let title = track?.displayTitle ?? "Title"
+        let artist = track?.artistNames ?? "Artist"
+        let (style, transition, seconds, textScale) = (style, transition, seconds, textScale)
+        let made = await Task.detached(priority: .utility) { () -> [UIImage] in
+            let content = LyricArtwork.Content(
+                previous: "The line before", current: "The line that's being sung right now",
+                next: "The next line", style: style, lineStart: 0.6, textScale: textScale,
+                transition: transition, transitionSeconds: seconds
+            )
+            let scene = LyricArtwork.Scene(look: look, content: content, title: title, artist: artist)
+            var oldScene = scene
+            oldScene.content = LyricArtwork.outgoing(content) ?? content
+            let canvas = CGRect(origin: .zero, size: LyricArtwork.clipSize)
+            let from = LyricArtwork.prepare(oldScene, canvas: canvas, tall: true)
+            let to = LyricArtwork.prepare(scene, canvas: canvas, tall: true)
+            // Drawn straight at the small size, cut to what a phone shows.
+            let visible = to.stage.visible
+            let size = CGSize(width: 222, height: 480)
+            let scale = size.height / visible.height
+            func frame(_ body: (CGContext) -> Void) -> UIImage {
+                LyricArtwork.image(size: size) { context in
+                    let cg = context.cgContext
+                    cg.scaleBy(x: scale, y: scale)
+                    cg.translateBy(x: -visible.minX, y: 0)
+                    body(cg)
+                }
+            }
+            let old = frame { LyricArtwork.drawFrame(from, time: 0.6, $0) }
+            let new = frame { LyricArtwork.drawFrame(to, time: 0.6, $0) }
+            var frames = Array(repeating: old, count: 30)
+            if transition != .cut {
+                let count = LyricArtwork.introFrames(content)
+                for index in 0..<count {
+                    frames.append(frame {
+                        LyricArtwork.drawTransition(
+                            from: from, to: to, progress: Double(index) / Double(count),
+                            time: 0.6 + Double(index) / Double(LyricArtwork.transitionFPS), $0
+                        )
+                    })
+                }
+            }
+            frames += Array(repeating: new, count: 45)
+            return frames
+        }.value
+        guard !Task.isCancelled else { return }
+        frames = made
     }
 }
 

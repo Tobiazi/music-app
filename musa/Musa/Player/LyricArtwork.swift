@@ -104,6 +104,11 @@ enum LyricArtwork {
         var lineStart: Double = 0
         /// How big the lyric text is, 1 being the style's own size.
         var textScale: Double = 1
+        /// How the previous line gives way to this one, and in how many seconds.
+        var transition: LyricTransition = .cut
+        var transitionSeconds: Double = 0.4
+        /// Seconds into the track where the next line starts, if one does.
+        var lineEnd: Double?
     }
 
     /// Everything one image or clip needs.
@@ -482,8 +487,9 @@ enum LyricArtwork {
         return prepared
     }
 
-    /// Draws one frame at `time` seconds into the track.
-    static func drawFrame(_ prepared: Prepared, time: Double, _ cg: CGContext) {
+    /// Draws one frame at `time` seconds into the track. With `lines`
+    /// false, styles that keep their lines in `front` leave them out.
+    static func drawFrame(_ prepared: Prepared, time: Double, _ cg: CGContext, lines: Bool = true) {
         let scene = prepared.scene
         let look = scene.look
         let canvas = prepared.canvas
@@ -613,18 +619,148 @@ enum LyricArtwork {
             }
 
         case .neon:
+            guard lines else { return }
             // Steady, with a hum, and short flickers twice in five seconds.
             let p = phase(time, 5)
             let flicker = (0.30..<0.32).contains(p) || (0.34..<0.355).contains(p) || (0.78..<0.795).contains(p)
             if flicker {
                 prepared.frontAlternate?.draw(in: canvas)
             } else {
-                let hum = 0.94 + 0.06 * sin(2 * Double.pi * phase(time, 0.5))
-                prepared.front?.draw(in: canvas, blendMode: .normal, alpha: CGFloat(hum))
+                prepared.front?.draw(in: canvas, blendMode: .normal, alpha: CGFloat(neonHum(time)))
             }
             return
         }
-        prepared.front?.draw(in: canvas)
+        if lines { prepared.front?.draw(in: canvas) }
+    }
+
+    // MARK: - Transitions
+
+    /// Frames a second while one line gives way to the next.
+    static let transitionFPS = 30
+
+    /// Whether the style keeps its lines in `front`, over the moving parts,
+    /// so they can move on their own. The other styles draw the line into
+    /// the picture, so the whole picture cross-fades instead.
+    static func movesLinesAlone(_ style: LyricArtworkStyle) -> Bool {
+        switch style {
+        case .plain, .blur, .gradient, .neon: true
+        case .poster, .record, .cassette, .messages, .polaroid: false
+        }
+    }
+
+    /// What showed before `content`: the previous line as the current one,
+    /// and this one as the next. Nil for the first line.
+    static func outgoing(_ content: Content) -> Content? {
+        guard let previous = content.previous else { return nil }
+        var old = content
+        old.previous = nil
+        old.current = previous
+        old.next = content.current
+        old.transition = .cut
+        return old
+    }
+
+    /// Whether the clip of `content` opens with the previous line giving way to it.
+    static func hasIntro(_ content: Content) -> Bool {
+        content.transition != .cut && content.previous != nil && content.transitionSeconds > 0
+    }
+
+    /// Transition frames in an intro, at `transitionFPS`.
+    static func introFrames(_ content: Content) -> Int {
+        max(Int((content.transitionSeconds * Double(transitionFPS)).rounded()), 2)
+    }
+
+    /// How long an intro clip is: the transition and the rest of the line,
+    /// in whole loops of the style so its movements end where they started.
+    static func introSeconds(_ content: Content) -> Double {
+        let loop = content.style.loopSeconds
+        let transition = Double(introFrames(content)) / Double(transitionFPS)
+        let line = max((content.lineEnd ?? content.lineStart + 6) - content.lineStart, 0)
+        let wanted = min(max(line + 1, transition + 1), 24)
+        return loop * max((wanted / loop).rounded(.up), 1)
+    }
+
+    /// Slow at both ends, quick in the middle.
+    private static func eased(_ value: Double) -> CGFloat {
+        let t = min(max(value, 0), 1)
+        return CGFloat(t < 0.5 ? 4 * t * t * t : 1 - pow(-2 * t + 2, 3) / 2)
+    }
+
+    /// One frame of `from` giving way to `to`, `progress` from 0 to 1, at
+    /// `time` seconds into the track. The kind of transition is `to`'s.
+    static func drawTransition(from: Prepared, to: Prepared, progress: Double, time: Double, _ cg: CGContext) {
+        let p = eased(progress)
+        let style = to.scene.content.style
+        guard movesLinesAlone(style) else {
+            // The line is part of the picture: the new picture fades in.
+            drawFrame(from, time: time, cg)
+            guard p > 0 else { return }
+            cg.saveGState()
+            cg.setAlpha(p)
+            cg.beginTransparencyLayer(auxiliaryInfo: nil)
+            drawFrame(to, time: time, cg)
+            cg.endTransparencyLayer()
+            cg.restoreGState()
+            return
+        }
+
+        // The background and its movements are the same for both lines.
+        drawFrame(to, time: time, cg, lines: false)
+        let canvas = to.canvas
+        let box = to.stage.safe
+        let u = to.stage.unit
+        // The neon sign hums while it changes too. It doesn't flicker then.
+        let strength: CGFloat = style == .neon ? CGFloat(neonHum(time)) : 1
+        func layer(_ image: UIImage?, dy: CGFloat = 0, scale: CGFloat = 1, alpha: CGFloat) {
+            let alpha = alpha * strength
+            guard let image, alpha > 0.001 else { return }
+            cg.saveGState()
+            cg.translateBy(x: box.midX, y: box.midY + dy)
+            cg.scaleBy(x: scale, y: scale)
+            cg.translateBy(x: -box.midX, y: -box.midY)
+            image.draw(in: canvas, blendMode: .normal, alpha: min(alpha, 1))
+            cg.restoreGState()
+        }
+        switch to.scene.content.transition {
+        case .cut:
+            layer(to.front, alpha: 1)
+        case .fade:
+            layer(from.front, alpha: 1 - p)
+            layer(to.front, alpha: p)
+        case .rise:
+            let distance = u * 0.08
+            layer(from.front, dy: -distance * p, alpha: 1 - p)
+            layer(to.front, dy: distance * (1 - p), alpha: p)
+        case .push:
+            // Like a list scrolling up, kept between the clock and the controls.
+            let distance = box.height * 0.6
+            cg.saveGState()
+            cg.clip(to: box.insetBy(dx: -u * 0.2, dy: -u * 0.12))
+            layer(from.front, dy: -distance * p, alpha: 1 - p * p)
+            layer(to.front, dy: distance * (1 - p), alpha: min(p * 2, 1))
+            cg.restoreGState()
+        case .zoom:
+            layer(from.front, scale: 1 + 0.15 * p, alpha: 1 - p)
+            layer(to.front, scale: 0.85 + 0.15 * p, alpha: p)
+        }
+    }
+
+    /// The first frame of an intro clip: the previous line, as it showed.
+    static func introPreview(_ scene: Scene) -> UIImage {
+        guard let old = outgoing(scene.content) else { return preview(scene) }
+        let canvas = CGRect(origin: .zero, size: clipSize)
+        var oldScene = scene
+        oldScene.content = old
+        let from = prepare(oldScene, canvas: canvas, tall: true)
+        let to = prepare(scene, canvas: canvas, tall: true)
+        return image(size: clipSize) { context in
+            drawTransition(from: from, to: to, progress: 0, time: scene.content.lineStart, context.cgContext)
+        }
+    }
+
+    /// How bright the neon sign is at `time`, between flickers.
+    private static func neonHum(_ time: Double) -> Double {
+        0.94 + 0.06 * sin(2 * Double.pi * phase(time, 0.5))
     }
 
     /// From 0 up to 1, how far `time` is into the current `period`.

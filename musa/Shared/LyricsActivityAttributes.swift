@@ -14,5 +14,7 @@ struct LyricsActivityAttributes: ActivityAttributes {
         /// The cover as a small JPEG. A Live Activity can't load images
         /// itself, and its state has to stay under 4 KB.
         var cover: Data?
+        /// How a new line takes the old one's place.
+        var transition: LyricTransition = .fade
     }
 }

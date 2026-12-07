@@ -18,7 +18,7 @@ final class LyricsLiveActivity {
         }
     }
 
-    func update(enabled: Bool, track: Track?, line: String?, next: String?, isPlaying: Bool) {
+    func update(enabled: Bool, track: Track?, line: String?, next: String?, isPlaying: Bool, transition: LyricTransition = .fade) {
         guard enabled, let track, ActivityAuthorizationInfo().areActivitiesEnabled else {
             end()
             return
@@ -30,7 +30,7 @@ final class LyricsLiveActivity {
         }
         let newState = LyricsActivityAttributes.ContentState(
             title: track.displayTitle, artist: track.artistNames,
-            line: line, next: next, isPlaying: isPlaying, cover: cover
+            line: line, next: next, isPlaying: isPlaying, cover: cover, transition: transition
         )
         guard newState != state else { return }
         state = newState
