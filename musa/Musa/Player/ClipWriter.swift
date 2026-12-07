@@ -50,7 +50,7 @@ enum ClipWriter {
     /// frames are 1/`fps` apart.
     static func write(
         to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
-        frameTime: ((Int) -> CMTime)? = nil,
+        frameTime: ((Int) -> CMTime)? = nil, bitRate: Int = 5_000_000, keyFrameInterval: Int? = nil,
         draw: (Int, CGContext) -> Bool
     ) async throws -> (url: URL, codec: Codec) {
         let time: (Int) -> CMTime = { frame in
@@ -59,7 +59,10 @@ enum ClipWriter {
         if codec != .jpeg, !(h264Refused && fallback) {
             do {
                 let file = url.deletingPathExtension().appendingPathExtension("mp4")
-                try await writeH264(to: file, size: size, fps: fps, hevc: codec == .hevc, time: time, draw: draw)
+                try await writeH264(
+                    to: file, size: size, fps: fps, hevc: codec == .hevc, bitRate: bitRate,
+                    keyFrameInterval: keyFrameInterval ?? fps * 2, time: time, draw: draw
+                )
                 return (file, codec)
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
@@ -77,14 +80,15 @@ enum ClipWriter {
 
     /// H.264, or HEVC with `hevc`. Both need the hardware encoder.
     private static func writeH264(
-        to url: URL, size: CGSize, fps: Int, hevc: Bool = false, time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool
+        to url: URL, size: CGSize, fps: Int, hevc: Bool = false, bitRate: Int, keyFrameInterval: Int,
+        time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         var compression: [String: Any] = [
-            AVVideoAverageBitRateKey: 5_000_000,
-            AVVideoMaxKeyFrameIntervalKey: fps * 2,
+            AVVideoAverageBitRateKey: bitRate,
+            AVVideoMaxKeyFrameIntervalKey: max(keyFrameInterval, 1),
         ]
         if !hevc { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
@@ -258,5 +262,26 @@ enum ClipWriter {
             first[kCMSampleAttachmentKey_NotSync as String] = true
         }
         return sample
+    }
+}
+
+extension ClipWriter {
+    /// A copy of `source` from `start` seconds to its end, without encoding
+    /// again, so it's quick and works with the phone locked. The copy keeps
+    /// the source's format and starts on the frame shown at `start`.
+    static func trim(_ source: URL, from start: Double, to target: URL) async throws -> URL {
+        let asset = AVURLAsset(url: source)
+        let length = try await asset.load(.duration)
+        let from = CMTime(seconds: max(start, 0), preferredTimescale: 600)
+        guard from < length else { throw Failure.failed("trim starts after the end") }
+        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
+            throw Failure.cannotStart("no passthrough export")
+        }
+        session.timeRange = CMTimeRange(start: from, end: length)
+        let isMovie = source.pathExtension == "mov"
+        let file = target.deletingPathExtension().appendingPathExtension(isMovie ? "mov" : "mp4")
+        try? FileManager.default.removeItem(at: file)
+        try await session.export(to: file, as: isMovie ? .mov : .mp4)
+        return file
     }
 }

@@ -104,7 +104,9 @@ struct LyricTimeline: Equatable, Sendable {
     /// The same for every launch, unlike `Hasher`, so made clips are found
     /// again after Musa restarts.
     var key: String {
-        var text = "\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)|\(duration)"
+        // Not the duration: the player's may differ a little from the
+        // catalogue's, and clips made ahead from that should still be found.
+        var text = "\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
         for line in lines { text += "|\(Int(line.start * 100)):\(line.text)" }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in text.utf8 {
@@ -179,7 +181,10 @@ extension LyricTimeline {
         let end = Int(((span.upperBound - span.lowerBound) * 600).rounded())
         return try await ClipWriter.write(
             to: target, size: size, fps: LyricArtwork.transitionFPS, preferring: codec.codec, fallback: codec.allowsJPEG,
-            frameTime: { CMTime(value: CMTimeValue($0 < times.count ? times[$0] : end), timescale: 600) }
+            frameTime: { CMTime(value: CMTimeValue($0 < times.count ? times[$0] : end), timescale: 600) },
+            // Lyrics change little from frame to frame, so a low rate does.
+            // Frequent key frames let a copy start almost anywhere.
+            bitRate: size.width >= 1000 ? 3_500_000 : 2_000_000, keyFrameInterval: 6
         ) { frame, context in
             guard frame < times.count else { return false }
             painter.draw(at: span.lowerBound + Double(times[frame]) / 600, context)

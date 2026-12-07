@@ -11,7 +11,7 @@ enum LockArtLog {
         let stamp = Date().formatted(date: .omitted, time: .standard)
         lock.lock()
         entries.append("\(stamp) \(text)")
-        if entries.count > 80 { entries.removeFirst(entries.count - 80) }
+        if entries.count > 400 { entries.removeFirst(entries.count - 400) }
         lock.unlock()
         SessionLog.shared.write("lockart", ["text": text])
     }

@@ -390,9 +390,9 @@ final class AppSettings {
         lockScreenEngine = defaults.string(forKey: Keys.lockScreenEngine).flatMap(LockScreenEngine.init) ?? .timeline
         stillAnimation = defaults.string(forKey: Keys.stillAnimation).flatMap(StillAnimation.init) ?? .burst
         lockScreenCodec = defaults.string(forKey: Keys.lockScreenCodec).flatMap(LockScreenCodec.init) ?? .automatic
-        lightClips = defaults.bool(forKey: Keys.lightClips)
+        lightClips = defaults.object(forKey: Keys.lightClips) as? Bool ?? true
         answersAtOnce = defaults.object(forKey: Keys.answersAtOnce) as? Bool ?? true
-        lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0.3, 0), 2)
+        lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0, 0), 2)
         liveActivityKaraoke = defaults.string(forKey: Keys.liveActivityKaraoke).flatMap(LyricKaraoke.init) ?? .fill
         liveActivityProgress = defaults.object(forKey: Keys.liveActivityProgress) as? Bool ?? true
         lockScreenMotion = defaults.string(forKey: Keys.lockScreenMotion).flatMap(LockScreenMotion.init) ?? .albumCovers

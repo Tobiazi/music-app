@@ -90,6 +90,8 @@ final class LyricsController {
         if settings.lockScreenLyrics == .artwork, settings.lockScreenEngine == .timeline, LockScreenArt.isSupported {
             player.setLockScreenLine(nil)
             lockArt.showTimeline(timeline(for: lyrics), elapsed: player.elapsed, isPlaying: player.isPlaying)
+            upcomingTicks += 1
+            if upcomingTicks % 25 == 1 { prepareUpcoming() }
         }
 
         guard let index else {
@@ -159,13 +161,51 @@ final class LyricsController {
 
     /// The lyrics as one timeline for the lock screen.
     private func timeline(for lyrics: Lyrics) -> LyricTimeline {
+        timeline(for: lyrics, trackID: trackID ?? "", offset: offset, duration: player.duration)
+    }
+
+    private func timeline(for lyrics: Lyrics, trackID: String, offset: Double, duration: Double) -> LyricTimeline {
         LyricTimeline(
-            trackID: trackID ?? "",
-            lines: lyrics.lines.map { LyricTimeline.Line(start: position(of: $0), text: Self.shown($0.text)) },
+            trackID: trackID,
+            lines: lyrics.lines.map { LyricTimeline.Line(start: max($0.time - offset, 0), text: Self.shown($0.text)) },
             style: settings.lyricArtworkStyle, textScale: settings.lyricTextScale,
             transition: settings.lyricTransition, transitionSeconds: settings.lyricTransitionSeconds,
-            duration: player.duration
+            duration: duration
         )
+    }
+
+    @ObservationIgnored private var upcomingTicks = 0
+    @ObservationIgnored private var upcomingLookup: String?
+
+    /// Gives the lock screen the next song's lyrics, so their clips can be
+    /// made while Musa is open. Looks them up first if needed.
+    private func prepareUpcoming() {
+        guard let next = player.queue.upNext.first?.track else {
+            lockArt.prepareUpcoming(nil, track: nil)
+            return
+        }
+        if let lyrics = cache[next.id] {
+            lockArt.prepareUpcoming(
+                lyrics.isSynced ? timeline(for: lyrics, trackID: next.id, offset: offsets[next.id] ?? 0, duration: next.duration) : nil,
+                track: next
+            )
+            return
+        }
+        guard !missing.contains(next.id), upcomingLookup != next.id else { return }
+        upcomingLookup = next.id
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let found = try await self.catalog.lyrics(trackID: next.id)
+                if let found, found.isSynced || found.text?.isEmpty == false {
+                    self.cache[next.id] = found
+                } else {
+                    self.missing.insert(next.id)
+                }
+            } catch {
+                self.upcomingLookup = nil
+            }
+        }
     }
 
     /// An empty line is a pause in the singing.

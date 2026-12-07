@@ -353,6 +353,39 @@ final class LockArtTests: XCTestCase {
         try await check(last, width: 720, height: 960, seconds: 10)
     }
 
+    /// After a seek, a made clip is cut to start partway, without encoding.
+    func testTimelineClipIsCutToStartLater() async throws {
+        let size = CGSize(width: 720, height: 960)
+        let whole = try await LyricTimeline.makeClip(
+            timeline(), chunk: 0, look: scene(.plain).look, title: "T", artist: "A", size: size, codec: .h264,
+            at: folder.appendingPathComponent("whole")
+        )
+        let cut = try await ClipWriter.trim(whole, from: 5.3, to: folder.appendingPathComponent("cut"))
+        XCTAssertEqual(cut.pathExtension, "mp4")
+        try await check(cut, width: 720, height: 960, seconds: 18 - 5.3)
+        // The cut's first frame is the whole clip's frame at 5.3 s.
+        func frame(_ url: URL, at seconds: Double) async throws -> UIImage {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return UIImage(cgImage: try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image)
+        }
+        let a = try await frame(whole, at: 5.3 + 1)
+        let b = try await frame(cut, at: 1)
+        XCTAssertLessThanOrEqual(difference(a, b), 24, "same picture, give or take compression")
+
+        ClipWriter.setH264Refused(true)
+        defer { ClipWriter.setH264Refused(false) }
+        let jpeg = try await LyricTimeline.makeClip(
+            timeline(.cassette), chunk: 1, look: scene(.cassette).look, title: "T", artist: "A", size: size, codec: .automatic,
+            at: folder.appendingPathComponent("jpeg")
+        )
+        XCTAssertEqual(jpeg.pathExtension, "mov")
+        let jpegCut = try await ClipWriter.trim(jpeg, from: 10, to: folder.appendingPathComponent("jpegcut"))
+        XCTAssertEqual(jpegCut.pathExtension, "mov")
+        try await check(jpegCut, width: 720, height: 960, seconds: 8)
+    }
+
     func testClipsAsHEVC() async throws {
         let url = try await LockScreenArt.makeIntroClip(
             moving(.gradient, .zoom), options: .init(size: CGSize(width: 720, height: 960), codec: .hevc),
