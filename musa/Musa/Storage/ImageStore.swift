@@ -10,6 +10,8 @@ final class ImageStore {
     static let shared = ImageStore()
 
     private let memory = NSCache<NSURL, UIImage>()
+    /// Loads under way, so views showing the same cover share one.
+    private var loading: [URL: Task<UIImage?, Never>] = [:]
 
     /// Covers saved for downloaded tracks, named by a hash of their URL.
     nonisolated static let coversFolder: URL = {
@@ -19,7 +21,8 @@ final class ImageStore {
     }()
 
     private init() {
-        memory.countLimit = 300
+        // By decoded size: a big cover takes megabytes.
+        memory.totalCostLimit = 150_000_000
     }
 
     nonisolated static func localFile(for url: URL) -> URL {
@@ -33,24 +36,30 @@ final class ImageStore {
 
     func image(for url: URL) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
-        let file = Self.localFile(for: url)
-        let data: Data?
-        if let saved = try? Data(contentsOf: file) {
-            data = saved
-        } else {
+        if let running = loading[url] { return await running.value }
+        // Off the main thread: reading the disk and decoding.
+        let task = Task.detached(priority: .userInitiated) { await Self.load(url) }
+        loading[url] = task
+        let image = await task.value
+        loading[url] = nil
+        if let image {
+            let pixels = image.size.width * image.size.height * image.scale * image.scale
+            memory.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
+        }
+        return image
+    }
+
+    nonisolated private static func load(_ url: URL) async -> UIImage? {
+        var data = try? Data(contentsOf: localFile(for: url))
+        if data == nil {
             // A cached copy counts, however old: covers don't change.
             let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 20)
             if let (loaded, response) = try? await URLSession.shared.data(for: request),
                ((response as? HTTPURLResponse)?.statusCode ?? 200) < 300 {
                 data = loaded
-            } else {
-                data = nil
             }
         }
-        guard let data else { return nil }
-        let image = await Task.detached(priority: .userInitiated) { UIImage(data: data)?.preparingForDisplay() }.value
-        if let image { memory.setObject(image, forKey: url as NSURL) }
-        return image
+        return data.flatMap { UIImage(data: $0)?.preparingForDisplay() }
     }
 
     /// Saves a cover next to the downloads, for offline use.

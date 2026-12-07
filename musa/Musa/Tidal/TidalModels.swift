@@ -307,13 +307,18 @@ struct TidalSubscription {
     /// v1 dates look like "2026-12-10T08:00:00.000+0000".
     static func date(_ value: Any?) -> Date? {
         guard let text = value as? String else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        for format in ["yyyy-MM-dd'T'HH:mm:ss.SSSZ", "yyyy-MM-dd'T'HH:mm:ssZ"] {
-            formatter.dateFormat = format
+        for formatter in v1DateFormatters {
             if let date = formatter.date(from: text) { return date }
         }
         return try? Date(text, strategy: .iso8601)
+    }
+
+    /// Made once: a formatter is slow to make, and lists parse many dates.
+    nonisolated(unsafe) private static let v1DateFormatters = ["yyyy-MM-dd'T'HH:mm:ss.SSSZ", "yyyy-MM-dd'T'HH:mm:ssZ"].map { format in
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = format
+        return formatter
     }
 }
 

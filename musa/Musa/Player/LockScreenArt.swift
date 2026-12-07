@@ -103,7 +103,8 @@ actor LockArtStore {
         if let task = running[id] { return await task.value }
         let target = partial.appendingPathComponent(name)
         let finished = directory.appendingPathComponent(name)
-        let task = Task<URL?, Never>(priority: .userInitiated) {
+        // Clips made ahead give way to the app's own work, so it stays smooth.
+        let task = Task<URL?, Never>(priority: requested ? .userInitiated : .medium) {
             let started = Date()
             do {
                 let made = try await make(target)

@@ -370,8 +370,9 @@ final class AppSettings {
         } else {
             // The style in use the first time, saved so it stays when the
             // lyrics style changes later.
-            downloadLyricStyles = [lyricArtworkStyle]
-            defaults.set([lyricArtworkStyle.rawValue], forKey: Keys.downloadLyricStyles)
+            let style = defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .gradient
+            downloadLyricStyles = [style]
+            defaults.set([style.rawValue], forKey: Keys.downloadLyricStyles)
         }
         lockScreenClipLength = defaults.string(forKey: Keys.lockScreenClipLength).flatMap(LockScreenClipLength.init) ?? .song
         lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0, 0), 2)

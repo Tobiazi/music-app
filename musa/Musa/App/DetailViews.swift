@@ -495,10 +495,7 @@ private struct ReleaseInfo: View {
     /// "20 May 2013" from Tidal's "2013-05-20".
     private var released: String? {
         guard let text = album.releaseDate else { return nil }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.dateFormat = "yyyy-MM-dd"
-        guard let date = formatter.date(from: String(text.prefix(10))) else { return text }
+        guard let date = try? Date(String(text.prefix(10)), strategy: Date.ISO8601FormatStyle(timeZone: .current).year().month().day()) else { return text }
         return date.formatted(date: .long, time: .omitted)
     }
 }

@@ -113,6 +113,9 @@ extension View {
 @Observable
 final class ArtworkColors {
     private var colors: [URL: UIColor] = [:]
+    /// New colours, put in together, because each change to `colors`
+    /// redraws every view that shows one.
+    @ObservationIgnored private var pending: [URL: UIColor] = [:]
     @ObservationIgnored private var loading: Set<URL> = []
     @ObservationIgnored private var saveTask: Task<Void, Never>?
 
@@ -140,14 +143,26 @@ final class ArtworkColors {
     }
 
     func load(_ url: URL?) async {
-        guard let url, colors[url] == nil, !loading.contains(url) else { return }
+        guard let url, colors[url] == nil, pending[url] == nil, !loading.contains(url) else { return }
         loading.insert(url)
         defer { loading.remove(url) }
         guard let image = await ImageStore.shared.image(for: url) else { return }
         let average = await Task.detached(priority: .utility) { ArtworkColors.averageColor(of: image) }.value
         if let average {
-            colors[url] = average
-            scheduleSave()
+            if pending.isEmpty { schedulePutIn() }
+            pending[url] = average
+        }
+    }
+
+    /// Puts the colours found in the last moment in at once, so a screen of
+    /// tiles redraws once rather than once a tile. Saves them too.
+    private func schedulePutIn() {
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(150))
+            guard let self else { return }
+            self.colors.merge(self.pending) { _, new in new }
+            self.pending = [:]
+            self.scheduleSave()
         }
     }
 
@@ -163,7 +178,9 @@ final class ArtworkColors {
                 color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
                 saved[url.absoluteString] = [Double(red), Double(green), Double(blue)]
             }
-            DiskCache.save(Saved(colors: saved), key: Self.cacheKey)
+            let colors = Saved(colors: saved), key = Self.cacheKey
+            // Writing the file off the main thread.
+            Task.detached(priority: .utility) { DiskCache.save(colors, key: key) }
         }
     }
 
@@ -196,14 +213,16 @@ final class ArtworkColors {
         return averageColor(of: image)
     }
 
+    /// Made once: a CIContext is slow to make. It's safe to share between threads.
+    nonisolated(unsafe) private static let averagingContext = CIContext(options: [.workingColorSpace: NSNull()])
+
     nonisolated static func averageColor(of image: CIImage) -> UIColor? {
         let extent = CIVector(cgRect: image.extent)
         guard let filter = CIFilter(name: "CIAreaAverage", parameters: [kCIInputImageKey: image, kCIInputExtentKey: extent]),
               let output = filter.outputImage
         else { return nil }
         var pixel = [UInt8](repeating: 0, count: 4)
-        let context = CIContext(options: [.workingColorSpace: NSNull()])
-        context.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
+        averagingContext.render(output, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8, colorSpace: nil)
         return UIColor(red: CGFloat(pixel[0]) / 255, green: CGFloat(pixel[1]) / 255, blue: CGFloat(pixel[2]) / 255, alpha: 1)
     }
 }
