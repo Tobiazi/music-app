@@ -77,6 +77,34 @@ enum LockScreenEngine: String, CaseIterable, Identifiable {
     }
 }
 
+/// How much of the song one timeline clip on the lock screen holds. Each
+/// new clip stands still for a moment while the lock screen loads it, so
+/// longer clips stand still less often.
+enum TimelineClipLength: String, CaseIterable, Identifiable {
+    case part
+    case minute
+    case song
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .part: "15 seconds"
+        case .minute: "1 minute"
+        case .song: "Rest of the song"
+        }
+    }
+
+    /// How many 15 second parts one clip joins at most.
+    var parts: Int {
+        switch self {
+        case .part: 1
+        case .minute: 4
+        case .song: 1000
+        }
+    }
+}
+
 /// How still lyric pictures change from one line to the next.
 enum StillAnimation: String, CaseIterable, Identifiable {
     /// The new picture at once.
@@ -260,6 +288,10 @@ final class AppSettings {
         didSet { defaults.set(lockScreenEngine.rawValue, forKey: Keys.lockScreenEngine) }
     }
 
+    var timelineClipLength: TimelineClipLength {
+        didSet { defaults.set(timelineClipLength.rawValue, forKey: Keys.timelineClipLength) }
+    }
+
     var stillAnimation: StillAnimation {
         didSet { defaults.set(stillAnimation.rawValue, forKey: Keys.stillAnimation) }
     }
@@ -348,6 +380,7 @@ final class AppSettings {
         static let lyricTransitionSeconds = "lyrics.transitionSeconds"
         static let lockScreenEngine = "lockScreen.engine"
         static let stillAnimation = "lockScreen.stillAnimation"
+        static let timelineClipLength = "lockScreen.timelineClipLength"
         static let lockScreenCodec = "lockScreen.codec"
         static let lightClips = "lockScreen.lightClips"
         static let answersAtOnce = "lockScreen.answersAtOnce"
@@ -388,6 +421,7 @@ final class AppSettings {
         let storedSeconds = defaults.object(forKey: Keys.lyricTransitionSeconds) as? Double ?? 0.4
         lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
         lockScreenEngine = defaults.string(forKey: Keys.lockScreenEngine).flatMap(LockScreenEngine.init) ?? .timeline
+        timelineClipLength = defaults.string(forKey: Keys.timelineClipLength).flatMap(TimelineClipLength.init) ?? .song
         stillAnimation = defaults.string(forKey: Keys.stillAnimation).flatMap(StillAnimation.init) ?? .burst
         lockScreenCodec = defaults.string(forKey: Keys.lockScreenCodec).flatMap(LockScreenCodec.init) ?? .automatic
         lightClips = defaults.object(forKey: Keys.lightClips) as? Bool ?? true

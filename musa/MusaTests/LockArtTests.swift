@@ -386,6 +386,41 @@ final class LockArtTests: XCTestCase {
         try await check(jpegCut, width: 720, height: 960, seconds: 8)
     }
 
+    /// Parts are joined into one clip for the rest of the song, cut to
+    /// start partway into the first, without encoding again.
+    func testTimelinePartsAreJoined() async throws {
+        let size = CGSize(width: 720, height: 960)
+        var parts: [URL] = []
+        for chunk in 0..<2 {
+            parts.append(try await LyricTimeline.makeClip(
+                timeline(), chunk: chunk, look: scene(.plain).look, title: "T", artist: "A", size: size, codec: .h264,
+                at: folder.appendingPathComponent("part\(chunk)")
+            ))
+        }
+        let joined = try await ClipWriter.join([(parts[0], 5, 15), (parts[1], 0, 100_000)], to: folder.appendingPathComponent("joined"))
+        XCTAssertEqual(joined.pathExtension, "mp4")
+        try await check(joined, width: 720, height: 960, seconds: 10 + 18)
+        func frame(_ url: URL, at seconds: Double) async throws -> UIImage {
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            return UIImage(cgImage: try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image)
+        }
+        let early = try await frame(joined, at: 1)
+        let earlySource = try await frame(parts[0], at: 6)
+        XCTAssertLessThanOrEqual(difference(early, earlySource), 24, "the first part, cut")
+        let late = try await frame(joined, at: 12)
+        let lateSource = try await frame(parts[1], at: 2)
+        XCTAssertLessThanOrEqual(difference(late, lateSource), 24, "the second part follows")
+    }
+
+    func testLoadTimesGiveATypicalDelay() {
+        let times = LockScreenArt.LoadTimes()
+        XCTAssertEqual(times.typical, 1.8, accuracy: 0.001)
+        for seconds in [0.9, 1.1, 1.0, 40, -1] { times.add(seconds) }
+        XCTAssertEqual(times.typical, 1.0 + 0.3, accuracy: 0.001)
+    }
+
     func testClipsAsHEVC() async throws {
         let url = try await LockScreenArt.makeIntroClip(
             moving(.gradient, .zoom), options: .init(size: CGSize(width: 720, height: 960), codec: .hevc),

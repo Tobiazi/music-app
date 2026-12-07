@@ -397,9 +397,12 @@ private struct PlaybackSettingsView: View {
                         Toggle("Smaller clips", isOn: $settings.lightClips)
                         Toggle("Answer the lock screen at once", isOn: $settings.answersAtOnce)
                         if settings.lockScreenEngine == .timeline {
+                            Picker("Clip length", selection: $settings.timelineClipLength) {
+                                ForEach(TimelineClipLength.allCases) { Text($0.title).tag($0) }
+                            }
                             VStack(alignment: .leading, spacing: 4) {
                                 HStack {
-                                    Text("Hand clips over early")
+                                    Text("Extra start delay")
                                     Spacer()
                                     Text(String(format: "%.1f s", settings.lockScreenDelay))
                                         .foregroundStyle(.secondary)
@@ -412,7 +415,7 @@ private struct PlaybackSettingsView: View {
                 } header: {
                     Text("Lock screen artwork, to try")
                 } footer: {
-                    Text("Ways to get the lyric artwork moving, to compare. A clip for each line hands the lock screen a new clip as each line starts. Song timeline clips hold 15 seconds of the song each, with the line changes inside them, made ahead while Musa is open or the lock screen is on, so the clip changes seldom. If the lines run late or early, change how early clips are handed over. Still pictures never move, but they work in Low Power Mode: in-between pictures send a few steps of the change quickly so iOS blends them, and an animated image is a try at whether iOS plays one. H.264 only and HEVC only never fall back to Motion JPEG, which iOS may not play there. Answer at once gives the lock screen a quick still clip while the real one is made.")
+                    Text("Ways to get the lyric artwork moving, to compare. A clip for each line hands the lock screen a new clip as each line starts. Song timeline clips hold 15 seconds of the song each, with the line changes inside them, made ahead while Musa is open or the lock screen is on, so the clip changes seldom. Each new clip stands still for a moment while the lock screen loads it, so Musa joins the parts into one clip for the rest of the song, and starts it as late in the song as the lock screen takes to load it, which Musa measures. If the lines still run late, add extra start delay. Clip length sets how much one clip may hold, in case the lock screen doesn't play long clips. Still pictures never move, but they work in Low Power Mode: in-between pictures send a few steps of the change quickly so iOS blends them, and an animated image is a try at whether iOS plays one. H.264 only and HEVC only never fall back to Motion JPEG, which iOS may not play there. Answer at once gives the lock screen a quick still clip while the real one is made.")
                 }
             }
 

@@ -285,3 +285,39 @@ extension ClipWriter {
         return file
     }
 }
+
+extension ClipWriter {
+    /// One clip from parts of others, one after another, without encoding
+    /// again. All parts must be in the same format. `ranges` are seconds
+    /// into each source; an end past the source's end stops at its end.
+    static func join(_ parts: [(url: URL, from: Double, to: Double)], to target: URL) async throws -> URL {
+        guard let first = parts.first else { throw Failure.failed("nothing to join") }
+        let composition = AVMutableComposition()
+        guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            throw Failure.cannotStart("no composition track")
+        }
+        var cursor = CMTime.zero
+        for part in parts {
+            let asset = AVURLAsset(url: part.url)
+            guard let source = try await asset.loadTracks(withMediaType: .video).first else {
+                throw Failure.failed("no video in \(part.url.lastPathComponent)")
+            }
+            let length = try await asset.load(.duration)
+            let start = CMTime(seconds: max(part.from, 0), preferredTimescale: 600)
+            let end = CMTimeMinimum(CMTime(seconds: part.to, preferredTimescale: 600), length)
+            guard start < end else { continue }
+            let range = CMTimeRange(start: start, end: end)
+            try track.insertTimeRange(range, of: source, at: cursor)
+            cursor = cursor + range.duration
+        }
+        guard cursor > .zero else { throw Failure.failed("joined clip is empty") }
+        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
+            throw Failure.cannotStart("no passthrough export")
+        }
+        let isMovie = first.url.pathExtension == "mov"
+        let file = target.deletingPathExtension().appendingPathExtension(isMovie ? "mov" : "mp4")
+        try? FileManager.default.removeItem(at: file)
+        try await session.export(to: file, as: isMovie ? .mov : .mp4)
+        return file
+    }
+}

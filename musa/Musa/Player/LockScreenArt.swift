@@ -148,15 +148,15 @@ final class LockScreenArt {
     private var timeline: LyricTimeline?
     private var timelineOptions = ClipOptions(size: LyricArtwork.clipSize, codec: .automatic)
     private var timelineHasLook = false
-    /// The timeline clip on show, and when its first frame was due.
-    private var chunkClock: (chunk: Int, startedAt: Date)?
+    /// The timeline clip on show: the song time it starts at, when that
+    /// was due to play, and the song time it ends at.
+    private var clipClock: (start: Double, startedAt: Date, end: Double)?
     private var readyChunks: Set<String> = []
     private var aheadTask: Task<Void, Never>?
     private var catchUpTask: Task<Void, Never>?
     /// Seconds ahead that a catch-up copy starts, enough to cut it and
     /// draw its still. Grows when a copy comes too late.
     private var catchUpLead = 1.2
-    private var nextPreview: (id: String, image: UIImage?)?
     private var lastDiagnostics: LockScreenDiagnostics?
     private var diagnosticsTrackID: String?
     private var testUntil: Date?
@@ -330,11 +330,13 @@ final class LockScreenArt {
 
     // MARK: - Song timeline
 
-    /// Shows the lyrics as clips of `LyricTimeline.chunkSeconds` each, made
-    /// ahead. A clip shows from its start, so it's handed over as its part
-    /// of the song begins. After a seek or a pause, a copy of the clip that
-    /// starts at the right moment takes over. Until it's ready, the line's
-    /// own clip shows.
+    /// Shows the lyrics as clips made ahead in parts of
+    /// `LyricTimeline.chunkSeconds`. The lock screen stands still for a
+    /// moment each time it gets a new clip, so the parts are joined into
+    /// one clip for as much of the song as is made, cut to start where the
+    /// song will be once the lock screen has loaded it. Joining and cutting
+    /// copy the frames without encoding them again, so it's quick and works
+    /// with the phone locked. Until a clip is on, the line's own clip shows.
     func showTimeline(_ timeline: LyricTimeline, elapsed: Double, isPlaying: Bool) {
         guard !isTesting else { return }
         guard Self.isSupported, settings.lockScreenEngine == .timeline else {
@@ -351,118 +353,114 @@ final class LockScreenArt {
             timelineHasLook = look != nil
             renderAhead(from: Int(max(elapsed, 0) / LyricTimeline.chunkSeconds))
         }
-        let now = Date()
-        let position = elapsed + settings.lockScreenDelay
-        let chunk = Int(max(position, 0) / LyricTimeline.chunkSeconds)
-        let into = position - Double(chunk) * LyricTimeline.chunkSeconds
 
         // The clip on show keeps time with the song while it plays.
-        if let clock = chunkClock {
-            let expected = Double(clock.chunk) * LyricTimeline.chunkSeconds + now.timeIntervalSince(clock.startedAt)
-            if !isPlaying || abs(expected - position) > 1.5 || chunk > clock.chunk + 1 || chunk < clock.chunk {
-                LockArtLog.note("Timeline clip \(clock.chunk) out of step (\(isPlaying ? "seek" : "paused")), lines show alone")
-                chunkClock = nil
-            } else if chunk == clock.chunk {
+        if let clock = clipClock {
+            let expected = clock.start + Date().timeIntervalSince(clock.startedAt)
+            if !isPlaying || abs(expected - elapsed) > 1.5 || elapsed > clock.end - 0.2 {
+                let why = !isPlaying ? "paused" : elapsed > clock.end - 0.2 ? "ended" : "seek"
+                LockArtLog.note("Timeline clip out of step (\(why)), lines show alone")
+                clipClock = nil
+            } else {
+                // The next clip is cut in time to take over as this one ends.
+                if elapsed > clock.end - (catchUpLead + loadLead + 1.5), catchUpTask == nil, clock.end < timeline.duration - 1 {
+                    catchUp(timeline)
+                }
                 return
             }
         }
 
-        let id = chunkID(chunk)
-        if isPlaying, into < 1, readyChunks.contains(id), let track = player.current?.track, track.id == timeline.trackID {
-            catchUpTask?.cancel()
-            catchUpTask = nil
-            let preview = nextPreview?.id == id ? nextPreview?.image : nil
-            handChunk(chunk, from: 0, id: id, preview: preview, startedAt: now.addingTimeInterval(-into), track: track)
-            LockArtLog.note("Timeline clip \(chunk) handed over \(String(format: "%.2f", into)) s into its part")
-            prepareNextPreview(chunk + 1)
-            return
-        }
-
-        // Between hand-overs, the line on its own.
+        // No clip on: the line on its own, until one is cut.
         let index = timeline.index(at: elapsed + timeline.lead)
         showLine(timeline.content(index), upcoming: timeline.upcoming(after: index))
         if isPlaying, catchUpTask == nil { catchUp(timeline) }
-        if chunkClock == nil, nextPreview?.id != chunkID(chunk + 1) { prepareNextPreview(chunk + 1) }
     }
 
-    /// Hands the lock screen chunk `chunk`, or the copy of it that starts
-    /// `from` seconds in.
-    private func handChunk(_ chunk: Int, from offset: Double, id: String, preview: UIImage?, startedAt: Date, track: Track) {
-        guard let timeline else { return }
-        lyricTask?.cancel()
-        lyric = nil
-        intro = nil
-        lineEngine = nil
-        chunkClock = (chunk, startedAt)
-        let look = self.look ?? .fallback
-        let title = track.displayTitle, artist = track.artistNames
-        let options = timelineOptions
-        let source = chunkID(chunk)
-        hand(id: id, preview: preview, trackID: track.id) { target in
-            let whole = await LockArtStore.shared.clip(id: source, requested: false) { target in
-                try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: title, artist: artist,
-                                                 size: options.size, codec: options.codec, at: target)
-            }
-            guard let whole else { throw ClipWriter.Failure.failed("no clip \(source)") }
-            return offset > 0 ? try await ClipWriter.trim(whole, from: offset, to: target) : whole
-        }
+    /// Seconds from handing over a clip until it plays: what the lock
+    /// screen took lately to ask for and get the clip, and the extra delay
+    /// from Settings.
+    private var loadLead: Double {
+        Self.loadTimes.typical + settings.lockScreenDelay
     }
 
-    /// After a seek, a pause or a late start, cuts the made clip so it
-    /// starts a moment from now, waits for that moment and hands it over.
-    /// Cutting copies the frames without encoding them again, so it's quick
-    /// and works with the phone locked.
+    /// Joins the made parts from a moment from now into one clip, waits for
+    /// that moment and hands it over.
     private func catchUp(_ timeline: LyricTimeline) {
-        let lead = catchUpLead
-        let target = player.elapsed + settings.lockScreenDelay + lead
-        let chunk = Int(max(target, 0) / LyricTimeline.chunkSeconds)
-        let offset = target - Double(chunk) * LyricTimeline.chunkSeconds
-        // Near the end of a part, the next clip is handed over soon anyway.
-        guard offset >= 0.5, offset < LyricTimeline.chunkSeconds - 3, readyChunks.contains(chunkID(chunk)),
-              let track = player.current?.track, track.id == timeline.trackID else { return }
-        let id = "\(chunkID(chunk))-from-\(Int(offset * 10))"
+        let load = loadLead
+        let start = player.elapsed + catchUpLead + load
+        let first = Int(max(start, 0) / LyricTimeline.chunkSeconds)
+        let offset = start - Double(first) * LyricTimeline.chunkSeconds
+        guard offset >= 0, let track = player.current?.track, track.id == timeline.trackID else { return }
+
+        // As many made parts in a row as the setting allows. Motion JPEG
+        // is large, so it's kept to a minute.
+        var wanted: [Int] = []
+        let most = timelineOptions.codec.allowsJPEG ? min(settings.timelineClipLength.parts, 4) : settings.timelineClipLength.parts
+        var chunk = first
+        while chunk < timeline.chunkCount, wanted.count < most, readyChunks.contains(chunkID(chunk)) {
+            wanted.append(chunk)
+            chunk += 1
+        }
+        guard !wanted.isEmpty, timeline.span(of: wanted[wanted.count - 1]).upperBound - start > 3 else { return }
+        let wantedIDs = wanted.map { chunkID($0) }
         let look = self.look ?? .fallback
         let title = track.displayTitle, artist = track.artistNames
-        let source = chunkID(chunk)
         catchUpTask = Task { [weak self] in
             defer { if let self, self.timeline == timeline { self.catchUpTask = nil } }
+            let begun = Date()
+            // Parts in one format only, since joining doesn't encode again.
+            var urls: [URL] = []
+            for id in wantedIDs {
+                guard let url = await LockArtStore.shared.existing(id) else { break }
+                if let format = urls.first?.pathExtension, url.pathExtension != format { break }
+                urls.append(url)
+            }
+            let parts = Array(wanted.prefix(urls.count))
+            guard let last = parts.last else { return }
+            let end = timeline.span(of: last).upperBound
+            guard end - start > 3 else { return }
+            let sources: [(url: URL, from: Double, to: Double)] = parts.enumerated().map { index, part in
+                // Each part to where the next begins; the last with its extra seconds.
+                (urls[index], part == first ? offset : 0, part == last ? 100_000 : LyricTimeline.chunkSeconds)
+            }
+            let id = "\(wantedIDs[0])-to-\(last)-from-\(Int(offset * 10))"
+            let make: @Sendable (URL) async throws -> URL = { file in try await ClipWriter.join(sources, to: file) }
             async let still = Task.detached(priority: .userInitiated) {
                 LyricTimelinePainter(timeline: timeline, look: look, title: title, artist: artist, size: LyricArtwork.clipSize)
-                    .image(at: target, size: CGSize(width: 810, height: 1080))
+                    .image(at: start, size: CGSize(width: 810, height: 1080))
             }.value
-            let made = await LockArtStore.shared.clip(id: id, requested: false) { file in
-                guard let whole = await LockArtStore.shared.existing(source) else { throw ClipWriter.Failure.failed("no clip \(source)") }
-                return try await ClipWriter.trim(whole, from: offset, to: file)
-            }
+            let made = await LockArtStore.shared.clip(id: id, requested: false, make: make)
             let preview = await still
-            guard let self, !Task.isCancelled, self.timeline == timeline, self.chunkClock == nil, made != nil,
-                  self.player.isPlaying else { return }
-            // Waits for the moment the copy starts at.
-            let wait = target - (self.player.elapsed + self.settings.lockScreenDelay)
+            guard let self, !Task.isCancelled, self.timeline == timeline, made != nil, self.player.isPlaying else { return }
+            // Hands it over `load` seconds before the song reaches its start.
+            let wait = start - load - self.player.elapsed
             guard wait > -0.3 else {
                 // Gives itself more time on the next try.
                 self.catchUpLead = min(self.catchUpLead + 0.6, 4)
-                LockArtLog.note("Timeline catch-up for clip \(chunk) was \(String(format: "%.2f", -wait)) s late, trying again")
+                LockArtLog.note("Timeline clip from \(String(format: "%.1f", start)) s was ready \(String(format: "%.2f", -wait)) s late, trying again")
                 return
             }
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-            guard !Task.isCancelled, self.timeline == timeline, self.chunkClock == nil,
+            guard !Task.isCancelled, self.timeline == timeline, self.player.isPlaying,
                   let current = self.player.current?.track, current.id == timeline.trackID else { return }
-            let late = self.player.elapsed + self.settings.lockScreenDelay - target
-            self.handChunk(chunk, from: offset, id: id, preview: preview, startedAt: Date().addingTimeInterval(-offset - late), track: current)
-            LockArtLog.note("Timeline clip \(chunk) cut to start \(String(format: "%.1f", offset)) s in, handed over \(String(format: "%.2f", late)) s late")
-            self.prepareNextPreview(chunk + 1)
+            let late = self.player.elapsed + load - start
+            self.lyricTask?.cancel()
+            self.lyric = nil
+            self.intro = nil
+            self.lineEngine = nil
+            self.clipClock = (start, Date().addingTimeInterval(load - late), end)
+            self.hand(id: id, preview: preview, trackID: current.id, make: make)
+            LockArtLog.note("Timeline clip \(String(format: "%.1f", start))–\(String(format: "%.1f", end)) s handed over (\(parts.count) parts, made in \(String(format: "%.1f", Date().timeIntervalSince(begun) - max(wait, 0))) s, expecting it to play in \(String(format: "%.1f", load)) s)")
         }
     }
 
     private func stopTimeline() {
         timeline = nil
-        chunkClock = nil
+        clipClock = nil
         aheadTask?.cancel()
         aheadTask = nil
         catchUpTask?.cancel()
         catchUpTask = nil
-        nextPreview = nil
         readyChunks.removeAll()
     }
 
@@ -564,25 +562,6 @@ final class LockScreenArt {
                 if url != nil { made += 1 }
             }
             LockArtLog.note("Next song \(track.displayTitle): \(made) clips made ahead in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
-        }
-    }
-
-    /// The first frame of the next clip, drawn before it's handed over.
-    private func prepareNextPreview(_ chunk: Int) {
-        guard let timeline, chunk < timeline.chunkCount, let track = player.current?.track else { return }
-        let id = chunkID(chunk)
-        guard nextPreview?.id != id else { return }
-        nextPreview = (id, nil)
-        let look = self.look ?? .fallback
-        let title = track.displayTitle, artist = track.artistNames
-        let start = timeline.span(of: chunk).lowerBound
-        Task { [weak self] in
-            let image = await Task.detached(priority: .utility) {
-                LyricTimelinePainter(timeline: timeline, look: look, title: title, artist: artist, size: LyricArtwork.clipSize)
-                    .image(at: start, size: CGSize(width: 810, height: 1080))
-            }.value
-            guard let self, self.nextPreview?.id == id else { return }
-            self.nextPreview = (id, image)
         }
     }
 
@@ -920,10 +899,39 @@ final class LockScreenArt {
             videoAssetFileURLRequestHandler: { _ in
                 let asked = Date()
                 let url = await video()
+                // Only clips that were ready count, not ones made when asked.
+                if url != nil, Date().timeIntervalSince(asked) < 0.3 { Self.loadTimes.add(Date().timeIntervalSince(handed)) }
                 LockArtLog.note("Clip of \(short) asked \(Self.seconds(since: handed)) after hand-over, answered in \(Self.seconds(since: asked)): \(url.map { $0.pathExtension } ?? "none")")
                 return url
             }
         )
+    }
+
+    /// How long the lock screen took lately from getting new artwork to
+    /// having its clip. It plays the clip about then.
+    nonisolated static let loadTimes = LoadTimes()
+
+    final class LoadTimes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var recent: [Double] = []
+
+        func add(_ seconds: Double) {
+            guard seconds.isFinite, seconds >= 0, seconds < 30 else { return }
+            lock.lock()
+            recent.append(seconds)
+            if recent.count > 9 { recent.removeFirst() }
+            lock.unlock()
+        }
+
+        /// The median of the recent ones and a little more, 1.8 seconds
+        /// before there are any, as measured from a screen recording.
+        var typical: Double {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !recent.isEmpty else { return 1.8 }
+            let sorted = recent.sorted()
+            return min(sorted[sorted.count / 2] + 0.3, 5)
+        }
     }
 
     nonisolated private static func seconds(since date: Date) -> String {
