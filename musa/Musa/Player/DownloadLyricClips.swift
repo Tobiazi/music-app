@@ -107,7 +107,7 @@ final class DownloadLyricClips {
                     let title = track.displayTitle, artist = track.artistNames
                     let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
                         try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: title, artist: artist,
-                                                         size: options.size, codec: options.codec, at: target)
+                                                         size: options.size, at: target)
                     }
                     if url == nil { complete = false } else { made += 1 }
                 }

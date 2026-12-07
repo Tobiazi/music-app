@@ -66,7 +66,7 @@ private struct MainView: View {
             // The dock stays where it is and the keyboard slides over it. Its
             // layer fills the screen and ignores the keyboard's safe area, so
             // the keyboard never pushes it up.
-            VStack(spacing: 8) {
+            VStack(spacing: MiniScrubber.gap) {
                 if let selection = navigation.activeSelection {
                     SelectionBar(selection: selection)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -368,6 +368,10 @@ private struct MiniPlayerView: View {
 /// the position moves with the finger from where it was, wherever the drag starts.
 /// In its own view so only it redraws every half second.
 private struct MiniScrubber: View {
+    /// The space between the mini player and the tab bar. The strip
+    /// reaches into it, so it's easier to hit.
+    static let gap: CGFloat = 8
+
     @Environment(MusaPlayer.self) private var player
     @Binding var position: Double?
     @State private var dragStart: Double?
@@ -387,7 +391,7 @@ private struct MiniScrubber: View {
             }
             .frame(height: position == nil ? 2 : 5)
             .frame(maxHeight: .infinity, alignment: .bottom)
-            .padding(.bottom, position == nil ? 3 : 2)
+            .padding(.bottom, (position == nil ? 3 : 2) + Self.gap)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 6)
@@ -405,8 +409,10 @@ private struct MiniScrubber: View {
             )
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: position == nil)
         }
-        // A strip along the bottom edge, low enough to leave the buttons their taps.
-        .frame(height: 16)
+        // A strip along the bottom edge and the gap under it, low enough to
+        // leave the buttons their taps.
+        .frame(height: 16 + Self.gap)
+        .offset(y: Self.gap)
         .sensoryFeedback(.selection, trigger: position == nil)
     }
 }

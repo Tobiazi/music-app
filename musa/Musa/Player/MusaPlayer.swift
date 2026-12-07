@@ -288,9 +288,6 @@ final class MusaPlayer {
         let scene = LyricArtwork.Scene(look: lyricLook ?? .fallback, content: content, title: track.displayTitle, artist: track.artistNames)
         let changes = LyricArtwork.hasIntro(content)
         switch animation {
-        case .animatedImage where changes:
-            lyricArtwork = Self.makeAnimatedLyricArtwork(scene)
-            applyLyricArtwork()
         case .burst where changes:
             // Pictures partway through the change, one after another. iOS
             // cross-fades each new artwork a little, which smooths the steps.
@@ -1397,15 +1394,6 @@ final class MusaPlayer {
         }
     }
 
-    /// An animated image of the change, in case the lock screen plays it.
-    nonisolated private static func makeAnimatedLyricArtwork(_ scene: LyricArtwork.Scene) -> MPMediaItemArtwork {
-        MPMediaItemArtwork(boundsSize: CGSize(width: 1200, height: 1200)) { size in
-            LockArtLog.note("Animated still asked at \(Int(size.width)) px")
-            // Smaller, since every frame is drawn and sent.
-            let side = min(size.width, 600)
-            return LyricArtwork.animatedTransition(scene, size: CGSize(width: side, height: side))
-        }
-    }
 }
 
 /// An AVPlayerItem with the queue entry and stream it plays.

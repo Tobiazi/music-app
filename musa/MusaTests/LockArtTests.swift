@@ -71,7 +71,7 @@ final class LockArtTests: XCTestCase {
             let prepared = LyricArtwork.prepare(scene(style), canvas: CGRect(origin: .zero, size: LyricArtwork.clipSize), tall: true)
             let visible = prepared.stage.visible
             let sheet = LyricArtwork.image(size: CGSize(width: visible.width * 3 + 40, height: visible.height)) { context in
-                for (index, offset) in [0.0, style.loopSeconds / 3, style.loopSeconds * 2 / 3].enumerated() {
+                for (index, offset) in [0.0, 1.0, 2.0].enumerated() {
                     let frame = LyricArtwork.image(size: LyricArtwork.clipSize) { inner in
                         LyricArtwork.drawFrame(prepared, time: 47.3 + offset, inner.cgContext)
                     }
@@ -177,32 +177,23 @@ final class LockArtTests: XCTestCase {
         try XCTUnwrap(image.pngData()).write(to: output.appendingPathComponent("live-activity-line.png"))
     }
 
-    func testEveryStyleLoopsInWholeFrames() {
-        for style in LyricArtworkStyle.allCases {
-            let frames = style.loopSeconds * Double(style.framesPerSecond)
-            XCTAssertEqual(frames, frames.rounded(), accuracy: 0.0001, style.rawValue)
-            XCTAssertLessThanOrEqual(style.framesPerSecond, 60)
-            XCTAssertLessThan(style.loopSeconds, 30)
-        }
-    }
-
     func testLyricClipAsH264() async throws {
         let style = LyricArtworkStyle.record
         let prepared = LyricArtwork.prepare(scene(style), canvas: CGRect(origin: .zero, size: LyricArtwork.clipSize), tall: true)
-        let frames = Int(style.loopSeconds) * style.framesPerSecond
+        let frames = 3 * style.framesPerSecond
         let result = try await ClipWriter.write(to: folder.appendingPathComponent("record"), size: LyricArtwork.clipSize, fps: style.framesPerSecond) { frame, context in
             guard frame < frames else { return false }
             LyricArtwork.drawFrame(prepared, time: 47.3 + Double(frame) / Double(style.framesPerSecond), context)
             return true
         }
         XCTAssertEqual(result.codec, .h264)
-        try await check(result.url, width: 1080, height: 1440, seconds: style.loopSeconds)
+        try await check(result.url, width: 1080, height: 1440, seconds: 3)
     }
 
     func testLyricClipAsMotionJPEG() async throws {
         let style = LyricArtworkStyle.neon
         let prepared = LyricArtwork.prepare(scene(style), canvas: CGRect(origin: .zero, size: LyricArtwork.clipSize), tall: true)
-        let frames = Int((style.loopSeconds * Double(style.framesPerSecond)).rounded())
+        let frames = 2 * style.framesPerSecond
         let result = try await ClipWriter.write(
             to: folder.appendingPathComponent("neon"), size: LyricArtwork.clipSize, fps: style.framesPerSecond, preferring: .jpeg
         ) { frame, context in
@@ -212,7 +203,7 @@ final class LockArtTests: XCTestCase {
         }
         XCTAssertEqual(result.codec, .jpeg)
         XCTAssertEqual(result.url.pathExtension, "mov")
-        try await check(result.url, width: 1080, height: 1440, seconds: style.loopSeconds)
+        try await check(result.url, width: 1080, height: 1440, seconds: 2)
     }
 
     // MARK: - Line changes
@@ -275,48 +266,6 @@ final class LockArtTests: XCTestCase {
                 XCTAssertGreaterThan(difference(middle, new), 10, "\(label) moves")
             }
         }
-    }
-
-    func testIntroLengthCoversTheLineInWholeLoops() {
-        for style in LyricArtworkStyle.allCases {
-            let content = moving(style, .rise).content
-            let seconds = LyricArtwork.introSeconds(content)
-            XCTAssertGreaterThanOrEqual(seconds, 50.1 - 47.3, style.rawValue)
-            XCTAssertLessThanOrEqual(seconds, 24 + style.loopSeconds, style.rawValue)
-            let loops = seconds / style.loopSeconds
-            XCTAssertEqual(loops, loops.rounded(), accuracy: 0.0001, style.rawValue)
-            let plan = LyricIntroPlan(content)
-            XCTAssertEqual(plan.transitionFrames, 12)
-            var last = -1.0
-            for frame in 0...plan.frames {
-                let time = plan.seconds(at: frame)
-                XCTAssertGreaterThan(time, last, "\(style.rawValue) frame \(frame)")
-                XCTAssertEqual(time * 600, (time * 600).rounded(), accuracy: 0.001, "\(style.rawValue) frame \(frame) on the 600 grid")
-                last = time
-            }
-            XCTAssertEqual(last, seconds, accuracy: 0.0001)
-        }
-        var long = moving(.gradient, .fade, lineEnd: 47.3 + 90).content
-        XCTAssertLessThanOrEqual(LyricArtwork.introSeconds(long), 30)
-        long.lineEnd = nil
-        XCTAssertGreaterThan(LyricArtwork.introSeconds(long), 1)
-        XCTAssertFalse(LyricArtwork.hasIntro(scene(.gradient).content), "cut")
-    }
-
-    func testIntroClipAsH264() async throws {
-        let scene = moving(.gradient, .rise)
-        let url = try await LockScreenArt.makeIntroClip(scene, at: folder.appendingPathComponent("intro"))
-        XCTAssertEqual(url.pathExtension, "mp4")
-        try await check(url, width: 1080, height: 1440, seconds: LyricArtwork.introSeconds(scene.content))
-    }
-
-    func testIntroClipAsMotionJPEG() async throws {
-        ClipWriter.setH264Refused(true)
-        defer { ClipWriter.setH264Refused(false) }
-        let scene = moving(.record, .fade)
-        let url = try await LockScreenArt.makeIntroClip(scene, at: folder.appendingPathComponent("intro"))
-        XCTAssertEqual(url.pathExtension, "mov")
-        try await check(url, width: 1080, height: 1440, seconds: LyricArtwork.introSeconds(scene.content))
     }
 
     /// Saves each transition of each style at four points, for a person to
@@ -431,51 +380,26 @@ final class LockArtTests: XCTestCase {
 
     func testTimelineClipAsH264() async throws {
         let size = CGSize(width: 720, height: 960)
-        let url = try await LyricTimeline.makeClip(
-            timeline(), chunk: 0, look: scene(.gradient).look, title: "T", artist: "A", size: size, codec: .h264,
-            at: folder.appendingPathComponent("chunk")
-        )
-        XCTAssertEqual(url.pathExtension, "mp4")
-        try await check(url, width: 720, height: 960, seconds: 18)
+        for style in LyricArtworkStyle.allCases {
+            let started = Date()
+            let url = try await LyricTimeline.makeClip(
+                timeline(style), chunk: 0, look: scene(style).look, title: "T", artist: "A", size: size,
+                at: folder.appendingPathComponent("chunk-\(style.rawValue)")
+            )
+            let seconds = Date().timeIntervalSince(started)
+            XCTAssertEqual(url.pathExtension, "mp4")
+            try await check(url, width: 720, height: 960, seconds: 17)
+            // About 600 kbit/s, so a four minute song takes about 20 MB.
+            let bytes = try XCTUnwrap(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            print("Timeline part in \(style.rawValue): \(bytes / 1000) kB, made in \(String(format: "%.2f", seconds)) s")
+            XCTAssertLessThan(bytes, 2_000_000, style.rawValue)
+        }
         // The last chunk ends with the track.
         let last = try await LyricTimeline.makeClip(
-            timeline(.record), chunk: 2, look: scene(.record).look, title: "T", artist: "A", size: size, codec: .automatic,
+            timeline(.record), chunk: 2, look: scene(.record).look, title: "T", artist: "A", size: size,
             at: folder.appendingPathComponent("last")
         )
         try await check(last, width: 720, height: 960, seconds: 10)
-    }
-
-    /// After a seek, a made clip is cut to start partway, without encoding.
-    func testTimelineClipIsCutToStartLater() async throws {
-        let size = CGSize(width: 720, height: 960)
-        let whole = try await LyricTimeline.makeClip(
-            timeline(), chunk: 0, look: scene(.gradient).look, title: "T", artist: "A", size: size, codec: .h264,
-            at: folder.appendingPathComponent("whole")
-        )
-        let cut = try await ClipWriter.trim(whole, from: 5.3, to: folder.appendingPathComponent("cut"))
-        XCTAssertEqual(cut.pathExtension, "mp4")
-        try await check(cut, width: 720, height: 960, seconds: 18 - 5.3)
-        // The cut's first frame is the whole clip's frame at 5.3 s.
-        func frame(_ url: URL, at seconds: Double) async throws -> UIImage {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.requestedTimeToleranceBefore = .zero
-            generator.requestedTimeToleranceAfter = .zero
-            return UIImage(cgImage: try await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image)
-        }
-        let a = try await frame(whole, at: 5.3 + 1)
-        let b = try await frame(cut, at: 1)
-        XCTAssertLessThanOrEqual(difference(a, b), 24, "same picture, give or take compression")
-
-        ClipWriter.setH264Refused(true)
-        defer { ClipWriter.setH264Refused(false) }
-        let jpeg = try await LyricTimeline.makeClip(
-            timeline(.record), chunk: 1, look: scene(.record).look, title: "T", artist: "A", size: size, codec: .automatic,
-            at: folder.appendingPathComponent("jpeg")
-        )
-        XCTAssertEqual(jpeg.pathExtension, "mov")
-        let jpegCut = try await ClipWriter.trim(jpeg, from: 10, to: folder.appendingPathComponent("jpegcut"))
-        XCTAssertEqual(jpegCut.pathExtension, "mov")
-        try await check(jpegCut, width: 720, height: 960, seconds: 8)
     }
 
     /// Parts are joined into one clip for the rest of the song, cut to
@@ -485,13 +409,13 @@ final class LockArtTests: XCTestCase {
         var parts: [URL] = []
         for chunk in 0..<2 {
             parts.append(try await LyricTimeline.makeClip(
-                timeline(), chunk: chunk, look: scene(.gradient).look, title: "T", artist: "A", size: size, codec: .h264,
+                timeline(), chunk: chunk, look: scene(.gradient).look, title: "T", artist: "A", size: size,
                 at: folder.appendingPathComponent("part\(chunk)")
             ))
         }
         let joined = try await ClipWriter.join([(parts[0], 5, 15), (parts[1], 0, 100_000)], to: folder.appendingPathComponent("joined"))
         XCTAssertEqual(joined.pathExtension, "mp4")
-        try await check(joined, width: 720, height: 960, seconds: 10 + 18)
+        try await check(joined, width: 720, height: 960, seconds: 10 + 17)
         func frame(_ url: URL, at seconds: Double) async throws -> UIImage {
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
             generator.requestedTimeToleranceBefore = .zero
@@ -533,25 +457,9 @@ final class LockArtTests: XCTestCase {
         XCTAssertEqual(times.typical, 1.0 + 0.3, accuracy: 0.001)
     }
 
-    func testClipsAsHEVC() async throws {
-        let url = try await LockScreenArt.makeIntroClip(
-            moving(.gradient, .zoom), options: .init(size: CGSize(width: 720, height: 960), codec: .hevc),
-            at: folder.appendingPathComponent("hevc")
-        )
-        let asset = AVURLAsset(url: url)
-        let tracks = try await asset.loadTracks(withMediaType: .video)
-        let track = try XCTUnwrap(tracks.first)
-        let formats = try await track.load(.formatDescriptions)
-        XCTAssertEqual(formats.first.map(CMFormatDescriptionGetMediaSubType), kCMVideoCodecType_HEVC)
-        try await check(url, width: 720, height: 960, seconds: LyricArtwork.introSeconds(moving(.gradient, .zoom).content))
-    }
-
-    func testTestClipAndStillClip() async throws {
-        let url = try await LockScreenTestClip.make(at: folder.appendingPathComponent("test"))
-        try await check(url, width: 720, height: 960, seconds: 4)
-        XCTAssertEqual(LockScreenTestClip.preview().size, CGSize(width: 720, height: 960))
+    func testStillClip() async throws {
         let still = try await LockScreenArt.makeStillClip(
-            LyricArtwork.preview(scene(.gradient)), options: .init(size: LyricArtwork.clipSize, codec: .automatic),
+            LyricArtwork.preview(scene(.gradient)), options: LockScreenArt.standardOptions,
             at: folder.appendingPathComponent("still")
         )
         try await check(still, width: 720, height: 960, seconds: 1)
@@ -559,7 +467,7 @@ final class LockArtTests: XCTestCase {
 
     // MARK: - Still pictures
 
-    func testStillTransitionsAndAnimatedImage() {
+    func testStillTransitions() {
         let size = CGSize(width: 300, height: 300)
         let scene = moving(.gradient, .rise)
         let start = LyricArtwork.renderTransition(scene, progress: 0, size: size)
@@ -568,11 +476,8 @@ final class LockArtTests: XCTestCase {
         old.content = LyricArtwork.outgoing(scene.content)!
         XCTAssertLessThanOrEqual(difference(start, LyricArtwork.render(old, size: size)), 3)
         XCTAssertLessThanOrEqual(difference(end, LyricArtwork.render(scene, size: size)), 3)
-        let animated = LyricArtwork.animatedTransition(scene, size: size)
-        let frames = try! XCTUnwrap(animated.images)
-        XCTAssertGreaterThan(frames.count, 8)
-        XCTAssertGreaterThan(animated.duration, 2)
-        XCTAssertNil(LyricArtwork.animatedTransition(self.scene(.gradient), size: size).images, "a cut has nothing to animate")
+        XCTAssertTrue(LyricArtwork.hasIntro(scene.content))
+        XCTAssertFalse(LyricArtwork.hasIntro(self.scene(.gradient).content), "a cut has nothing to change")
     }
 
     // MARK: - Diagnostics and the Live Activity
@@ -603,8 +508,7 @@ final class LockArtTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(LyricsActivityAttributes.ContentState.self, from: data), state)
     }
 
-    /// Saves the first timeline chunk around a change, and the test clip,
-    /// for a person to look at.
+    /// Saves the first timeline chunk around a change, for a person to look at.
     func testSaveTimelineToLookAt() throws {
         guard let path = ProcessInfo.processInfo.environment["MUSA_FRAMES_DIR"] else {
             throw XCTSkip("MUSA_FRAMES_DIR isn't set")
@@ -628,10 +532,6 @@ final class LockArtTests: XCTestCase {
             }
             try XCTUnwrap(sheet.pngData()).write(to: output.appendingPathComponent("\(style.rawValue).png"))
         }
-        let test = LyricArtwork.image(size: CGSize(width: 720, height: 960)) { context in
-            LockScreenTestClip.draw(frame: 40, of: 120, fps: 30, size: CGSize(width: 720, height: 960), context.cgContext)
-        }
-        try XCTUnwrap(test.pngData()).write(to: output.appendingPathComponent("test-clip.png"))
     }
 
     func testSquareVideoCoverIsCroppedToTall() async throws {

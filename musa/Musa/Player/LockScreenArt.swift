@@ -2,6 +2,7 @@ import CoreMedia
 import Foundation
 import MediaPlayer
 import UIKit
+import notify
 
 /// What moves on the lock screen when no lyric clip shows.
 enum LockScreenMotion: String, CaseIterable, Identifiable {
@@ -215,7 +216,7 @@ final class LockScreenArt {
     private var lyricTask: Task<Void, Never>?
     private var lineEngine: LineEngine?
     private var timeline: LyricTimeline?
-    private var timelineOptions = ClipOptions(size: LyricArtwork.clipSize, codec: .automatic)
+    private var timelineOptions = LockScreenArt.standardOptions
     private var timelineHasLook = false
     /// The timeline clip on show: the song time it starts at, when that
     /// was due to play, and the song time it ends at.
@@ -234,6 +235,7 @@ final class LockScreenArt {
     private var musicVideos: [String: (video: MusicVideo, playlist: URL)?] = [:]
     private var lookups: Set<String> = []
     private var loop: Task<Void, Never>?
+    private var screenToken: Int32 = 0
     private let status = LockArtStatus.shared
 
     /// Seconds of music video in one clip.
@@ -259,6 +261,22 @@ final class LockScreenArt {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             ClipWriter.setH264Refused(false)
         }
+        // The lock screen pauses a clip while the screen is dark and goes on
+        // from there when it lights up, behind the song by as long as it
+        // was dark. So the clip is handed over again, in step.
+        notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &screenToken, .main) { [weak self] token in
+            var state: UInt64 = 0
+            notify_get_state(token, &state)
+            MainActor.assumeIsolated { self?.screenChanged(dark: state != 0) }
+        }
+    }
+
+    private func screenChanged(dark: Bool) {
+        guard !dark, clipClock != nil else { return }
+        LockArtLog.note("Screen on: the clip is handed over again, in step with the song")
+        clipClock = nil
+        driftSince = nil
+        status.showing = "Line by line, until the next clip is cut (screen on)"
     }
 
     // MARK: - Lyrics
@@ -351,7 +369,9 @@ final class LockScreenArt {
         // to work out when it starts. The cover shows meanwhile.
         guard look != nil, timeline.trackID == trackID else { return }
         let options = clipOptions
-        if timeline.key != self.timeline?.key || options != timelineOptions || lookFromCover != timelineHasLook {
+        // Mostly the same as last time, which is quick to tell.
+        let changed = timeline != self.timeline || options != timelineOptions || lookFromCover != timelineHasLook
+        if changed, timeline.key != self.timeline?.key || options != timelineOptions || lookFromCover != timelineHasLook {
             stopTimeline()
             self.timeline = timeline
             timelineOptions = options
@@ -360,7 +380,7 @@ final class LockScreenArt {
             status.partsMade = 0
             status.showing = "Line by line, until the song's clip is cut"
             renderAhead()
-        } else if timeline.duration != self.timeline?.duration {
+        } else if changed {
             // The player's length came in. The clips stay the same.
             self.timeline = timeline
             status.partsTotal = timeline.chunkCount
@@ -482,8 +502,8 @@ final class LockScreenArt {
             self.lineEngine = nil
             self.clipClock = (start, Date().addingTimeInterval(load - late), end)
             self.hand(id: id, preview: preview, trackID: current.id, make: make)
-            let format = urls.first?.pathExtension == "mov" ? "Motion JPEG" : "H.264"
-            self.status.showing = "One \(format) clip of \(parts.count * 15) s, \(LockArtStatus.time(start)) to \(LockArtStatus.time(end))"
+            let toEnd = end >= timeline.duration - 1 ? ", the rest of the song" : ""
+            self.status.showing = "One clip, \(LockArtStatus.time(start)) to \(LockArtStatus.time(min(end, timeline.duration)))\(toEnd)"
             self.status.loadSeconds = load
             LockArtLog.note("Timeline clip \(String(format: "%.1f", start))–\(String(format: "%.1f", end)) s handed over (\(parts.count) parts, made in \(String(format: "%.1f", Date().timeIntervalSince(begun) - max(wait, 0))) s, expecting it to play in \(String(format: "%.1f", load)) s)")
         }
@@ -535,10 +555,10 @@ final class LockScreenArt {
                 // seek the parts needed next come first, then the rest.
                 let now = min(max(Int((self.player.livePosition + 4) / LyricTimeline.chunkSeconds), 0), count - 1)
                 let order = Array(now..<count) + Array(0..<now)
-                // One at a time with the phone locked, where iOS gives out
-                // the H.264 encoder less readily.
+                // Three at a time while Musa is open, one with the phone
+                // locked, where iOS gives out the H.264 encoder less readily.
                 let active = UIApplication.shared.applicationState == .active
-                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 2 : 1))
+                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 1))
                 if batch.isEmpty { break }
                 done.formUnion(batch)
                 self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
@@ -549,7 +569,7 @@ final class LockScreenArt {
                         group.addTask {
                             let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
                                 try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: title, artist: artist,
-                                                                 size: options.size, codec: options.codec, at: target)
+                                                                 size: options.size, at: target)
                             }
                             return (id, url != nil)
                         }
@@ -617,7 +637,7 @@ final class LockScreenArt {
                 self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
                 let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
                     try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
-                                                     artist: track.artistNames, size: options.size, codec: options.codec, at: target)
+                                                     artist: track.artistNames, size: options.size, at: target)
                 }
                 if url != nil { made += 1 }
             }
@@ -628,18 +648,17 @@ final class LockScreenArt {
 
     // MARK: - Clips
 
-    /// The size and format of lyric clips, from Settings.
+    /// The size and format of lyric clips.
     struct ClipOptions: Equatable, Sendable {
         var size: CGSize
-        var codec: LockScreenCodec
+        var codec: ClipWriter.Codec
 
         var tag: String { "\(Int(size.width))-\(codec.rawValue)" }
     }
 
     /// 720 by 960, quick to make, in H.264 only: the lock screen plays
-    /// H.264 clips, and Motion JPEG ones, which Musa made when iOS refused
-    /// H.264 with the phone locked, stood still. A part iOS won't encode
-    /// then is tried again a little later.
+    /// H.264 clips, and Motion JPEG ones stood still. A part iOS won't
+    /// encode with the phone locked is tried again a little later.
     nonisolated static let standardOptions = ClipOptions(size: CGSize(width: 720, height: 960), codec: .h264)
 
     private var clipOptions: ClipOptions { Self.standardOptions }
@@ -656,58 +675,11 @@ final class LockScreenArt {
         return "lyric-\(track)-\(scene.content.style.rawValue)-\(Int(scene.content.lineStart * 10))-\(key)-\(options.tag)"
     }
 
-    nonisolated static func makeLyricClip(_ scene: LyricArtwork.Scene, options: ClipOptions, at target: URL) async throws -> URL {
-        let prepared = LyricArtwork.prepare(scene, canvas: CGRect(origin: .zero, size: options.size), tall: true)
-        let style = scene.content.style
-        let fps = style.framesPerSecond
-        let frames = Int((style.loopSeconds * Double(fps)).rounded())
-        let start = scene.content.lineStart
-        return try await ClipWriter.write(
-            to: target, size: options.size, fps: fps, preferring: options.codec.codec, fallback: options.codec.allowsJPEG
-        ) { frame, context in
-            guard frame < frames else { return false }
-            LyricArtwork.drawFrame(prepared, time: start + Double(frame) / Double(fps), context)
-            return true
-        }.url
-    }
-
-    /// A clip that opens with the previous line giving way to this one, at
-    /// `LyricArtwork.transitionFPS`, and goes on at the style's own rate
-    /// to the end of the line. It plays once.
-    nonisolated static func makeIntroClip(
-        _ scene: LyricArtwork.Scene, options: ClipOptions = ClipOptions(size: LyricArtwork.clipSize, codec: .automatic), at target: URL
-    ) async throws -> URL {
-        let canvas = CGRect(origin: .zero, size: options.size)
-        let content = scene.content
-        let to = LyricArtwork.prepare(scene, canvas: canvas, tall: true)
-        var oldScene = scene
-        oldScene.content = LyricArtwork.outgoing(content) ?? content
-        let from = LyricArtwork.prepare(oldScene, canvas: canvas, tall: true)
-        let plan = LyricIntroPlan(content)
-        let start = content.lineStart
-        return try await ClipWriter.write(
-            to: target, size: options.size, fps: max(plan.fps, LyricArtwork.transitionFPS),
-            preferring: options.codec.codec, fallback: options.codec.allowsJPEG,
-            frameTime: { CMTime(value: CMTimeValue((plan.seconds(at: $0) * 600).rounded()), timescale: 600) }
-        ) { frame, context in
-            guard frame < plan.frames else { return false }
-            let time = start + plan.seconds(at: frame)
-            if frame < plan.transitionFrames {
-                LyricArtwork.drawTransition(
-                    from: from, to: to, progress: Double(frame) / Double(plan.transitionFrames), time: time, context
-                )
-            } else {
-                LyricArtwork.drawFrame(to, time: time, context)
-            }
-            return true
-        }.url
-    }
-
     /// One second of a still picture, which is quick to make.
     nonisolated static func makeStillClip(_ still: UIImage, options: ClipOptions, at target: URL) async throws -> URL {
         let size = CGSize(width: 720, height: 960)
         return try await ClipWriter.write(
-            to: target, size: size, fps: 2, preferring: options.codec.codec, fallback: options.codec.allowsJPEG
+            to: target, size: size, fps: 2, preferring: options.codec, fallback: false
         ) { frame, _ in
             guard frame < 2 else { return false }
             still.draw(in: CGRect(origin: .zero, size: size))
@@ -715,7 +687,7 @@ final class LockScreenArt {
         }.url
     }
 
-    // MARK: - Diagnostics and the test clip
+    // MARK: - Diagnostics
 
     /// Logs the phone settings that stop moving artwork, for each track
     /// and whenever they change.
@@ -969,30 +941,5 @@ final class LockScreenArt {
 
     private struct UncheckedImage: @unchecked Sendable {
         let image: UIImage?
-    }
-}
-
-/// When each frame of an intro clip comes. Times are whole 600ths of
-/// a second, which every frame rate used here divides evenly.
-struct LyricIntroPlan: Sendable {
-    let transitionFrames: Int
-    let fps: Int
-    let transitionEnd: Double
-    let length: Double
-    let frames: Int
-
-    init(_ content: LyricArtwork.Content) {
-        transitionFrames = LyricArtwork.introFrames(content)
-        fps = content.style.framesPerSecond
-        transitionEnd = Double(transitionFrames) / Double(LyricArtwork.transitionFPS)
-        length = LyricArtwork.introSeconds(content)
-        frames = transitionFrames + max(Int(((length - transitionEnd) * Double(fps)).rounded(.up)), 1)
-    }
-
-    /// Seconds into the clip of `frame`. Past the last frame, where the clip ends.
-    func seconds(at frame: Int) -> Double {
-        if frame < transitionFrames { return Double(frame) / Double(LyricArtwork.transitionFPS) }
-        if frame >= frames { return length }
-        return transitionEnd + Double(frame - transitionFrames) / Double(fps)
     }
 }

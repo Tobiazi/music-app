@@ -24,7 +24,7 @@ struct LyricTimeline: Equatable, Sendable {
     static let chunkSeconds = 15.0
     /// Seconds each clip goes on past its chunk, so a late hand-over
     /// doesn't loop the clip back to its start.
-    static let overlapSeconds = 3.0
+    static let overlapSeconds = 2.0
 
     var chunkCount: Int { max(Int((max(duration, 1) / Self.chunkSeconds).rounded(.up)), 1) }
 
@@ -106,8 +106,8 @@ struct LyricTimeline: Equatable, Sendable {
     var key: String {
         // Not the duration: the player's may differ a little from the
         // catalogue's, and clips made ahead from that should still be found.
-        // v2: the accent colour as background.
-        var text = "v2|\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
+        // v2: the accent colour as background. v3: smaller files.
+        var text = "v3|\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
         for line in lines { text += "|\(Int(line.start * 100)):\(line.text)" }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in text.utf8 {
@@ -174,18 +174,19 @@ extension LyricTimeline {
     /// every line and change in them. It plays once.
     static func makeClip(
         _ timeline: LyricTimeline, chunk: Int, look: LyricArtwork.Look, title: String, artist: String,
-        size: CGSize, codec: LockScreenCodec, at target: URL
+        size: CGSize, at target: URL
     ) async throws -> URL {
         let painter = LyricTimelinePainter(timeline: timeline, look: look, title: title, artist: artist, size: size)
         let span = timeline.span(of: chunk)
         let times = timeline.frameTimes(of: chunk)
         let end = Int(((span.upperBound - span.lowerBound) * 600).rounded())
         return try await ClipWriter.write(
-            to: target, size: size, fps: LyricArtwork.transitionFPS, preferring: codec.codec, fallback: codec.allowsJPEG,
+            to: target, size: size, fps: LyricArtwork.transitionFPS, fallback: false,
             frameTime: { CMTime(value: CMTimeValue($0 < times.count ? times[$0] : end), timescale: 600) },
-            // Lyrics change little from frame to frame, so a low rate does.
-            // Frequent key frames let a copy start almost anywhere.
-            bitRate: size.width >= 1000 ? 3_500_000 : 2_000_000, keyFrameInterval: 6
+            // Soft colours and still text need few bits: about 20 MB for a
+            // four minute song, a third of what 2 Mbit/s took. A key frame
+            // each second lets a copy start close to anywhere.
+            bitRate: size.width >= 1000 ? 1_200_000 : 600_000, keyFrameInterval: 12
         ) { frame, context in
             guard frame < times.count else { return false }
             painter.draw(at: span.lowerBound + Double(times[frame]) / 600, context)
@@ -213,84 +214,5 @@ extension LyricArtwork {
             drawTransition(from: from, to: to, progress: progress, time: scene.content.lineStart, context.cgContext)
         }
     }
-
-    /// An animated image of the change, then the new line until about when
-    /// the next one starts. In case iOS plays animated images there.
-    static func animatedTransition(_ scene: Scene, size: CGSize) -> UIImage {
-        let size = CGSize(width: max(size.width.rounded(), 1), height: max(size.height.rounded(), 1))
-        let content = scene.content
-        guard let old = outgoing(content), content.transition != .cut else { return render(scene, size: size) }
-        let canvas = CGRect(origin: .zero, size: size)
-        var oldScene = scene
-        oldScene.content = old
-        let from = prepare(oldScene, canvas: canvas, tall: false)
-        let to = prepare(scene, canvas: canvas, tall: false)
-        let count = 8
-        let frameSeconds = max(content.transitionSeconds, 0.1) / Double(count)
-        var frames: [UIImage] = (0..<count).map { index in
-            image(size: size) { context in
-                drawTransition(from: from, to: to, progress: Double(index) / Double(count - 1),
-                               time: content.lineStart, context.cgContext)
-            }
-        }
-        let hold = min(max((content.lineEnd ?? content.lineStart + 5) - content.lineStart, 1) + 2, 15)
-        frames += Array(repeating: frames[frames.count - 1], count: Int(hold / frameSeconds))
-        return UIImage.animatedImage(with: frames, duration: Double(frames.count) * frameSeconds) ?? frames[frames.count - 1]
-    }
 }
 
-// MARK: - A clip to test with
-
-enum LockScreenTestClip {
-    /// Four seconds of bright colours going round, with a big counter and
-    /// a turning bar, so it's plain to see whether the lock screen plays it.
-    static func make(at target: URL, codec: ClipWriter.Codec = .h264) async throws -> URL {
-        let size = CGSize(width: 720, height: 960)
-        let fps = 30
-        let frames = fps * 4
-        return try await ClipWriter.write(to: target, size: size, fps: fps, preferring: codec, fallback: false) { frame, cg in
-            guard frame < frames else { return false }
-            draw(frame: frame, of: frames, fps: fps, size: size, cg)
-            return true
-        }.url
-    }
-
-    static func draw(frame: Int, of frames: Int, fps: Int, size: CGSize, _ cg: CGContext) {
-        let phase = Double(frame) / Double(frames)
-        UIColor(hue: CGFloat(phase), saturation: 0.85, brightness: 0.9, alpha: 1).setFill()
-        cg.fill(CGRect(origin: .zero, size: size))
-        let center = CGPoint(x: size.width / 2, y: size.height * 0.42)
-        cg.saveGState()
-        cg.translateBy(x: center.x, y: center.y)
-        cg.rotate(by: CGFloat(phase * 2 * Double.pi))
-        UIColor.white.setFill()
-        cg.fill(CGRect(x: -size.width * 0.4, y: -12, width: size.width * 0.8, height: 24))
-        cg.restoreGState()
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.alignment = .center
-        let seconds = String(format: "%.1f", Double(frame) / Double(fps))
-        NSAttributedString(string: seconds, attributes: [
-            .font: UIFont.monospacedDigitSystemFont(ofSize: 150, weight: .black),
-            .foregroundColor: UIColor.white, .paragraphStyle: paragraph,
-        ]).draw(in: CGRect(x: 0, y: size.height * 0.58, width: size.width, height: 200))
-        NSAttributedString(string: "Musa test clip", attributes: [
-            .font: UIFont.systemFont(ofSize: 44, weight: .bold),
-            .foregroundColor: UIColor.white, .paragraphStyle: paragraph,
-        ]).draw(in: CGRect(x: 0, y: size.height * 0.15, width: size.width, height: 60))
-    }
-
-    /// The still the lock screen shows before the clip plays: grey, so a
-    /// colour on the lock screen means the clip is playing.
-    static func preview() -> UIImage {
-        LyricArtwork.image(size: CGSize(width: 720, height: 960)) { context in
-            UIColor(white: 0.25, alpha: 1).setFill()
-            context.fill(CGRect(x: 0, y: 0, width: 720, height: 960))
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.alignment = .center
-            NSAttributedString(string: "Still picture.\nIf this stays grey, the clip isn't playing.", attributes: [
-                .font: UIFont.systemFont(ofSize: 40, weight: .semibold),
-                .foregroundColor: UIColor.white, .paragraphStyle: paragraph,
-            ]).draw(in: CGRect(x: 40, y: 380, width: 640, height: 200))
-        }
-    }
-}

@@ -14,7 +14,7 @@ import VideoToolbox
 /// AVAssetWriter only puts the frames in a QuickTime file.
 enum ClipWriter {
     enum Codec: String, Sendable {
-        case h264, hevc, jpeg
+        case h264, jpeg
     }
 
     enum Failure: Error {
@@ -60,14 +60,14 @@ enum ClipWriter {
             do {
                 let file = url.deletingPathExtension().appendingPathExtension("mp4")
                 try await writeH264(
-                    to: file, size: size, fps: fps, hevc: codec == .hevc, bitRate: bitRate,
+                    to: file, size: size, fps: fps, bitRate: bitRate,
                     keyFrameInterval: keyFrameInterval ?? fps * 2, time: time, draw: draw
                 )
                 return (file, codec)
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
                 setH264Refused(true)
-                LockArtLog.note("\(codec == .hevc ? "HEVC" : "H.264") failed (\(error))")
+                LockArtLog.note("H.264 failed (\(error))")
                 if !fallback { throw error }
             }
         }
@@ -78,21 +78,21 @@ enum ClipWriter {
 
     // MARK: - H.264
 
-    /// H.264, or HEVC with `hevc`. Both need the hardware encoder.
+    /// H.264, which needs the hardware encoder.
     private static func writeH264(
-        to url: URL, size: CGSize, fps: Int, hevc: Bool = false, bitRate: Int, keyFrameInterval: Int,
+        to url: URL, size: CGSize, fps: Int, bitRate: Int, keyFrameInterval: Int,
         time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
-        var compression: [String: Any] = [
+        let compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitRate,
             AVVideoMaxKeyFrameIntervalKey: max(keyFrameInterval, 1),
+            AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
         ]
-        if !hevc { compression[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: hevc ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+            AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: compression,
@@ -224,14 +224,6 @@ enum ClipWriter {
     /// A sample buffer that holds already compressed bytes, such as a JPEG
     /// image or an H.264 access unit.
     static func sampleBuffer(
-        _ bytes: Data, format: CMFormatDescription, frame: Int, fps: Int
-    ) throws -> CMSampleBuffer {
-        let pts = CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
-        return try sampleBuffer(bytes, format: format, presentation: pts, decode: .invalid,
-                                duration: CMTime(value: 1, timescale: CMTimeScale(fps)), isKeyFrame: true)
-    }
-
-    static func sampleBuffer(
         _ bytes: Data, format: CMFormatDescription, presentation: CMTime, decode: CMTime,
         duration: CMTime, isKeyFrame: Bool
     ) throws -> CMSampleBuffer {
@@ -262,27 +254,6 @@ enum ClipWriter {
             first[kCMSampleAttachmentKey_NotSync as String] = true
         }
         return sample
-    }
-}
-
-extension ClipWriter {
-    /// A copy of `source` from `start` seconds to its end, without encoding
-    /// again, so it's quick and works with the phone locked. The copy keeps
-    /// the source's format and starts on the frame shown at `start`.
-    static func trim(_ source: URL, from start: Double, to target: URL) async throws -> URL {
-        let asset = AVURLAsset(url: source)
-        let length = try await asset.load(.duration)
-        let from = CMTime(seconds: max(start, 0), preferredTimescale: 600)
-        guard from < length else { throw Failure.failed("trim starts after the end") }
-        guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
-            throw Failure.cannotStart("no passthrough export")
-        }
-        session.timeRange = CMTimeRange(start: from, end: length)
-        let isMovie = source.pathExtension == "mov"
-        let file = target.deletingPathExtension().appendingPathExtension(isMovie ? "mov" : "mp4")
-        try? FileManager.default.removeItem(at: file)
-        try await session.export(to: file, as: isMovie ? .mov : .mp4)
-        return file
     }
 }
 

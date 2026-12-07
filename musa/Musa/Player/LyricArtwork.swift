@@ -20,16 +20,6 @@ enum LyricArtworkStyle: String, CaseIterable, Identifiable, Sendable {
         }
     }
 
-    /// The clip's length in seconds. Every movement of the style repeats a
-    /// whole number of times in it, so the clip loops without a jump.
-    var loopSeconds: Double {
-        switch self {
-        case .gradient: 10
-        case .record: 3
-        case .neon: 5
-        }
-    }
-
     /// Frames a second. Slow movements need fewer.
     var framesPerSecond: Int {
         switch self {
@@ -214,11 +204,12 @@ enum LyricArtwork {
         var front: UIImage?
         /// A second front for styles that switch between two, such as a neon sign that dims.
         var frontAlternate: UIImage?
-        /// A part that moves as a whole, such as a polaroid.
-        var piece: UIImage?
-        var pieceRect: CGRect = .zero
+        /// The record's label: the cover, scaled once to its size.
+        var label: UIImage?
         /// Where the moving part goes, such as the label of a record.
         var spot: CGRect = .zero
+        /// The gradient's drifting colours.
+        var glows: [UIColor] = []
     }
 
     /// The part of the canvas where text and objects go.
@@ -260,6 +251,8 @@ enum LyricArtwork {
 
         switch content.style {
         case .gradient:
+            prepared.glows = [UIColor(white: 1, alpha: 0.45), adjusted(look.color, brightness: 0.6).withAlphaComponent(0.6)]
+                + look.palette.prefix(2).map { $0.adjusted(saturation: 0.4...0.85, brightness: 0.75...0.95).withAlphaComponent(0.65) }
             prepared.front = image(size: size, opaque: false) { _ in
                 drawLines(content, in: safe, unit: u, alignment: .center, ink: look.ink)
             }
@@ -268,6 +261,13 @@ enum LyricArtwork {
             let radius = min(safe.width * 0.48, safe.height * 0.33)
             let center = CGPoint(x: safe.midX, y: safe.minY + radius + u * 0.02)
             prepared.spot = circle(center, radius * 0.4)
+            // Scaled down once, not in every frame.
+            if let cover = look.cover {
+                let side = prepared.spot.width.rounded(.up)
+                prepared.label = image(size: CGSize(width: side, height: side)) { _ in
+                    cover.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+                }
+            }
             prepared.back = image(size: size) { context in
                 let cg = context.cgContext
                 look.color.setFill()
@@ -358,19 +358,20 @@ enum LyricArtwork {
 
         switch scene.content.style {
         case .gradient:
-            look.color.setFill()
-            cg.fill(canvas)
             // Lighter and deeper patches of the accent and the cover's
-            // colours drift over it.
-            let colors = [UIColor(white: 1, alpha: 0.45), adjusted(look.color, brightness: 0.6).withAlphaComponent(0.6)]
-                + look.palette.prefix(2).map { $0.adjusted(saturation: 0.4...0.85, brightness: 0.75...0.95).withAlphaComponent(0.65) }
-            for (index, color) in colors.enumerated() {
-                let a = 2 * Double.pi * (phase(time, 10) + Double(index) * 0.27)
-                let center = CGPoint(
-                    x: stage.visible.midX + CGFloat(cos(a)) * stage.visible.width * 0.45,
-                    y: stage.safe.midY + CGFloat(sin(2 * a + Double(index))) * canvas.height * 0.25
-                )
-                radialGlow(color, at: center, radius: u * 0.9, cg)
+            // colours drift over it. They're soft, so they're drawn at a
+            // quarter of the size and stretched, which is many times quicker.
+            drawSmall(canvas, scale: 0.25, into: cg) { small in
+                small.setFillColor(look.color.cgColor)
+                small.fill(canvas)
+                for (index, color) in prepared.glows.enumerated() {
+                    let a = 2 * Double.pi * (phase(time, 10) + Double(index) * 0.27)
+                    let center = CGPoint(
+                        x: stage.visible.midX + CGFloat(cos(a)) * stage.visible.width * 0.45,
+                        y: stage.safe.midY + CGFloat(sin(2 * a + Double(index))) * canvas.height * 0.25
+                    )
+                    radialGlow(color, at: center, radius: u * 0.9, small)
+                }
             }
 
         case .record:
@@ -381,7 +382,7 @@ enum LyricArtwork {
             cg.clip()
             cg.translateBy(x: label.midX, y: label.midY)
             cg.rotate(by: CGFloat(2 * Double.pi * phase(time, 3)))
-            if let cover = look.cover {
+            if let cover = prepared.label ?? look.cover {
                 cover.draw(in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
             } else {
                 adjusted(look.color, brightness: 1.8).setFill()
@@ -441,16 +442,6 @@ enum LyricArtwork {
     /// Transition frames in an intro, at `transitionFPS`.
     static func introFrames(_ content: Content) -> Int {
         max(Int((content.transitionSeconds * Double(transitionFPS)).rounded()), 2)
-    }
-
-    /// How long an intro clip is: the transition and the rest of the line,
-    /// in whole loops of the style so its movements end where they started.
-    static func introSeconds(_ content: Content) -> Double {
-        let loop = content.style.loopSeconds
-        let transition = Double(introFrames(content)) / Double(transitionFPS)
-        let line = max((content.lineEnd ?? content.lineStart + 6) - content.lineStart, 0)
-        let wanted = min(max(line + 1, transition + 1), 24)
-        return loop * max((wanted / loop).rounded(.up), 1)
     }
 
     /// Slow at both ends, quick in the middle.
@@ -516,19 +507,6 @@ enum LyricArtwork {
         }
     }
 
-    /// The first frame of an intro clip: the previous line, as it showed.
-    static func introPreview(_ scene: Scene) -> UIImage {
-        guard let old = outgoing(scene.content) else { return preview(scene) }
-        let canvas = CGRect(origin: .zero, size: clipSize)
-        var oldScene = scene
-        oldScene.content = old
-        let from = prepare(oldScene, canvas: canvas, tall: true)
-        let to = prepare(scene, canvas: canvas, tall: true)
-        return image(size: clipSize) { context in
-            drawTransition(from: from, to: to, progress: 0, time: scene.content.lineStart, context.cgContext)
-        }
-    }
-
     /// How bright the neon sign is at `time`, between flickers.
     private static func neonHum(_ time: Double) -> Double {
         0.94 + 0.06 * sin(2 * Double.pi * phase(time, 0.5))
@@ -576,7 +554,32 @@ enum LyricArtwork {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = opaque
+        // 8 bits a colour, as the clips are. Wide colour would take twice
+        // the memory and a conversion each time the image is drawn.
+        format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: actions)
+    }
+
+    /// Draws `body` into a copy of `canvas` at `scale` of its size, then
+    /// stretches that over the canvas. For soft parts only.
+    private static func drawSmall(_ canvas: CGRect, scale: CGFloat, into cg: CGContext, _ body: (CGContext) -> Void) {
+        let width = max(Int((canvas.width * scale).rounded(.up)), 1)
+        let height = max(Int((canvas.height * scale).rounded(.up)), 1)
+        guard let small = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { return }
+        // The same top-left origin and units as the canvas.
+        small.translateBy(x: 0, y: CGFloat(height))
+        small.scaleBy(x: CGFloat(width) / canvas.width, y: -CGFloat(height) / canvas.height)
+        small.translateBy(x: -canvas.minX, y: -canvas.minY)
+        body(small)
+        guard let picture = small.makeImage() else { return }
+        cg.saveGState()
+        cg.interpolationQuality = .medium
+        UIImage(cgImage: picture).draw(in: canvas)
+        cg.restoreGState()
     }
 
     private static func attributes(

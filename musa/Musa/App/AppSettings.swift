@@ -89,8 +89,6 @@ enum StillAnimation: String, CaseIterable, Identifiable {
     /// A few pictures between the old and new line, sent quickly one after
     /// another, so iOS's own short cross-fade blends them.
     case burst
-    /// An animated image of the change, in case iOS plays it.
-    case animatedImage
 
     var id: String { rawValue }
 
@@ -98,32 +96,8 @@ enum StillAnimation: String, CaseIterable, Identifiable {
         switch self {
         case .none: "One picture"
         case .burst: "In-between pictures"
-        case .animatedImage: "Animated image"
         }
     }
-}
-
-/// The video format of lock screen clips.
-enum LockScreenCodec: String, CaseIterable, Identifiable {
-    /// H.264, or Motion JPEG when iOS won't encode H.264 in the background.
-    case automatic
-    /// H.264 only. A clip that can't be H.264 isn't made.
-    case h264
-    /// HEVC only.
-    case hevc
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .automatic: "H.264 or Motion JPEG"
-        case .h264: "H.264 only"
-        case .hevc: "HEVC only"
-        }
-    }
-
-    var codec: ClipWriter.Codec { self == .hevc ? .hevc : .h264 }
-    var allowsJPEG: Bool { self == .automatic }
 }
 
 /// The haptic tap when changing tabs.
@@ -391,9 +365,15 @@ final class AppSettings {
         let storedSeconds = defaults.object(forKey: Keys.lyricTransitionSeconds) as? Double ?? 0.4
         lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
         lockScreenCacheMB = defaults.object(forKey: Keys.lockScreenCacheMB) as? Int ?? 1000
-        downloadLyricStyles = (defaults.stringArray(forKey: Keys.downloadLyricStyles)).map { Set($0.compactMap(LyricArtworkStyle.init)) }
-            ?? [defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .gradient]
-        lockScreenClipLength = defaults.string(forKey: Keys.lockScreenClipLength).flatMap(LockScreenClipLength.init) ?? .minute
+        if let stored = defaults.stringArray(forKey: Keys.downloadLyricStyles) {
+            downloadLyricStyles = Set(stored.compactMap(LyricArtworkStyle.init))
+        } else {
+            // The style in use the first time, saved so it stays when the
+            // lyrics style changes later.
+            downloadLyricStyles = [lyricArtworkStyle]
+            defaults.set([lyricArtworkStyle.rawValue], forKey: Keys.downloadLyricStyles)
+        }
+        lockScreenClipLength = defaults.string(forKey: Keys.lockScreenClipLength).flatMap(LockScreenClipLength.init) ?? .song
         lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0, 0), 2)
         liveActivityKaraoke = defaults.string(forKey: Keys.liveActivityKaraoke).flatMap(LyricKaraoke.init) ?? .fill
         liveActivityProgress = defaults.object(forKey: Keys.liveActivityProgress) as? Bool ?? true

@@ -22,11 +22,11 @@ struct LockScreenSettingsView: View {
                     LabeledContent("Lyrics", value: status.lyrics)
                     LabeledContent("Showing", value: status.showing)
                     if status.partsTotal > 0 {
-                        LabeledContent("Lyric clips") {
+                        LabeledContent("Song made") {
                             HStack(spacing: 8) {
                                 ProgressView(value: Double(status.partsMade), total: Double(max(status.partsTotal, 1)))
                                     .frame(width: 70)
-                                Text("\(status.partsMade) of \(status.partsTotal)").monospacedDigit()
+                                Text("\(status.partsMade) of \(status.partsTotal) parts").monospacedDigit()
                             }
                         }
                     }
@@ -44,7 +44,7 @@ struct LockScreenSettingsView: View {
             } header: {
                 Text("Now playing")
             } footer: {
-                Text("Lyric clips are 15 seconds of the song each, with the lines and their changes in them. Musa makes them while it's open, or while the lock screen is on, and joins them into one clip for the lock screen.\(diagnostics.blockers.isEmpty ? "" : " Until the warnings above are gone, iOS shows a still picture instead of anything moving.")")
+                Text("Musa makes the song's lyrics in parts of 15 seconds, from where the song is, and joins the parts made into one clip as long as the clip length below. Until a clip is on, each line shows as a still.\(diagnostics.blockers.isEmpty ? "" : " Until the warnings above are gone, iOS shows a still picture instead of anything moving.")")
             }
 
             Section {
@@ -140,7 +140,7 @@ struct LockScreenSettingsView: View {
             } header: {
                 Text("Downloaded songs")
             } footer: {
-                Text("Downloaded songs get their lyric clips made ahead in these styles, and their lyrics are saved, so they move at once on the lock screen, also offline. Each style takes about 60 MB a song. They're made while Musa is open, after the playing song's.")
+                Text("Downloaded songs get their lyric clips made ahead in these styles, and their lyrics are saved, so they move at once on the lock screen, also offline. Each style takes about 20 MB a song. They're made while Musa is open, after the playing song's.")
             }
 
             Section {
@@ -166,7 +166,7 @@ struct LockScreenSettingsView: View {
             } header: {
                 Text("Saved lyric clips")
             } footer: {
-                Text("Clips of songs played before are kept, newest first, so they move at once next time. Downloaded songs' clips are kept on top of this. Clip length is how much of the song the lock screen gets at a time: each new clip stands still for a moment while it loads, so longer clips stop less often, but 1 minute is the longest that has played smoothly. If the lines on the lock screen come late, start clips later.")
+                Text("Clips of songs played before are kept, newest first, so they move at once next time. Downloaded songs' clips are kept on top of this. Clip length is how much of the song the lock screen gets at a time. Each new clip stands still for a moment while it loads, so the whole song stops least. If the lines on the lock screen come late, start clips later.")
             }
         }
         .navigationTitle("Lock screen")
