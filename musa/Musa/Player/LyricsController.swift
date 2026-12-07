@@ -78,13 +78,15 @@ final class LyricsController {
             updateLiveActivity(line: nil, next: nil)
             return
         }
-        let index = lyrics.lineIndex(at: player.elapsed + offset)
+        let position = player.livePosition
+        noteIfStuck(position)
+        let index = lyrics.lineIndex(at: position + offset)
         if index != currentIndex { currentIndex = index }
 
         // The song timeline covers the time before the first line too.
         if settings.lockScreenLyrics == .artwork, LockScreenArt.isSupported {
             player.setLockScreenLine(nil)
-            lockArt.showTimeline(timeline(for: lyrics), elapsed: player.elapsed, isPlaying: player.isPlaying)
+            lockArt.showTimeline(timeline(for: lyrics), elapsed: position, isPlaying: player.isPlaying)
             upcomingTicks += 1
             if upcomingTicks % 25 == 1 { prepareUpcoming() }
         }
@@ -115,9 +117,26 @@ final class LyricsController {
             // With a transition, the artwork changes a little early, so the
             // new line is halfway in as it's sung.
             let lead = settings.lyricTransition == .cut ? 0 : settings.lyricTransitionSeconds / 2
-            let shown = lyrics.lineIndex(at: player.elapsed + offset + lead) ?? index
+            let shown = lyrics.lineIndex(at: position + offset + lead) ?? index
             lockArt.showLyrics(artworkContent(lyrics, shown), upcoming: artworkContent(lyrics, shown + 1))
         }
+    }
+
+    @ObservationIgnored private var lastPosition = (seconds: -1.0, since: Date())
+    @ObservationIgnored private var notedStuck = false
+
+    /// Logs when the position stays put for a while as music plays, which
+    /// would hold the lyrics on one line.
+    private func noteIfStuck(_ position: Double) {
+        if position != lastPosition.seconds {
+            if notedStuck { AppLog.note(.playback, "Position moves again at \(String(format: "%.1f", position)) s") }
+            lastPosition = (position, Date())
+            notedStuck = false
+            return
+        }
+        guard player.isPlaying, !notedStuck, Date().timeIntervalSince(lastPosition.since) > 3 else { return }
+        notedStuck = true
+        AppLog.error(.playback, "Position stuck at \(String(format: "%.1f", position)) s for 3 s while playing")
     }
 
     /// The lines around `index` for the lock screen's lyric artwork.
@@ -148,7 +167,7 @@ final class LyricsController {
             isPlaying: player.isPlaying,
             transition: settings.lyricTransition,
             timing: LyricsLiveActivity.Timing(
-                elapsed: player.elapsed, duration: player.duration, lineStart: start, lineEnd: end,
+                elapsed: player.livePosition, duration: player.duration, lineStart: start, lineEnd: end,
                 karaoke: settings.liveActivityKaraoke, showsProgress: settings.liveActivityProgress
             )
         )

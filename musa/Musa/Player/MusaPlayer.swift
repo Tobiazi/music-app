@@ -84,6 +84,7 @@ final class MusaPlayer {
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var lastRecoveryAt: Date?
     @ObservationIgnored private var isSeeking = false
+    @ObservationIgnored private var seekStarted = Date.distantPast
     @ObservationIgnored private var userPaused = false
     @ObservationIgnored private var resumePosition: Double = 0
     @ObservationIgnored private var tickCount = 0
@@ -345,6 +346,7 @@ final class MusaPlayer {
         elapsed = seconds
         session.lastPosition = seconds
         isSeeking = true
+        seekStarted = Date()
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) { [weak self] _ in
             Task { @MainActor in
                 self?.isSeeking = false
@@ -764,13 +766,29 @@ final class MusaPlayer {
     private func currentPosition() -> Double {
         if let session, let item = player.currentItem, ObjectIdentifier(item) == session.itemID {
             let seconds = item.currentTime().seconds
-            if seconds.isFinite, !isSeeking { return seconds }
+            if seconds.isFinite, !seeking { return seconds }
             return session.lastPosition
         }
         return elapsed
     }
 
     // MARK: - Player observation
+
+    /// The playing position now, read from the player itself, for what
+    /// must follow the song closely, such as the lyrics.
+    var livePosition: Double { currentPosition() }
+
+    /// A seek whose end never came stops counting after a few seconds, so
+    /// the position can't stay stuck.
+    private var seeking: Bool {
+        guard isSeeking else { return false }
+        if Date().timeIntervalSince(seekStarted) > 3 {
+            isSeeking = false
+            AppLog.error(.playback, "A seek didn't finish in 3 s; following the player's position again")
+            return false
+        }
+        return true
+    }
 
     private func observePlayer() {
         timeObserver = player.addPeriodicTimeObserver(
@@ -790,7 +808,7 @@ final class MusaPlayer {
     private func tick() {
         guard let session, let item = player.currentItem, ObjectIdentifier(item) == session.itemID else { return }
         let seconds = item.currentTime().seconds
-        if seconds.isFinite, !isSeeking {
+        if seconds.isFinite, !seeking {
             elapsed = seconds
             session.lastPosition = seconds
         }

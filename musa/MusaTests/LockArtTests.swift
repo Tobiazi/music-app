@@ -492,6 +492,8 @@ final class LockArtTests: XCTestCase {
         ]
         let removed = LockArtStore.toRemove(files, limit: 100_000_000, pinned: ["tl-play"])
         XCTAssertEqual(Set(removed), ["tl-older-0-c-x.mp4", "tl-play-0-c-x-to-3-from-10.mp4"])
+        let whileShown = LockArtStore.toRemove(files, limit: 100_000_000, pinned: ["tl-play"], shown: ["tl-play-0-c-x-to-3-from-10"])
+        XCTAssertEqual(Set(whileShown), ["tl-older-0-c-x.mp4"], "the clip on show stays")
     }
 
     func testLoadTimesGiveATypicalDelay() {

@@ -59,6 +59,15 @@ actor LockArtStore {
 
     func pin(_ prefixes: [String]) { pinned = prefixes.map(Self.fileName) }
 
+    /// The clips last handed to the lock screen, which it may be playing.
+    /// Never removed, or the clip on show would stop.
+    private var shown: [String] = []
+
+    func noteShown(_ id: String) {
+        shown.append(Self.fileName(id))
+        if shown.count > 3 { shown.removeFirst(shown.count - 3) }
+    }
+
     /// Starts of file names kept whatever the limit: the downloaded songs'
     /// clips. Saved, so trimming after a restart keeps them too.
     private var kept: [String] = UserDefaults.standard.stringArray(forKey: "lockScreen.keptClips") ?? []
@@ -131,11 +140,12 @@ actor LockArtStore {
     /// two stay, and they don't push out the parts they were made from.
     /// The other clips stay, newest first, up to `limit`. The playing and
     /// next songs' parts always stay.
-    static func toRemove(_ files: [StoredFile], limit: Int, pinned: [String]) -> [String] {
+    static func toRemove(_ files: [StoredFile], limit: Int, pinned: [String], shown: [String] = []) -> [String] {
         var removed: [String] = []
         var total = 0
         var joined = 0
         for file in files.sorted(by: { $0.date > $1.date }) {
+            if shown.contains((file.name as NSString).deletingPathExtension) { continue }
             if file.name.contains("-to-") {
                 joined += 1
                 if joined > 2 { removed.append(file.name) }
@@ -158,7 +168,7 @@ actor LockArtStore {
     }
 
     private func trim() {
-        for name in Self.toRemove(files(), limit: Self.limit, pinned: pinned + kept) {
+        for name in Self.toRemove(files(), limit: Self.limit, pinned: pinned + kept, shown: shown) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
     }
@@ -172,7 +182,8 @@ actor LockArtStore {
 
     /// Removes every made clip, for Settings.
     func removeAll() {
-        for file in files() where !running.keys.contains(where: { Self.fileName($0) == (file.name as NSString).deletingPathExtension }) {
+        for file in files() where !running.keys.contains(where: { Self.fileName($0) == (file.name as NSString).deletingPathExtension })
+            && !shown.contains((file.name as NSString).deletingPathExtension) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(file.name))
         }
     }
@@ -209,6 +220,8 @@ final class LockScreenArt {
     /// The timeline clip on show: the song time it starts at, when that
     /// was due to play, and the song time it ends at.
     private var clipClock: (start: Double, startedAt: Date, end: Double)?
+    /// When the song and the clip on show first differed, if they do.
+    private var driftSince: Date?
     private var readyChunks: Set<String> = []
     private var aheadTask: Task<Void, Never>?
     private var catchUpTask: Task<Void, Never>?
@@ -309,6 +322,7 @@ final class LockScreenArt {
 
     /// Hands the lock screen a clip with this id, made by `make` when asked.
     private func hand(id: String, preview: UIImage?, trackID: String, make: @escaping @Sendable (URL) async throws -> URL) {
+        Task { await LockArtStore.shared.noteShown(id) }
         let artwork = Self.makeArtwork(id: id, preview: preview) {
             await LockArtStore.shared.clip(id: id, make: make)
         }
@@ -357,7 +371,15 @@ final class LockScreenArt {
             let expected = clock.start + Date().timeIntervalSince(clock.startedAt)
             // A clip that runs to the song's end plays out.
             let ended = elapsed > clock.end - 0.2 && clock.end < timeline.duration - 1
-            if !isPlaying || abs(expected - elapsed) > 1.5 || ended {
+            // Out of step only if it stays so for a second, not for one
+            // late reading of the position.
+            let drifted = abs(expected - elapsed) > 1.5
+            if drifted, driftSince == nil { driftSince = Date() }
+            if !drifted { driftSince = nil }
+            let lost = drifted && Date().timeIntervalSince(driftSince ?? Date()) >= 1
+            if !isPlaying || lost || ended {
+                driftSince = nil
+                if lost { LockArtLog.note("Timeline clip out of step: song at \(String(format: "%.1f", elapsed)) s, clip at \(String(format: "%.1f", expected)) s") }
                 let why = !isPlaying ? "paused" : ended ? "ended" : "seek"
                 LockArtLog.note("Timeline clip out of step (\(why)), lines show alone")
                 clipClock = nil
@@ -381,6 +403,9 @@ final class LockScreenArt {
         showLine(timeline.content(index))
     }
 
+    /// Parts joined into one clip at most.
+    static let mostParts = 4
+
     /// Seconds from handing over a clip until it plays: what the lock
     /// screen took lately to ask for and get the clip, and the extra delay
     /// from Settings.
@@ -392,15 +417,15 @@ final class LockScreenArt {
     /// that moment and hands it over.
     private func catchUp(_ timeline: LyricTimeline) {
         let load = loadLead
-        let start = player.elapsed + catchUpLead + load
+        let start = player.livePosition + catchUpLead + load
         let first = Int(max(start, 0) / LyricTimeline.chunkSeconds)
         let offset = start - Double(first) * LyricTimeline.chunkSeconds
         guard offset >= 0, let track = player.current?.track, track.id == timeline.trackID else { return }
 
-        // As many made parts in a row as there are.
+        // As many made parts in a row as there are, up to a minute.
         var wanted: [Int] = []
         var chunk = first
-        while chunk < timeline.chunkCount, readyChunks.contains(chunkID(chunk)) {
+        while chunk < timeline.chunkCount, wanted.count < Self.mostParts, readyChunks.contains(chunkID(chunk)) {
             wanted.append(chunk)
             chunk += 1
         }
@@ -416,8 +441,10 @@ final class LockScreenArt {
             for id in wantedIDs {
                 guard let url = await LockArtStore.shared.existing(id) else { break }
                 if let format = urls.first?.pathExtension, url.pathExtension != format { break }
-                // Motion JPEG is large, so a minute of it at most.
-                if url.pathExtension == "mov", urls.count >= 4 { break }
+                // A minute at most: the lock screen played clips of a
+                // minute smoothly, and a longer one stood still after a
+                // few seconds until the next.
+                if urls.count >= Self.mostParts { break }
                 urls.append(url)
             }
             let parts = Array(wanted.prefix(urls.count))
@@ -438,7 +465,7 @@ final class LockScreenArt {
             let preview = await still
             guard let self, !Task.isCancelled, self.timeline?.key == timeline.key, made != nil, self.player.isPlaying else { return }
             // Hands it over `load` seconds before the song reaches its start.
-            let wait = start - load - self.player.elapsed
+            let wait = start - load - self.player.livePosition
             guard wait > -0.3 else {
                 // Gives itself more time on the next try.
                 self.catchUpLead = min(self.catchUpLead + 0.6, 4)
@@ -450,7 +477,7 @@ final class LockScreenArt {
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard !Task.isCancelled, self.timeline?.key == timeline.key, self.player.isPlaying,
                   let current = self.player.current?.track, current.id == timeline.trackID else { return }
-            let late = self.player.elapsed + load - start
+            let late = self.player.livePosition + load - start
             self.lyricTask?.cancel()
             self.lyric = nil
             self.lineEngine = nil
@@ -794,7 +821,7 @@ final class LockScreenArt {
     private func showMusicVideo(_ video: MusicVideo, playlist: URL, track: Track) {
         // Music videos often start with an intro the track doesn't have.
         let intro = min(max(video.duration - track.duration, 0), 45)
-        let position = player.elapsed + intro
+        let position = player.livePosition + intro
         let chunk = Int(position / Self.chunkSeconds)
         let id = "mv-\(video.id)-\(chunk)"
         status.showing = "The music video"
