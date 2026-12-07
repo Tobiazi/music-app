@@ -358,7 +358,7 @@ final class AppSettings {
         lyricTransitionSeconds = min(max(storedSeconds, 0.1), 1)
         lockScreenCacheMB = defaults.object(forKey: Keys.lockScreenCacheMB) as? Int ?? 1000
         downloadLyricStyles = (defaults.stringArray(forKey: Keys.downloadLyricStyles)).map { Set($0.compactMap(LyricArtworkStyle.init)) }
-            ?? [lyricArtworkStyle]
+            ?? [defaults.string(forKey: Keys.lyricArtworkStyle).flatMap(LyricArtworkStyle.init) ?? .gradient]
         lockScreenDelay = min(max(defaults.object(forKey: Keys.lockScreenDelay) as? Double ?? 0, 0), 2)
         liveActivityKaraoke = defaults.string(forKey: Keys.liveActivityKaraoke).flatMap(LyricKaraoke.init) ?? .fill
         liveActivityProgress = defaults.object(forKey: Keys.liveActivityProgress) as? Bool ?? true
