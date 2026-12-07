@@ -254,7 +254,7 @@ final class MusaPlayer {
         lockScreenLine = line
         guard let track = queue.current?.track, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPMediaItemPropertyArtist] = line ?? track.artistNames
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publishNowPlaying(info)
     }
 
     /// Sets the moving artwork that fills the lock screen. See `LockScreenArt`.
@@ -268,7 +268,7 @@ final class MusaPlayer {
         } else {
             info.removeValue(forKey: MPNowPlayingInfoProperty3x4AnimatedArtwork)
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publishNowPlaying(info)
     }
 
     /// Draws the lyric lines in the chosen style and shows that as the lock
@@ -315,7 +315,7 @@ final class MusaPlayer {
     private func applyLyricArtwork() {
         guard queue.current != nil, var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPMediaItemPropertyArtwork] = lyricArtwork ?? (artworkTrackID == queue.current?.track.id ? artwork : nil)
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publishNowPlaying(info)
     }
 
     /// Plays a queue entry right away.
@@ -1288,6 +1288,20 @@ final class MusaPlayer {
         center.skipBackwardCommand.isEnabled = false
     }
 
+    /// Hands the lock screen its info with the position and rate as they
+    /// are now. Info copied from before holds the position of then, and
+    /// iOS would move the slider back to it, as it did each time the
+    /// lock screen artwork changed.
+    private func publishNowPlaying(_ info: [String: Any]) {
+        var info = info
+        if queue.current != nil {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentPosition()
+            info[MPNowPlayingInfoPropertyPlaybackRate] = player.timeControlStatus == .playing ? 1.0 : 0.0
+            if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
     private func updateNowPlaying() {
         guard let entry = queue.current else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
@@ -1315,7 +1329,7 @@ final class MusaPlayer {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = index
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.entries.count
         }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        publishNowPlaying(info)
     }
 
     private func loadArtwork(for track: Track) {
