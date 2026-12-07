@@ -359,7 +359,7 @@ final class LockScreenArt {
             status.partsTotal = timeline.chunkCount
             status.partsMade = 0
             status.showing = "Line by line, until the song's clip is cut"
-            renderAhead(from: Int(max(elapsed, 0) / LyricTimeline.chunkSeconds))
+            renderAhead()
         } else if timeline.duration != self.timeline?.duration {
             // The player's length came in. The clips stay the same.
             self.timeline = timeline
@@ -511,35 +511,34 @@ final class LockScreenArt {
 
     nonisolated static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }
 
-    /// Makes the timeline's clips in order from `first`, two at a time
-    /// while Musa is in front, one at a time while only the lock screen is
-    /// on. iOS gives the H.264 encoder to apps in the background only
-    /// sometimes, so the more is made while Musa is open, the better. Clips
-    /// made earlier are found at once. Then the next song's are made.
-    private func renderAhead(from first: Int) {
+    /// Makes all the timeline's clips as fast as it can, two at a time,
+    /// also with the phone locked, from where the song is each time, so
+    /// they're there before they're needed. In the background iOS may
+    /// refuse H.264, and Motion JPEG is made instead. Clips made earlier
+    /// are found at once. Then the next song's are made.
+    private func renderAhead() {
         guard let timeline, let track = player.current?.track else { return }
         let look = self.look ?? .fallback
         let title = track.displayTitle, artist = track.artistNames
         let options = timelineOptions
         let hasLook = timelineHasLook
         let count = timeline.chunkCount
-        let order = Array(min(first, count)..<count) + Array(0..<min(first, count))
         let pins = [Self.timelinePrefix(timeline)] + (upcoming.map { [Self.timelinePrefix($0.timeline)] } ?? [])
         aheadTask = Task { [weak self] in
             await LockArtStore.shared.pin(pins)
             let started = Date()
-            var index = 0
-            while index < order.count {
+            var done: Set<Int> = []
+            var failures: [Int: Int] = [:]
+            while true {
                 guard let self, !Task.isCancelled, self.timeline?.key == timeline.key else { return }
-                let active = UIApplication.shared.applicationState == .active
-                if !active, !(await LockArtStore.shared.screenRecentlyOn) {
-                    self.status.making = "Waiting: Musa is in the background with the screen off"
-                    try? await Task.sleep(for: .seconds(3))
-                    continue
-                }
-                let batch = Array(order[index..<min(index + (active ? 2 : 1), order.count)])
-                index += batch.count
-                self.status.making = "Lyric clips of this song, \(index) of \(order.count)"
+                // Always from a little past where the song is now, so after a
+                // seek the parts needed next come first, then the rest.
+                let now = min(max(Int((self.player.livePosition + 4) / LyricTimeline.chunkSeconds), 0), count - 1)
+                let order = Array(now..<count) + Array(0..<now)
+                let batch = Array(order.filter { !done.contains($0) }.prefix(2))
+                if batch.isEmpty { break }
+                done.formUnion(batch)
+                self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
                 await withTaskGroup(of: (String, Bool).self) { group in
                     for chunk in batch {
                         let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
@@ -551,16 +550,22 @@ final class LockScreenArt {
                             return (id, url != nil)
                         }
                     }
-                    for await (id, made) in group where made {
-                        if self.timeline?.key == timeline.key {
+                    for await (id, made) in group {
+                        guard self.timeline?.key == timeline.key else { continue }
+                        if made {
                             self.readyChunks.insert(id)
                             self.status.partsMade = self.readyChunks.count
+                        } else if let chunk = batch.first(where: { Self.chunkID(timeline, $0, hasLook: hasLook, options: options) == id }),
+                                  failures[chunk, default: 0] < 2 {
+                            // Tried again later.
+                            failures[chunk, default: 0] += 1
+                            done.remove(chunk)
                         }
                     }
                 }
             }
             self?.status.making = nil
-            LockArtLog.note("Timeline of \(title): \(order.count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
+            LockArtLog.note("Timeline of \(title): \(count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
             self?.renderUpcoming()
         }
     }
@@ -581,11 +586,10 @@ final class LockScreenArt {
         }
     }
 
-    /// Makes the next song's clips with its own colours, only while Musa is
-    /// in front, after the playing song's are done.
+    /// Makes the next song's clips with its own colours, after the playing
+    /// song's are done.
     private func renderUpcoming() {
-        guard let upcoming, UIApplication.shared.applicationState == .active,
-              let url = upcoming.track.coverURL(width: 640) else { return }
+        guard let upcoming, let url = upcoming.track.coverURL(width: 640) else { return }
         let options = timelineOptions
         let (timeline, track) = upcoming
         aheadTask = Task { [weak self] in
@@ -595,7 +599,7 @@ final class LockScreenArt {
             var made = 0
             for chunk in 0..<timeline.chunkCount {
                 guard let self else { return }
-                guard !Task.isCancelled, UIApplication.shared.applicationState == .active, self.upcoming?.timeline == timeline else {
+                guard !Task.isCancelled, self.upcoming?.timeline == timeline else {
                     if self.status.making?.hasPrefix("Lyric clips of the next") == true { self.status.making = nil }
                     return
                 }

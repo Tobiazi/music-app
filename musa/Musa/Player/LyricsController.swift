@@ -78,15 +78,15 @@ final class LyricsController {
             updateLiveActivity(line: nil, next: nil)
             return
         }
-        let position = player.livePosition
-        noteIfStuck(position)
-        let index = lyrics.lineIndex(at: position + offset)
+        let now = player.livePosition
+        noteIfStuck(now)
+        let index = lyrics.lineIndex(at: now + offset)
         if index != currentIndex { currentIndex = index }
 
         // The song timeline covers the time before the first line too.
         if settings.lockScreenLyrics == .artwork, LockScreenArt.isSupported {
             player.setLockScreenLine(nil)
-            lockArt.showTimeline(timeline(for: lyrics), elapsed: position, isPlaying: player.isPlaying)
+            lockArt.showTimeline(timeline(for: lyrics), elapsed: now, isPlaying: player.isPlaying)
             upcomingTicks += 1
             if upcomingTicks % 25 == 1 { prepareUpcoming() }
         }
@@ -117,7 +117,7 @@ final class LyricsController {
             // With a transition, the artwork changes a little early, so the
             // new line is halfway in as it's sung.
             let lead = settings.lyricTransition == .cut ? 0 : settings.lyricTransitionSeconds / 2
-            let shown = lyrics.lineIndex(at: position + offset + lead) ?? index
+            let shown = lyrics.lineIndex(at: now + offset + lead) ?? index
             lockArt.showLyrics(artworkContent(lyrics, shown), upcoming: artworkContent(lyrics, shown + 1))
         }
     }
