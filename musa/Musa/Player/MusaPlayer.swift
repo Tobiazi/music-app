@@ -343,11 +343,14 @@ final class MusaPlayer {
         elapsed = seconds
         session.lastPosition = seconds
         isSeeking = true
-        seekStarted = Date()
+        let started = Date()
+        seekStarted = started
         player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) { [weak self] _ in
             Task { @MainActor in
-                self?.isSeeking = false
-                self?.updateNowPlaying()
+                // A newer seek that cut this one short is still going.
+                guard let self, self.seekStarted == started else { return }
+                self.isSeeking = false
+                self.updateNowPlaying()
             }
         }
     }

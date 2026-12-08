@@ -279,7 +279,7 @@ final class DownloadStore {
             guard stream.presentation == "FULL" else { throw DownloadError.message("Tidal sent only a preview of this track.") }
             let fileName = "\(track.id).mp4"
             let partial = Self.folder.appending(path: "\(track.id)-\(runID.uuidString).part")
-            let bytes = try await saveSegments(of: stream.url, to: partial) { [weak self] fraction in
+            let bytes = try await Self.saveSegments(of: stream.url, to: partial) { [weak self] fraction in
                 guard let self, self.tasks[track.id]?.runID == runID, self.active[track.id] != nil else { return }
                 // In steps of 2 %: each change redraws every view that shows downloads.
                 if case .downloading(let shown) = self.active[track.id], fraction - shown < 0.02 { return }
@@ -319,8 +319,9 @@ final class DownloadStore {
     }
 
     /// Reads the HLS playlists and writes the header and the segments, in
-    /// order, into one file at `partial`. Returns the file's size.
-    private func saveSegments(of master: URL, to partial: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> Int64 {
+    /// order, into one file at `partial`. Returns the file's size. Off the
+    /// main thread, since a track is tens of megabytes.
+    nonisolated private static func saveSegments(of master: URL, to partial: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> Int64 {
         let masterText = try await Self.text(at: master)
         guard let mediaURL = Self.uris(in: masterText, relativeTo: master).first else {
             throw DownloadError.message("The stream has no media playlist.")
@@ -347,7 +348,7 @@ final class DownloadStore {
                 let data = try await Self.data(at: part)
                 try handle.write(contentsOf: data)
                 written += Int64(data.count)
-                progress(Double(index + 1) / Double(parts.count))
+                await progress(Double(index + 1) / Double(parts.count))
             }
             try handle.close()
         } catch {
@@ -462,10 +463,20 @@ final class DownloadStore {
         }
     }
 
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+
+    /// Saves the index a moment after the last change, so an album's worth
+    /// of changes is written once, and off the main thread.
     private func save() {
-        let index = Index(tracks: tracks, collections: collections, pending: pending)
-        if let data = try? JSONEncoder().encode(index) {
-            try? data.write(to: Self.indexURL, options: .atomic)
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            let index = Index(tracks: self.tracks, collections: self.collections, pending: self.pending)
+            let url = Self.indexURL
+            await Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(index) { try? data.write(to: url, options: .atomic) }
+            }.value
         }
     }
 }
