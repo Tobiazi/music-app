@@ -90,7 +90,8 @@ actor LockArtStore {
     }
 
     /// The clip for `id`, made by `make` the first time.
-    func clip(id: String, requested: Bool = true, make: @escaping @Sendable (URL) async throws -> URL) async -> URL? {
+    func clip(id: String, requested: Bool = true, priority: TaskPriority = .medium,
+              make: @escaping @Sendable (URL) async throws -> URL) async -> URL? {
         if requested { lastRequest = Date() }
         let name = Self.fileName(id)
         for ext in ["mp4", "mov"] {
@@ -104,7 +105,7 @@ actor LockArtStore {
         let target = partial.appendingPathComponent(name)
         let finished = directory.appendingPathComponent(name)
         // Clips made ahead give way to the app's own work, so it stays smooth.
-        let task = Task<URL?, Never>(priority: requested ? .userInitiated : .medium) {
+        let task = Task<URL?, Never>(priority: requested ? .userInitiated : priority) {
             let started = Date()
             do {
                 let made = try await make(target)
@@ -236,7 +237,12 @@ final class LockScreenArt {
     private var musicVideos: [String: (video: MusicVideo, playlist: URL)?] = [:]
     private var lookups: Set<String> = []
     private var loop: Task<Void, Never>?
-    private var screenToken: Int32 = 0
+    private var notifyTokens: [Int32] = []
+    /// Whether the screen is off, and whether the phone is locked. The lock
+    /// screen shows only when it's locked with the screen on.
+    private var screenDark = false
+    private var locked = false
+    private var lockScreenShows: Bool { locked && !screenDark }
     private let status = LockArtStatus.shared
 
     /// Seconds of music video in one clip.
@@ -262,22 +268,56 @@ final class LockScreenArt {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             ClipWriter.setH264Refused(false)
         }
-        // The lock screen pauses a clip while the screen is dark and goes on
-        // from there when it lights up, behind the song by as long as it
-        // was dark. So the clip is handed over again, in step.
-        notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &screenToken, .main) { [weak self] token in
-            var state: UInt64 = 0
-            notify_get_state(token, &state)
-            MainActor.assumeIsolated { self?.screenChanged(dark: state != 0) }
+        // The lock screen pauses a clip while it's hidden, with the screen
+        // dark or the phone unlocked, and goes on from there when it shows
+        // again, behind the song. So while it's hidden the lines show as
+        // stills, which are right whenever it shows, also in Notification
+        // Center, and a clip is handed over once it shows.
+        watch("com.apple.springboard.hasBlankedScreen") { [weak self] dark in
+            self?.screenDark = dark
+            // The screen goes dark as the phone locks.
+            if dark { self?.locked = true }
+            self?.visibilityChanged()
+        }
+        watch("com.apple.springboard.lockstate") { [weak self] locked in
+            self?.locked = locked
+            self?.visibilityChanged()
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.locked = false
+                self?.visibilityChanged()
+            }
         }
     }
 
-    private func screenChanged(dark: Bool) {
-        guard !dark, clipClock != nil else { return }
-        LockArtLog.note("Screen on: the clip is handed over again, in step with the song")
+    /// Calls `changed` with a system state now and each time it changes.
+    private func watch(_ name: String, _ changed: @escaping @MainActor (Bool) -> Void) {
+        var token: Int32 = 0
+        let state = { (token: Int32) -> Bool in
+            var value: UInt64 = 0
+            notify_get_state(token, &value)
+            return value != 0
+        }
+        notify_register_dispatch(name, &token, .main) { token in
+            MainActor.assumeIsolated { changed(state(token)) }
+        }
+        notifyTokens.append(token)
+        changed(state(token))
+    }
+
+    private var shownVisibility: Bool?
+
+    private func visibilityChanged() {
+        let shows = lockScreenShows
+        guard shows != shownVisibility else { return }
+        shownVisibility = shows
+        LockArtLog.note(shows ? "Lock screen shows: a clip is handed over, in step with the song"
+                              : "Lock screen hidden (\(screenDark ? "screen off" : "unlocked")): lines show as stills")
         clipClock = nil
         driftSince = nil
-        status.showing = "Line by line, until the next clip is cut (screen on)"
+        catchUpTask?.cancel()
+        catchUpTask = nil
     }
 
     // MARK: - Lyrics
@@ -387,6 +427,12 @@ final class LockScreenArt {
             status.partsTotal = timeline.chunkCount
         }
 
+        guard lockScreenShows else {
+            setShowing("Line by line, while the lock screen is hidden")
+            showLine(timeline.content(timeline.index(at: elapsed + timeline.lead)))
+            return
+        }
+
         // The clip on show keeps time with the song while it plays.
         if let clock = clipClock {
             let expected = clock.start + Date().timeIntervalSince(clock.startedAt)
@@ -457,7 +503,8 @@ final class LockScreenArt {
         let look = self.look ?? .fallback
         let title = track.displayTitle, artist = track.artistNames
         catchUpTask = Task { [weak self] in
-            defer { if let self, self.timeline?.key == timeline.key { self.catchUpTask = nil } }
+            // A cancelled one was already let go, maybe for a newer one.
+            defer { if let self, !Task.isCancelled, self.timeline?.key == timeline.key { self.catchUpTask = nil } }
             let begun = Date()
             // Parts in one format only, since joining doesn't encode again.
             var urls: [URL] = []
@@ -495,7 +542,7 @@ final class LockScreenArt {
             // Time to spare: the next one can start sooner.
             if wait > 1 { self.catchUpLead = max(self.catchUpLead - 0.2, 1.2) }
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
-            guard !Task.isCancelled, self.timeline?.key == timeline.key, self.player.isPlaying,
+            guard !Task.isCancelled, self.timeline?.key == timeline.key, self.player.isPlaying, self.lockScreenShows,
                   let current = self.player.current?.track, current.id == timeline.trackID else { return }
             let late = self.player.livePosition + load - start
             self.lyricTask?.cancel()
@@ -508,6 +555,12 @@ final class LockScreenArt {
             self.status.loadSeconds = load
             LockArtLog.note("Timeline clip \(String(format: "%.1f", start))–\(String(format: "%.1f", end)) s handed over (\(parts.count) parts, made in \(String(format: "%.1f", Date().timeIntervalSince(begun) - max(wait, 0))) s, expecting it to play in \(String(format: "%.1f", load)) s)")
         }
+    }
+
+    /// Sets the status line only when it changes, since each set redraws
+    /// the Lock screen page.
+    private func setShowing(_ text: String) {
+        if status.showing != text { status.showing = text }
     }
 
     private func stopTimeline() {
@@ -556,10 +609,12 @@ final class LockScreenArt {
                 // seek the parts needed next come first, then the rest.
                 let now = min(max(Int((self.player.livePosition + 4) / LyricTimeline.chunkSeconds), 0), count - 1)
                 let order = Array(now..<count) + Array(0..<now)
-                // Three at a time while Musa is open, one with the phone
-                // locked, where iOS gives out the H.264 encoder less readily.
+                // Three at a time while Musa is open, below its own work so
+                // it stays smooth. Two with Musa in the background, at full
+                // speed, since no screen of Musa's needs to stay smooth then.
                 let active = UIApplication.shared.applicationState == .active
-                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 1))
+                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 2))
+                let priority: TaskPriority = active ? .medium : .userInitiated
                 if batch.isEmpty { break }
                 done.formUnion(batch)
                 self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
@@ -568,7 +623,7 @@ final class LockScreenArt {
                     for chunk in batch {
                         let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
                         group.addTask {
-                            let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
+                            let url = await LockArtStore.shared.clip(id: id, requested: false, priority: priority) { target in
                                 try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: title, artist: artist,
                                                                  size: options.size, at: target)
                             }
