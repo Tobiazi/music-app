@@ -200,8 +200,10 @@ enum LyricArtwork {
         var stage: Stage
         /// Under the moving parts.
         var back: UIImage?
-        /// Over the moving parts.
+        /// Over the moving parts, drawn in `frontRect` only: blending a
+        /// layer as big as the frame each frame would take far longer.
         var front: UIImage?
+        var frontRect: CGRect = .zero
         /// A second front for styles that switch between two, such as a neon sign that dims.
         var frontAlternate: UIImage?
         /// The record's label: the cover, scaled once to its size.
@@ -253,7 +255,8 @@ enum LyricArtwork {
         case .gradient:
             prepared.glows = [UIColor(white: 1, alpha: 0.45), adjusted(look.color, brightness: 0.6).withAlphaComponent(0.6)]
                 + look.palette.prefix(2).map { $0.adjusted(saturation: 0.4...0.85, brightness: 0.75...0.95).withAlphaComponent(0.65) }
-            prepared.front = image(size: size, opaque: false) { _ in
+            prepared.frontRect = around(safe, by: u * 0.08, in: canvas)
+            prepared.front = layerImage(prepared.frontRect) { _ in
                 drawLines(content, in: safe, unit: u, alignment: .center, ink: look.ink)
             }
 
@@ -288,18 +291,14 @@ enum LyricArtwork {
                     attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: look.ink, alignment: .center)
                 }
                 draw(line, in: box)
-            }
-            // Light on the vinyl stays put while the record turns under it.
-            prepared.front = image(size: size, opaque: false) { context in
-                let cg = context.cgContext
+                // Light on the vinyl stays put while the record turns under
+                // it. It stays off the label, so it's drawn here once.
                 cg.setLineWidth(radius * 0.5)
                 for start in [CGFloat.pi * 1.1, CGFloat.pi * 0.1] {
                     UIColor(white: 1, alpha: 0.05).setStroke()
                     cg.addArc(center: center, radius: radius * 0.7, startAngle: start, endAngle: start + 0.5, clockwise: false)
                     cg.strokePath()
                 }
-                look.color.setFill()
-                cg.fillEllipse(in: circle(center, u * 0.018))
             }
 
         case .neon:
@@ -323,8 +322,9 @@ enum LyricArtwork {
                                           endRadius: max(size.width, size.height) * 0.7, options: .drawsAfterEndLocation)
                 }
             }
+            prepared.frontRect = around(safe, by: u * 0.2, in: canvas)
             let sign = { (glow: CGFloat, alpha: CGFloat) in
-                image(size: size, opaque: false) { context in
+                layerImage(prepared.frontRect) { context in
                     let cg = context.cgContext
                     let font = { (size: CGFloat) in UIFont(name: "SnellRoundhand-Black", size: size * 1.15) ?? UIFont.systemFont(ofSize: size, weight: .bold) }
                     let line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06, scale: textScale) { size in
@@ -391,6 +391,9 @@ enum LyricArtwork {
                 cg.fill(CGRect(x: -half * 0.1, y: -half, width: half * 0.2, height: half))
             }
             cg.restoreGState()
+            // The spindle.
+            look.color.setFill()
+            cg.fillEllipse(in: circle(CGPoint(x: label.midX, y: label.midY), u * 0.018))
 
         case .neon:
             guard lines else { return }
@@ -398,13 +401,13 @@ enum LyricArtwork {
             let p = phase(time, 5)
             let flicker = (0.30..<0.32).contains(p) || (0.34..<0.355).contains(p) || (0.78..<0.795).contains(p)
             if flicker {
-                prepared.frontAlternate?.draw(in: canvas)
+                prepared.frontAlternate?.draw(in: prepared.frontRect)
             } else {
-                prepared.front?.draw(in: canvas, blendMode: .normal, alpha: CGFloat(neonHum(time)))
+                prepared.front?.draw(in: prepared.frontRect, blendMode: .normal, alpha: CGFloat(neonHum(time)))
             }
             return
         }
-        if lines { prepared.front?.draw(in: canvas) }
+        if lines { prepared.front?.draw(in: prepared.frontRect) }
     }
 
     // MARK: - Transitions
@@ -470,40 +473,39 @@ enum LyricArtwork {
 
         // The background and its movements are the same for both lines.
         drawFrame(to, time: time, cg, lines: false)
-        let canvas = to.canvas
         let box = to.stage.safe
         let u = to.stage.unit
         // The neon sign hums while it changes too. It doesn't flicker then.
         let strength: CGFloat = style == .neon ? CGFloat(neonHum(time)) : 1
-        func layer(_ image: UIImage?, dy: CGFloat = 0, scale: CGFloat = 1, alpha: CGFloat) {
+        func layer(_ prepared: Prepared, dy: CGFloat = 0, scale: CGFloat = 1, alpha: CGFloat) {
             let alpha = alpha * strength
-            guard let image, alpha > 0.001 else { return }
+            guard let image = prepared.front, alpha > 0.001 else { return }
             cg.saveGState()
             cg.translateBy(x: box.midX, y: box.midY + dy)
             cg.scaleBy(x: scale, y: scale)
             cg.translateBy(x: -box.midX, y: -box.midY)
-            image.draw(in: canvas, blendMode: .normal, alpha: min(alpha, 1))
+            image.draw(in: prepared.frontRect, blendMode: .normal, alpha: min(alpha, 1))
             cg.restoreGState()
         }
         switch to.scene.content.transition {
         case .cut:
-            layer(to.front, alpha: 1)
+            layer(to, alpha: 1)
         case .fade:
-            layer(from.front, alpha: 1 - p)
-            layer(to.front, alpha: p)
+            layer(from, alpha: 1 - p)
+            layer(to, alpha: p)
         case .rise:
             let distance = u * 0.08
-            layer(from.front, dy: -distance * p, alpha: 1 - p)
-            layer(to.front, dy: distance * (1 - p), alpha: p)
+            layer(from, dy: -distance * p, alpha: 1 - p)
+            layer(to, dy: distance * (1 - p), alpha: p)
         case .push:
             // Like a list scrolling up. The old line is gone before it
             // reaches the clock.
             let distance = box.height * 0.6
-            layer(from.front, dy: -distance * p, alpha: max(1 - p * 1.6, 0))
-            layer(to.front, dy: distance * (1 - p), alpha: min(p * 2, 1))
+            layer(from, dy: -distance * p, alpha: max(1 - p * 1.6, 0))
+            layer(to, dy: distance * (1 - p), alpha: min(p * 2, 1))
         case .zoom:
-            layer(from.front, scale: 1 + 0.15 * p, alpha: 1 - p)
-            layer(to.front, scale: 0.85 + 0.15 * p, alpha: p)
+            layer(from, scale: 1 + 0.15 * p, alpha: 1 - p)
+            layer(to, scale: 0.85 + 0.15 * p, alpha: p)
         }
     }
 
@@ -558,6 +560,20 @@ enum LyricArtwork {
         // the memory and a conversion each time the image is drawn.
         format.preferredRange = .standard
         return UIGraphicsImageRenderer(size: size, format: format).image(actions: actions)
+    }
+
+    /// `rect` grown by `margin` on each side, on whole pixels and inside `canvas`.
+    private static func around(_ rect: CGRect, by margin: CGFloat, in canvas: CGRect) -> CGRect {
+        rect.insetBy(dx: -margin, dy: -margin).integral.intersection(canvas)
+    }
+
+    /// A see-through layer of the part `rect` of the canvas, drawn by
+    /// `body` in the canvas's own units.
+    private static func layerImage(_ rect: CGRect, _ body: (UIGraphicsImageRendererContext) -> Void) -> UIImage {
+        image(size: rect.size, opaque: false) { context in
+            context.cgContext.translateBy(x: -rect.minX, y: -rect.minY)
+            body(context)
+        }
     }
 
     /// Draws `body` into a copy of `canvas` at `scale` of its size, then

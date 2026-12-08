@@ -51,7 +51,7 @@ enum ClipWriter {
     static func write(
         to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
         frameTime: ((Int) -> CMTime)? = nil, bitRate: Int = 5_000_000, keyFrameInterval: Int? = nil,
-        draw: (Int, CGContext) -> Bool
+        draw: @escaping (Int, CGContext) -> Bool
     ) async throws -> (url: URL, codec: Codec) {
         let time: (Int) -> CMTime = { frame in
             frameTime?(frame) ?? CMTime(value: CMTimeValue(frame), timescale: CMTimeScale(fps))
@@ -81,7 +81,7 @@ enum ClipWriter {
     /// H.264, which needs the hardware encoder.
     private static func writeH264(
         to url: URL, size: CGSize, fps: Int, bitRate: Int, keyFrameInterval: Int,
-        time: (Int) -> CMTime, draw: (Int, CGContext) -> Bool
+        time: @escaping (Int) -> CMTime, draw: @escaping (Int, CGContext) -> Bool
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
@@ -108,39 +108,106 @@ enum ClipWriter {
         guard writer.startWriting() else { throw Failure.cannotStart(writer.error?.localizedDescription ?? "startWriting") }
         writer.startSession(atSourceTime: .zero)
 
-        var frame = 0
-        while true {
-            // With the screen off iOS holds the encoder, until the phone
-            // wakes or for minutes. Gives up then, so it can be tried again.
-            let waitStarted = Date()
-            while !input.isReadyForMoreMediaData {
-                if writer.status == .failed { throw Failure.failed(writer.error?.localizedDescription ?? "writer failed") }
-                if Date().timeIntervalSince(waitStarted) > 10 {
-                    writer.cancelWriting()
-                    throw Failure.failed("the encoder stopped taking frames")
+        let frames: Int
+        do {
+            frames = try await feed(input, of: writer) { frame in
+                guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
+                var buffer: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
+                guard let buffer else { throw Failure.failed("no pixel buffer") }
+                guard drawInto(buffer, size: size, { draw(frame, $0) }) else { return false }
+                guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
+                    throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
                 }
-                try await Task.sleep(for: .milliseconds(2))
+                return true
             }
-            guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
-            var buffer: CVPixelBuffer?
-            CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
-            guard let buffer else { throw Failure.failed("no pixel buffer") }
-            let more = drawInto(buffer, size: size) { draw(frame, $0) }
-            guard more else { break }
-            guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
-                throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
-            }
-            frame += 1
+        } catch {
+            if writer.status == .writing { writer.cancelWriting() }
+            throw error
         }
-        guard frame > 0 else {
+        guard frames > 0 else {
             writer.cancelWriting()
             throw Failure.failed("no frames")
         }
-        input.markAsFinished()
         // The last frame lasts until the next one would have started.
-        writer.endSession(atSourceTime: time(frame))
+        writer.endSession(atSourceTime: time(frames))
         await writer.finishWriting()
         guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
+    }
+
+    /// Hands `input` frames made by `next` as soon as it takes them, until
+    /// `next` returns false, and returns how many there were. The encoder
+    /// says when it's ready, rather than being asked every few
+    /// milliseconds, which iOS stretches in the background. The frames are
+    /// made on a queue of their own, off Swift's shared threads.
+    ///
+    /// Gives up when the encoder takes no frame for 10 s: with the screen
+    /// off iOS holds it, until the phone wakes or for minutes.
+    private static func feed(
+        _ input: AVAssetWriterInput, of writer: AVAssetWriter, _ next: @escaping (Int) throws -> Bool
+    ) async throws -> Int {
+        let feeding = Feeding()
+        let frames: Int = try await withCheckedThrowingContinuation { continuation in
+            feeding.start(continuation)
+            input.requestMediaDataWhenReady(on: DispatchQueue(label: "Musa clip frames", qos: .utility)) {
+                while input.isReadyForMoreMediaData {
+                    guard let frame = feeding.frame else { return }
+                    do {
+                        if try next(frame) {
+                            feeding.advance()
+                        } else {
+                            input.markAsFinished()
+                            feeding.end(.success(frame))
+                            return
+                        }
+                    } catch {
+                        feeding.end(.failure(error))
+                        return
+                    }
+                }
+            }
+            Task {
+                while let idle = feeding.idleSeconds {
+                    if idle > 10 { feeding.end(.failure(Failure.failed("the encoder stopped taking frames"))) }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
+        return frames
+    }
+
+    /// The state of `feed`, shared by the frame queue and its watch.
+    private final class Feeding: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Int, Error>?
+        private var count = 0
+        private var progress = Date()
+
+        func start(_ continuation: CheckedContinuation<Int, Error>) {
+            lock.withLock { self.continuation = continuation }
+        }
+
+        /// The next frame's number, or nil once it ended.
+        var frame: Int? { lock.withLock { continuation == nil ? nil : count } }
+
+        /// Seconds since the last frame was taken, or nil once it ended.
+        var idleSeconds: Double? { lock.withLock { continuation == nil ? nil : Date().timeIntervalSince(progress) } }
+
+        func advance() {
+            lock.withLock {
+                count += 1
+                progress = Date()
+            }
+        }
+
+        /// Ends it once; later calls do nothing.
+        func end(_ result: Result<Int, Error>) {
+            let waiting = lock.withLock {
+                defer { continuation = nil }
+                return continuation
+            }
+            waiting?.resume(with: result)
+        }
     }
 
     /// Draws into a BGRA pixel buffer with UIKit's top-left origin.
