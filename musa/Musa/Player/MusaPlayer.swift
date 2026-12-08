@@ -83,6 +83,10 @@ final class MusaPlayer {
     @ObservationIgnored private var tallArtworkTrackID: String?
     @ObservationIgnored private var consecutiveFailures = 0
     @ObservationIgnored private var lastRecoveryAt: Date?
+    /// The item whose failure is being recovered from. It reports one failure
+    /// twice, by its status and by a notification, and the second mustn't
+    /// end the track the first is loading again.
+    @ObservationIgnored private var recoveringItemID: ObjectIdentifier?
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var seekStarted = Date.distantPast
     @ObservationIgnored private var userPaused = false
@@ -536,6 +540,7 @@ final class MusaPlayer {
                 }
                 self.stream = stream
                 self.isLoading = false
+                self.recoveringItemID = nil
                 self.player.volume = self.levelVolume
                 if autoPlay {
                     self.activateAudioSession()
@@ -545,6 +550,7 @@ final class MusaPlayer {
             } catch {
                 guard !Task.isCancelled, self.session === session else { return }
                 self.isLoading = false
+                self.recoveringItemID = nil
                 self.failCurrent(message: error.localizedDescription)
             }
         }
@@ -1058,6 +1064,7 @@ final class MusaPlayer {
     }
 
     private func itemFailed(id: ObjectIdentifier, message: String?) {
+        guard id != recoveringItemID else { return }
         AppLog.error(.playback, "The player stopped a track: \(message ?? "no reason given")")
         guard let failed = prepared[id] else { return }
         if session?.itemID == id {
@@ -1065,6 +1072,7 @@ final class MusaPlayer {
             let now = Date()
             if lastRecoveryAt.map({ now.timeIntervalSince($0) > 30 }) ?? true {
                 lastRecoveryAt = now
+                recoveringItemID = id
                 reloadCurrent(at: currentPosition(), autoPlay: !userPaused)
             } else {
                 failCurrent(message: message)
