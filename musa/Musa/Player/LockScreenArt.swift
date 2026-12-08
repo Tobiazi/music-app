@@ -1039,9 +1039,10 @@ final class LockScreenArt {
 @MainActor final class CPUBudget {
     /// Shared by all making, so a new song's doesn't start afresh.
     static let shared = CPUBudget()
-    /// The share of a core Musa keeps to, well under the limit, as the
-    /// music and the rest of the app need some too.
-    static let share = 0.4
+    /// The share of a core Musa keeps to before starting a part, well
+    /// under the limit, as the part itself, the music and the rest of the
+    /// app need some too.
+    static let share = 0.3
     private var samples: [(at: Date, cpu: Double)] = []
 
     /// Musa's processor time so far, in seconds, all threads together.
@@ -1054,13 +1055,26 @@ final class LockScreenArt {
 
     /// Whether Musa used more than its share over the last minute.
     func isOver() -> Bool {
-        let now = Date(), cpu = Self.used()
-        samples.append((now, cpu))
-        // Over the last minute, from the last time before it.
+        let now = Date()
+        samples.append((now, Self.used()))
         while samples.count > 2, now.timeIntervalSince(samples[1].at) >= 60 { samples.removeFirst() }
-        // Too short a time to tell yet.
-        guard let first = samples.first, now.timeIntervalSince(first.at) >= 5,
-              (cpu - first.cpu) / now.timeIntervalSince(first.at) > Self.share else { return false }
-        return true
+        return (Self.share(samples) ?? 0) > Self.share
+    }
+
+    /// The share of a core used over the minute up to the last sample, or
+    /// nil over less than 5 seconds.
+    static func share(_ samples: [(at: Date, cpu: Double)]) -> Double? {
+        guard samples.count > 1, let first = samples.first, let last = samples.last else { return nil }
+        let start = last.at.addingTimeInterval(-60)
+        // The time used a minute ago. After a quiet spell the sample before
+        // it can be long ago: the time used since then is spread over the
+        // spell, or the spell would hide the last minute's use.
+        var then = first.cpu
+        if first.at < start {
+            let next = samples[1]
+            then += (next.cpu - first.cpu) * start.timeIntervalSince(first.at) / next.at.timeIntervalSince(first.at)
+        }
+        let span = last.at.timeIntervalSince(max(first.at, start))
+        return span >= 5 ? (last.cpu - then) / span : nil
     }
 }

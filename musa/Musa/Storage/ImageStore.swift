@@ -23,6 +23,11 @@ final class ImageStore {
     private init() {
         // By decoded size: a big cover takes megabytes.
         memory.totalCostLimit = 150_000_000
+        // When iOS needs memory it stops the biggest apps in the background
+        // first, and the music with Musa. Covers load again quickly.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { [memory] _ in memory.removeAllObjects() }
     }
 
     nonisolated static func localFile(for url: URL) -> URL {

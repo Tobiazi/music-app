@@ -589,4 +589,45 @@ final class LockArtTests: XCTestCase {
         XCTAssertEqual(MusicVideo.normalized("Die With A Smile"), MusicVideo.normalized("Die with a Smile (feat. Bruno Mars)"))
         XCTAssertNotEqual(MusicVideo.normalized("Smile"), MusicVideo.normalized("Die With A Smile"))
     }
+
+    // MARK: - Speed and processor use
+
+    /// The share of a core over the last minute, also right after a
+    /// quiet spell, which mustn't hide the minute's use.
+    @MainActor func testProcessorShareOverTheLastMinute() throws {
+        let now = Date()
+        func at(_ seconds: Double) -> Date { now.addingTimeInterval(seconds) }
+        XCTAssertNil(CPUBudget.share([(at(0), 10)]))
+        XCTAssertNil(CPUBudget.share([(at(0), 10), (at(3), 11)]))
+        XCTAssertEqual(try XCTUnwrap(CPUBudget.share([(at(0), 10), (at(20), 20)])), 0.5, accuracy: 0.001)
+        // Quiet for half an hour, then 20 s busy: 20 s of the last minute.
+        let share = try XCTUnwrap(CPUBudget.share([(at(-1800), 100), (at(-20), 100.5), (at(0), 120.5)]))
+        XCTAssertEqual(share, 20.5 / 60, accuracy: 0.01)
+        XCTAssertGreaterThan(share, CPUBudget.share)
+    }
+
+    /// Where a part's time goes: drawing its frames alone, per style.
+    func testTimeToDrawAPart() {
+        let size = CGSize(width: 720, height: 960)
+        for style in LyricArtworkStyle.allCases {
+            let line = timeline(style, transition: .fade)
+            let painter = LyricTimelinePainter(timeline: line, look: scene(style).look, title: "T", artist: "A", size: size)
+            let span = line.span(of: 0)
+            let times = line.frameTimes(of: 0)
+            let context = CGContext(
+                data: nil, width: 720, height: 960, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+            )!
+            context.translateBy(x: 0, y: 960)
+            context.scaleBy(x: 1, y: -1)
+            UIGraphicsPushContext(context)
+            let started = Date()
+            for time in times { painter.draw(at: span.lowerBound + Double(time) / 600, context) }
+            let seconds = Date().timeIntervalSince(started)
+            UIGraphicsPopContext()
+            print("BENCH draw \(style.rawValue): \(times.count) frames in \(String(format: "%.2f", seconds)) s, \(String(format: "%.1f", seconds * 1000 / Double(times.count))) ms each")
+        }
+    }
+
 }
