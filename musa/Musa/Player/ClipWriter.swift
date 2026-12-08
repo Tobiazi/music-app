@@ -122,7 +122,8 @@ enum ClipWriter {
                 return true
             }
         } catch {
-            if writer.status == .writing { writer.cancelWriting() }
+            // Off this thread: with the encoder held it waits until the phone wakes.
+            DispatchQueue.global(qos: .utility).async { if writer.status == .writing { writer.cancelWriting() } }
             throw error
         }
         guard frames > 0 else {
@@ -131,7 +132,14 @@ enum ClipWriter {
         }
         // The last frame lasts until the next one would have started.
         writer.endSession(atSourceTime: time(frames))
-        await writer.finishWriting()
+        // Finishing waits for the encoder too, which iOS can hold for an
+        // hour with the screen off. The file is left then, and made anew.
+        writer.finishWriting {}
+        let finishing = Date()
+        while writer.status == .writing {
+            if Date().timeIntervalSince(finishing) > 10 { throw Failure.failed("the encoder didn't finish the file") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
         guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
     }
 
@@ -147,9 +155,15 @@ enum ClipWriter {
         _ input: AVAssetWriterInput, of writer: AVAssetWriter, _ next: @escaping (Int) throws -> Bool
     ) async throws -> Int {
         let feeding = Feeding()
+        // Frames are drawn as urgently as the task asked for them.
+        let qos: DispatchQoS = switch Task.currentPriority {
+        case .high, .userInitiated: .userInitiated
+        case .medium: .default
+        default: .utility
+        }
         let frames: Int = try await withCheckedThrowingContinuation { continuation in
             feeding.start(continuation)
-            input.requestMediaDataWhenReady(on: DispatchQueue(label: "Musa clip frames", qos: .utility)) {
+            input.requestMediaDataWhenReady(on: DispatchQueue(label: "Musa clip frames", qos: qos)) {
                 while input.isReadyForMoreMediaData {
                     guard let frame = feeding.frame else { return }
                     do {

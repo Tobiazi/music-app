@@ -621,7 +621,10 @@ final class LockScreenArt {
                 // it stays smooth. In the background one, as iOS stops an app
                 // that keeps the processor busy for long, and the music too.
                 let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 1))
-                let priority: TaskPriority = active ? .medium : .utility
+                // In the background one at full speed, so it's ready soon
+                // after the screen turns on. The rests keep the processor
+                // time iOS allows, however fast each part is made.
+                let priority: TaskPriority = active ? .medium : .userInitiated
                 if batch.isEmpty { break }
                 done.formUnion(batch)
                 let roundStarted = Date()

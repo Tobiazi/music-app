@@ -180,7 +180,10 @@ extension LyricTimeline {
         let span = timeline.span(of: chunk)
         let times = timeline.frameTimes(of: chunk)
         let end = Int(((span.upperBound - span.lowerBound) * 600).rounded())
-        return try await ClipWriter.write(
+        // How long the drawing takes of the whole, for the log.
+        var drawing = 0.0
+        let started = Date()
+        let url = try await ClipWriter.write(
             to: target, size: size, fps: LyricArtwork.transitionFPS, fallback: false,
             frameTime: { CMTime(value: CMTimeValue($0 < times.count ? times[$0] : end), timescale: 600) },
             // Soft colours and still text need few bits: about 20 MB for a
@@ -189,9 +192,13 @@ extension LyricTimeline {
             bitRate: size.width >= 1000 ? 1_200_000 : 600_000, keyFrameInterval: 12
         ) { frame, context in
             guard frame < times.count else { return false }
+            let drawStarted = Date()
             painter.draw(at: span.lowerBound + Double(times[frame]) / 600, context)
+            drawing += Date().timeIntervalSince(drawStarted)
             return true
         }.url
+        LockArtLog.note("Part \(chunk): \(times.count) frames, drawn in \(String(format: "%.1f", drawing)) s of \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        return url
     }
 }
 
