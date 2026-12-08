@@ -119,7 +119,7 @@ final class PlayRecorder {
     private(set) var pendingCount = 0
     private(set) var isUploading = false
     private(set) var lastResult: String? {
-        didSet { if let lastResult { AppLog.note(.stats, lastResult) } }
+        didSet { if let lastResult, lastResult != oldValue { AppLog.note(.stats, lastResult) } }
     }
     private(set) var lastUpload: Date?
     /// What the last run of `sendTrackDetails` did, for Settings.
@@ -131,6 +131,9 @@ final class PlayRecorder {
     @ObservationIgnored private let connection: StatsConnection
     @ObservationIgnored private let details: TrackDetailsStore
     @ObservationIgnored private var isSendingDetails = false
+    /// When sending last failed, such as away from home. Plays ending soon
+    /// after don't try again; the five-minute retry does.
+    @ObservationIgnored private var failedAt: Date?
     @ObservationIgnored private var pending: [PlayUpload] = []
     @ObservationIgnored private var open: [UUID: OpenPlay] = [:]
     @ObservationIgnored private var listenTask: Task<Void, Never>?
@@ -247,6 +250,7 @@ final class PlayRecorder {
     }
 
     private func scheduleFlush() {
+        if let failedAt, Date().timeIntervalSince(failedAt) < 300 { return }
         flushTask?.cancel()
         flushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
@@ -299,8 +303,10 @@ final class PlayRecorder {
             var result = pending.isEmpty ? "Sent. Nothing is waiting." : "musa-stats stored only part of the plays. \(pending.count) wait."
             if dropped > 0 { result += " Left out \(dropped) play\(dropped == 1 ? "" : "s") that musa-stats refused." }
             lastResult = result
+            failedAt = nil
         } catch {
             lastResult = error.localizedDescription
+            failedAt = Date()
         }
     }
 

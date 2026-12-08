@@ -60,13 +60,15 @@ actor LockArtStore {
 
     func pin(_ prefixes: [String]) { pinned = prefixes.map(Self.fileName) }
 
-    /// The clips last handed to the lock screen, which it may be playing.
-    /// Never removed, or the clip on show would stop.
+    /// The clips last handed to the lock screen, which it may be playing
+    /// or ask for again. Never removed, or the clip on show would stop.
     private var shown: [String] = []
 
     func noteShown(_ id: String) {
         shown.append(Self.fileName(id))
-        if shown.count > 3 { shown.removeFirst(shown.count - 3) }
+        // The lock screen asks again for clips it had, such as after the
+        // screen was off, so a few more than the one on show stay.
+        if shown.count > 8 { shown.removeFirst(shown.count - 8) }
     }
 
     /// Starts of file names kept whatever the limit: the downloaded songs'
@@ -585,11 +587,10 @@ final class LockScreenArt {
 
     nonisolated static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }
 
-    /// Makes all the timeline's clips as fast as it can, two at a time,
-    /// also with the phone locked, from where the song is each time, so
-    /// they're there before they're needed. In the background iOS may
-    /// refuse H.264, and Motion JPEG is made instead. Clips made earlier
-    /// are found at once. Then the next song's are made.
+    /// Makes all the timeline's clips, also with the phone locked, from
+    /// where the song will be when they're done, so they're there before
+    /// they're needed. Clips made earlier are found at once. Then the next
+    /// song's are made.
     private func renderAhead() {
         guard let timeline, let track = player.current?.track else { return }
         let look = self.look ?? .fallback
@@ -603,18 +604,30 @@ final class LockScreenArt {
             let started = Date()
             var done: Set<Int> = []
             var pause = 3.0
+            // Seconds a round of parts took lately, waiting included.
+            var round = 10.0
+            var roundStarted = Date()
             while true {
                 guard let self, !Task.isCancelled, self.timeline?.key == timeline.key else { return }
-                // Always from a little past where the song is now, so after a
-                // seek the parts needed next come first, then the rest.
-                let now = min(max(Int((self.player.livePosition + 4) / LyricTimeline.chunkSeconds), 0), count - 1)
+                // In the background iOS stops an app that keeps the processor
+                // busy for long, and the music with it. So Musa makes one part
+                // at a time then, resting between them.
+                let active = UIApplication.shared.applicationState == .active
+                if !active, await CPUBudget.shared.rest() {
+                    self.status.making = "Resting, so iOS lets Musa keep playing in the background"
+                    continue
+                }
+                guard !Task.isCancelled, self.timeline?.key == timeline.key else { return }
+                // From where the song will be once these are made, so after a
+                // seek, or when making is slower than the song, each part
+                // made is still to come. Then the rest.
+                let ahead = self.player.livePosition + 4 + round
+                let now = min(max(Int(ahead / LyricTimeline.chunkSeconds), 0), count - 1)
                 let order = Array(now..<count) + Array(0..<now)
                 // Three at a time while Musa is open, below its own work so
-                // it stays smooth. Two with Musa in the background, at full
-                // speed, since no screen of Musa's needs to stay smooth then.
-                let active = UIApplication.shared.applicationState == .active
-                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 2))
-                let priority: TaskPriority = active ? .medium : .userInitiated
+                // it stays smooth.
+                let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 1))
+                let priority: TaskPriority = active ? .medium : .utility
                 if batch.isEmpty { break }
                 done.formUnion(batch)
                 self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
@@ -648,7 +661,9 @@ final class LockScreenArt {
                     pause = min(pause * 2, 30)
                 } else {
                     pause = 3
+                    round = (round + Date().timeIntervalSince(roundStarted)) / 2
                 }
+                roundStarted = Date()
             }
             self?.status.making = nil
             LockArtLog.note("Timeline of \(title): \(count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
@@ -688,6 +703,9 @@ final class LockScreenArt {
                 guard !Task.isCancelled, self.upcoming?.timeline == timeline else {
                     if self.status.making?.hasPrefix("Lyric clips of the next") == true { self.status.making = nil }
                     return
+                }
+                while UIApplication.shared.applicationState != .active, await CPUBudget.shared.rest() {
+                    guard !Task.isCancelled else { return }
                 }
                 let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
                 self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
@@ -997,5 +1015,38 @@ final class LockScreenArt {
 
     private struct UncheckedImage: @unchecked Sendable {
         let image: UIImage?
+    }
+}
+
+/// Keeps Musa's processor use in the background under what iOS allows:
+/// it stops apps that use more than 80% of a core over a minute.
+@MainActor final class CPUBudget {
+    /// Shared by all making, so a new song's doesn't start afresh.
+    static let shared = CPUBudget()
+    /// The share of a core Musa keeps to, well under the limit, as the
+    /// music and the rest of the app need some too.
+    static let share = 0.4
+    private var samples: [(at: Date, cpu: Double)] = []
+
+    /// Musa's processor time so far, in seconds, all threads together.
+    static func used() -> Double {
+        var usage = rusage()
+        getrusage(RUSAGE_SELF, &usage)
+        func seconds(_ time: timeval) -> Double { Double(time.tv_sec) + Double(time.tv_usec) / 1_000_000 }
+        return seconds(usage.ru_utime) + seconds(usage.ru_stime)
+    }
+
+    /// Waits a few seconds and returns true if Musa used more than its
+    /// share over the last minute, else returns false at once.
+    func rest() async -> Bool {
+        let now = Date(), cpu = Self.used()
+        samples.append((now, cpu))
+        // Over the last minute, from the last time before it.
+        while samples.count > 2, now.timeIntervalSince(samples[1].at) >= 60 { samples.removeFirst() }
+        // Too short a time to tell yet.
+        guard let first = samples.first, now.timeIntervalSince(first.at) >= 5,
+              (cpu - first.cpu) / now.timeIntervalSince(first.at) > Self.share else { return false }
+        try? await Task.sleep(for: .seconds(5))
+        return true
     }
 }
