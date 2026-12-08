@@ -117,7 +117,8 @@ final class TidalAuth {
         if let refreshTask { return try await refreshTask.value }
         let task = Task { try await refresh(using: session.refreshToken) }
         refreshTask = task
-        defer { refreshTask = nil }
+        // Not one started after a logout and a new login.
+        defer { if refreshTask == task { refreshTask = nil } }
         return try await task.value
     }
 
@@ -145,6 +146,11 @@ final class TidalAuth {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
         let info = try JSONDecoder().decode(SessionInfo.self, from: data)
+        // A refresh that ends after logging out, or after logging in again,
+        // mustn't bring the old session back.
+        if let previousRefreshToken, session?.refreshToken != previousRefreshToken || Task.isCancelled {
+            throw TidalError.notLoggedIn
+        }
 
         let newSession = TidalSession(
             accessToken: token.accessToken,

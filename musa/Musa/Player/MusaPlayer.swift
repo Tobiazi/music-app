@@ -200,6 +200,10 @@ final class MusaPlayer {
         if session == nil || player.currentItem == nil {
             // Ended, failed or never loaded: load the current track again.
             loadCurrent(at: resumePosition, autoPlay: true)
+        } else if player.currentItem?.status == .failed || isLoading {
+            // A failed item never plays again, such as when a pause stopped
+            // its reload. A reload under way plays when it's done.
+            reloadCurrent(at: currentPosition(), autoPlay: true)
         } else if let stream, stream.age > Self.maxResumeAge {
             reloadCurrent(at: currentPosition(), autoPlay: true)
         } else {
@@ -465,6 +469,11 @@ final class MusaPlayer {
         loadTask?.cancel()
         prefetchTask?.cancel()
         prefetchEntryID = nil
+        recoveringItemID = nil
+        // A play still open ends here, or it would never be reported.
+        if session != nil { endSession(reason: replacementReason) }
+        // Emptying the player isn't the queue running out.
+        if player.currentItem != nil { emptiedOnPurpose = true }
         player.removeAllItems()
         prepared.removeAll()
         guard let entry = queue.current else { return }
@@ -1129,7 +1138,14 @@ final class MusaPlayer {
         autoplaySeedID = current.id
         let recent = Set(queue.entries.suffix(300).map(\.track.id))
         autoplayTask = Task { [weak self] in
-            let found = (try? await source(current.track)) ?? []
+            let found: [Track]
+            do {
+                found = try await source(current.track)
+            } catch {
+                // Offline for a moment: tried again when the queue runs out.
+                if let self, self.autoplaySeedID == current.id { self.autoplaySeedID = nil }
+                return false
+            }
             guard let self, !Task.isCancelled, self.queue.index(of: current.id) != nil else { return false }
             var seen = recent
             let fresh = found.filter { $0.isStreamable && seen.insert($0.id).inserted }

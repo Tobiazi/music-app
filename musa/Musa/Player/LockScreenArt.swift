@@ -726,6 +726,8 @@ final class LockScreenArt {
                 while await self.waitToMake() {
                     guard !Task.isCancelled else { return }
                 }
+                // The queue may have changed while it waited.
+                guard !Task.isCancelled, self.upcoming?.timeline == timeline else { return }
                 let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
                 self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
                 let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
@@ -850,7 +852,8 @@ final class LockScreenArt {
     private func refresh() {
         guard Self.isSupported, lyric == nil, timeline == nil, let track = player.current?.track else { return }
         let motion = settings.lockScreenMotion
-        status.showing = "The cover"
+        // Each second, so set only when it changes.
+        setShowing("The cover")
         guard motion != .off else {
             if shownID != nil {
                 shownID = nil
@@ -880,7 +883,7 @@ final class LockScreenArt {
                 return
             }
             let id = "cover-\(albumID)"
-            status.showing = "The album's moving cover"
+            setShowing("The album's moving cover")
             guard shownID != id else { return }
             shownID = id
             let preview = look?.cover.map(Self.tallPreview)
@@ -905,7 +908,7 @@ final class LockScreenArt {
         let position = player.livePosition + intro
         let chunk = Int(position / Self.chunkSeconds)
         let id = "mv-\(video.id)-\(chunk)"
-        status.showing = "The music video"
+        setShowing("The music video")
         guard shownID != id else { return }
         shownID = id
         let preview = look?.cover.map(Self.tallPreview)
@@ -928,14 +931,32 @@ final class LockScreenArt {
         }
     }
 
+    /// When a lookup last failed, such as without a connection. It's tried
+    /// again a minute later, not remembered as having nothing.
+    private var failedLookups: [String: Date] = [:]
+
+    private func mayLookUp(_ key: String) -> Bool {
+        guard !lookups.contains(key) else { return false }
+        if let failed = failedLookups[key], Date().timeIntervalSince(failed) < 60 { return false }
+        return true
+    }
+
     private func lookUpAlbumCover(_ albumID: String) {
         let key = "album-\(albumID)"
-        guard !lookups.contains(key) else { return }
+        guard mayLookUp(key) else { return }
         lookups.insert(key)
         Task { [weak self] in
-            let url = try? await self?.catalog.albumVideoCover(albumID: albumID)
             guard let self else { return }
+            let url: URL?
+            do {
+                url = try await self.catalog.albumVideoCover(albumID: albumID)
+            } catch {
+                self.lookups.remove(key)
+                self.failedLookups[key] = Date()
+                return
+            }
             self.lookups.remove(key)
+            self.failedLookups[key] = nil
             self.albumCovers.updateValue(url, forKey: albumID)
             if let url { LockArtLog.note("Album \(albumID) has a video cover: \(url.lastPathComponent)") }
             self.refresh()
@@ -944,7 +965,7 @@ final class LockScreenArt {
 
     private func lookUpMusicVideo(for track: Track) {
         let key = "video-\(track.id)"
-        guard !lookups.contains(key) else { return }
+        guard mayLookUp(key) else { return }
         lookups.insert(key)
         Task { [weak self] in
             guard let self else { return }
@@ -955,9 +976,13 @@ final class LockScreenArt {
                     LockArtLog.note("Music video for \(track.title): \(video.id)")
                 }
             } catch {
-                LockArtLog.note("No music video for \(track.title): \(error)")
+                LockArtLog.note("No music video for \(track.title) for now: \(error)")
+                self.lookups.remove(key)
+                self.failedLookups[key] = Date()
+                return
             }
             self.lookups.remove(key)
+            self.failedLookups[key] = nil
             self.musicVideos.updateValue(found, forKey: track.id)
             self.refresh()
         }

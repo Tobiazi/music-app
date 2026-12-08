@@ -70,7 +70,15 @@ final class LyricsController {
 
     private func tick() {
         let current = player.current?.track.id
-        if current != trackID { trackChanged(to: current) }
+        if current != trackID {
+            failedLookups = 0
+            retryAt = nil
+            trackChanged(to: current)
+        } else if let retryAt, Date() >= retryAt {
+            // The lookup failed, such as on a moment without a connection.
+            self.retryAt = nil
+            trackChanged(to: current)
+        }
 
         guard let lyrics, lyrics.isSynced else {
             if currentIndex != nil { currentIndex = nil }
@@ -200,6 +208,11 @@ final class LyricsController {
         (UserDefaults.standard.dictionary(forKey: offsetsKey) as? [String: Double])?[trackID] ?? 0
     }
 
+    /// Lookups of the playing track's lyrics that failed in a row, and
+    /// when to try again: after 10 s, then 20, 40, and every 2 minutes.
+    @ObservationIgnored private var failedLookups = 0
+    @ObservationIgnored private var retryAt: Date?
+
     @ObservationIgnored private var upcomingTicks = 0
     @ObservationIgnored private var upcomingLookup: String?
 
@@ -291,10 +304,12 @@ final class LyricsController {
             do {
                 found = try await self.catalog.lyrics(trackID: id)
             } catch {
-                // Offline or a failed request: try again when the track plays next,
-                // instead of remembering it as a track without lyrics.
+                // Offline or a failed request: tried again in a moment, instead
+                // of remembering it as a track without lyrics.
                 guard !Task.isCancelled, self.trackID == id else { return }
                 self.state = .none
+                self.failedLookups += 1
+                self.retryAt = Date().addingTimeInterval(min(10 * pow(2, Double(self.failedLookups - 1)), 120))
                 LockArtStatus.shared.lyrics = "Couldn't get lyrics: \(error.localizedDescription)"
                 AppLog.note(.lyrics, "Lyrics of \(id) failed: \(error.localizedDescription)")
                 return

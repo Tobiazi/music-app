@@ -63,7 +63,8 @@ struct PlayQueue: Codable {
             return
         }
         if shuffle {
-            let start = startAt ?? Int.random(in: 0..<newEntries.count)
+            // A start out of range starts from the nearest end, as without shuffle.
+            let start = startAt.map { min(max($0, 0), newEntries.count - 1) } ?? Int.random(in: 0..<newEntries.count)
             var rest = newEntries
             let first = rest.remove(at: start)
             entries = [first] + rest.shuffled()

@@ -213,6 +213,13 @@ final class DownloadStore {
 
     private func enqueue(_ track: Track, isSingle: Bool) {
         if isSingle { singleRequests.insert(track.id) }
+        // Also for one already on its way with an album, so it stays wanted
+        // on its own after a restart.
+        if let index = pending.firstIndex(where: { $0.track.id == track.id }) {
+            if isSingle { pending[index] = PendingDownload(track: track, isSingle: true) }
+        } else {
+            pending.append(PendingDownload(track: track, isSingle: isSingle))
+        }
         switch active[track.id] {
         case .queued?, .downloading?: return
         default: break
@@ -220,11 +227,6 @@ final class DownloadStore {
         failedTracks[track.id] = nil
         active[track.id] = .queued
         queue.append((track, isSingle))
-        if let index = pending.firstIndex(where: { $0.track.id == track.id }) {
-            if isSingle { pending[index] = PendingDownload(track: track, isSingle: true) }
-        } else {
-            pending.append(PendingDownload(track: track, isSingle: isSingle))
-        }
     }
 
     /// Starts queued downloads while fewer than two run.
@@ -428,6 +430,7 @@ final class DownloadStore {
         active.removeAll()
         failedTracks.removeAll()
         pending.removeAll()
+        singleRequests.removeAll()
         for id in Array(tracks.keys) { deleteFile(of: id) }
         collections.removeAll()
         ImageStore.removeSavedCovers()
@@ -440,6 +443,7 @@ final class DownloadStore {
         queue.removeAll()
         failedTracks.removeAll()
         pending.removeAll()
+        singleRequests.removeAll()
         pausedReason = nil
         save()
     }
@@ -455,6 +459,8 @@ final class DownloadStore {
         queue.removeAll { $0.track.id == trackID }
         pending.removeAll { $0.track.id == trackID }
         singleRequests.remove(trackID)
+        // Or "Try again" would bring it back.
+        failedTracks[trackID] = nil
     }
 
     private func deleteFile(of trackID: String) {
