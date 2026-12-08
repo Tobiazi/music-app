@@ -609,15 +609,8 @@ final class LockScreenArt {
             var makeTime: [Bool: Double] = [true: 10, false: 25]
             while true {
                 guard let self, !Task.isCancelled, self.timeline?.key == timeline.key else { return }
-                // In the background iOS stops an app that keeps the processor
-                // busy for long, and the music with it. So Musa makes one part
-                // at a time then, resting between them.
+                if await self.waitToMake() { continue }
                 let active = UIApplication.shared.applicationState == .active
-                if !active, await CPUBudget.shared.rest() {
-                    self.status.making = "Resting, so iOS lets Musa keep playing in the background"
-                    continue
-                }
-                guard !Task.isCancelled, self.timeline?.key == timeline.key else { return }
                 // From where the song will be once these are made, so after a
                 // seek, or when making is slower than the song, each part
                 // made is still to come. Then the rest.
@@ -625,7 +618,8 @@ final class LockScreenArt {
                 let now = min(max(Int(ahead / LyricTimeline.chunkSeconds), 0), count - 1)
                 let order = Array(now..<count) + Array(0..<now)
                 // Three at a time while Musa is open, below its own work so
-                // it stays smooth.
+                // it stays smooth. In the background one, as iOS stops an app
+                // that keeps the processor busy for long, and the music too.
                 let batch = Array(order.filter { !done.contains($0) }.prefix(active ? 3 : 1))
                 let priority: TaskPriority = active ? .medium : .utility
                 if batch.isEmpty { break }
@@ -659,7 +653,7 @@ final class LockScreenArt {
                 if failed {
                     self.status.making = "Waiting for iOS to allow making video, trying again in \(Int(pause)) s"
                     try? await Task.sleep(for: .seconds(pause))
-                    pause = min(pause * 2, 30)
+                    pause = min(pause * 2, 12)
                 } else {
                     pause = 3
                     // Not parts found made, nor a round that went on after
@@ -674,6 +668,23 @@ final class LockScreenArt {
             LockArtLog.note("Timeline of \(title): \(count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
             self?.renderUpcoming()
         }
+    }
+
+    /// Waits a moment, and returns true, while Musa shouldn't make clips
+    /// in the background: with the screen off, when iOS holds back the
+    /// video encoder, and while Musa used more than its share of the
+    /// processor lately.
+    private func waitToMake() async -> Bool {
+        guard UIApplication.shared.applicationState != .active else { return false }
+        if screenDark {
+            status.making = "Waiting for the screen to turn on, as iOS makes no video while it's off"
+        } else if CPUBudget.shared.isOver() {
+            status.making = "Resting, so iOS lets Musa keep playing in the background"
+        } else {
+            return false
+        }
+        try? await Task.sleep(for: .seconds(3))
+        return true
     }
 
     /// The next song's timeline, to make its clips while Musa is open.
@@ -709,7 +720,7 @@ final class LockScreenArt {
                     if self.status.making?.hasPrefix("Lyric clips of the next") == true { self.status.making = nil }
                     return
                 }
-                while UIApplication.shared.applicationState != .active, await CPUBudget.shared.rest() {
+                while await self.waitToMake() {
                     guard !Task.isCancelled else { return }
                 }
                 let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
@@ -1041,9 +1052,8 @@ final class LockScreenArt {
         return seconds(usage.ru_utime) + seconds(usage.ru_stime)
     }
 
-    /// Waits a few seconds and returns true if Musa used more than its
-    /// share over the last minute, else returns false at once.
-    func rest() async -> Bool {
+    /// Whether Musa used more than its share over the last minute.
+    func isOver() -> Bool {
         let now = Date(), cpu = Self.used()
         samples.append((now, cpu))
         // Over the last minute, from the last time before it.
@@ -1051,7 +1061,6 @@ final class LockScreenArt {
         // Too short a time to tell yet.
         guard let first = samples.first, now.timeIntervalSince(first.at) >= 5,
               (cpu - first.cpu) / now.timeIntervalSince(first.at) > Self.share else { return false }
-        try? await Task.sleep(for: .seconds(5))
         return true
     }
 }

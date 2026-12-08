@@ -110,8 +110,15 @@ enum ClipWriter {
 
         var frame = 0
         while true {
+            // With the screen off iOS holds the encoder, until the phone
+            // wakes or for minutes. Gives up then, so it can be tried again.
+            let waitStarted = Date()
             while !input.isReadyForMoreMediaData {
                 if writer.status == .failed { throw Failure.failed(writer.error?.localizedDescription ?? "writer failed") }
+                if Date().timeIntervalSince(waitStarted) > 10 {
+                    writer.cancelWriting()
+                    throw Failure.failed("the encoder stopped taking frames")
+                }
                 try await Task.sleep(for: .milliseconds(2))
             }
             guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
