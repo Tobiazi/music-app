@@ -604,9 +604,9 @@ final class LockScreenArt {
             let started = Date()
             var done: Set<Int> = []
             var pause = 3.0
-            // Seconds a round of parts took lately, waiting included.
-            var round = 10.0
-            var roundStarted = Date()
+            // Seconds a round of parts took lately to make, open and in
+            // the background, where it's one part and slower.
+            var makeTime: [Bool: Double] = [true: 10, false: 25]
             while true {
                 guard let self, !Task.isCancelled, self.timeline?.key == timeline.key else { return }
                 // In the background iOS stops an app that keeps the processor
@@ -621,7 +621,7 @@ final class LockScreenArt {
                 // From where the song will be once these are made, so after a
                 // seek, or when making is slower than the song, each part
                 // made is still to come. Then the rest.
-                let ahead = self.player.livePosition + 4 + round
+                let ahead = self.player.livePosition + 4 + makeTime[active, default: 10]
                 let now = min(max(Int(ahead / LyricTimeline.chunkSeconds), 0), count - 1)
                 let order = Array(now..<count) + Array(0..<now)
                 // Three at a time while Musa is open, below its own work so
@@ -630,6 +630,7 @@ final class LockScreenArt {
                 let priority: TaskPriority = active ? .medium : .utility
                 if batch.isEmpty { break }
                 done.formUnion(batch)
+                let roundStarted = Date()
                 self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
                 var failed = false
                 await withTaskGroup(of: (String, Bool).self) { group in
@@ -661,9 +662,13 @@ final class LockScreenArt {
                     pause = min(pause * 2, 30)
                 } else {
                     pause = 3
-                    round = (round + Date().timeIntervalSince(roundStarted)) / 2
+                    // Not parts found made, nor a round that went on after
+                    // Musa was opened or closed.
+                    let took = Date().timeIntervalSince(roundStarted)
+                    if took > 1, (UIApplication.shared.applicationState == .active) == active {
+                        makeTime[active] = (makeTime[active, default: took] + took) / 2
+                    }
                 }
-                roundStarted = Date()
             }
             self?.status.making = nil
             LockArtLog.note("Timeline of \(title): \(count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
