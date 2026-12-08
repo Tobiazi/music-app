@@ -28,21 +28,24 @@ final class LibraryState {
     }
 
     func refresh() async {
+        let started = Date()
         async let liked = try? catalog.likedTrackIDs()
         async let own = try? catalog.ownPlaylists()
         async let account = try? catalog.account()
         async let followed = try? catalog.allFollowedArtists()
         async let albums = try? catalog.savedAlbumIDs()
         async let playlists = try? catalog.savedPlaylistIDs()
-        if let found = await followed { followedArtistIDs = Set(found.map(\.id)) }
+        // What changed here while the lists loaded stays as it is now.
+        if let found = await followed { followedArtistIDs = kept(Set(found.map(\.id)), \.followedArtistIDs, .follow, since: started) }
         let savedAlbums = await albums
         let savedPlaylists = await playlists
-        if let savedAlbums { savedAlbumIDs = savedAlbums }
-        if let savedPlaylists { savedPlaylistIDs = savedPlaylists }
+        if let savedAlbums { savedAlbumIDs = kept(savedAlbums, \.savedAlbumIDs, .album, since: started) }
+        if let savedPlaylists { savedPlaylistIDs = kept(savedPlaylists, \.savedPlaylistIDs, .playlist, since: started) }
         if savedAlbums != nil, savedPlaylists != nil { knowsSavedItems = true }
-        if let found = await liked { likedIDs = found }
-        if let found = await own { ownPlaylists = found }
+        if let found = await liked { likedIDs = kept(found, \.likedIDs, .like, since: started) }
+        if let found = await own, ownPlaylistsChanged < started { ownPlaylists = found }
         if let found = await account { self.account = found }
+        changedAt = changedAt.filter { $0.value >= started || sending[$0.key] != nil }
     }
 
     func refreshAccount() async {
@@ -50,68 +53,61 @@ final class LibraryState {
     }
 
     func refreshPlaylists() async {
-        if let found = try? await catalog.ownPlaylists() { ownPlaylists = found }
+        let started = Date()
+        if let found = try? await catalog.ownPlaylists(), ownPlaylistsChanged < started { ownPlaylists = found }
     }
 
     func isLiked(_ trackID: String) -> Bool { likedIDs.contains(trackID) }
 
-    /// Likes or unlikes a track. The heart changes at once and changes back if Tidal refuses.
+    /// Likes or unlikes a track. The heart changes at once.
     @discardableResult
     func toggleLike(_ track: Track) async -> String? {
         let liked = !likedIDs.contains(track.id)
-        if liked { likedIDs.insert(track.id) } else { likedIDs.remove(track.id) }
-        do {
-            try await catalog.setLiked(liked, trackID: track.id)
-            return liked ? "Added to Liked tracks" : "Removed from Liked tracks"
-        } catch {
-            if liked { likedIDs.remove(track.id) } else { likedIDs.insert(track.id) }
+        if let error = await change(track.id, in: \.likedIDs, .like, to: liked, send: { [catalog] in
+            try await catalog.setLiked($0, trackID: track.id)
+        }) {
             return "Tidal didn't save that: \(error.localizedDescription)"
         }
+        return liked ? "Added to Liked tracks" : "Removed from Liked tracks"
     }
 
     func isFollowing(_ artistID: String) -> Bool { followedArtistIDs.contains(artistID) }
 
-    /// Follows or unfollows an artist. The button changes at once and changes back if Tidal refuses.
+    /// Follows or unfollows an artist. The button changes at once.
     func toggleFollow(_ artist: ArtistRef) async -> String {
         let following = !followedArtistIDs.contains(artist.id)
-        if following { followedArtistIDs.insert(artist.id) } else { followedArtistIDs.remove(artist.id) }
-        do {
-            try await catalog.setFollowing(following, artistID: artist.id)
-            return following ? "Following \(artist.name)" : "Unfollowed \(artist.name)"
-        } catch {
-            if following { followedArtistIDs.remove(artist.id) } else { followedArtistIDs.insert(artist.id) }
+        if let error = await change(artist.id, in: \.followedArtistIDs, .follow, to: following, send: { [catalog] in
+            try await catalog.setFollowing($0, artistID: artist.id)
+        }) {
             return "Tidal didn't save that: \(error.localizedDescription)"
         }
+        return following ? "Following \(artist.name)" : "Unfollowed \(artist.name)"
     }
 
     func isSaved(albumID: String) -> Bool { savedAlbumIDs.contains(albumID) }
 
     func isSaved(playlistID: String) -> Bool { savedPlaylistIDs.contains(playlistID) }
 
-    /// Adds an album to the library or removes it. Changes back if Tidal refuses.
+    /// Adds an album to the library or removes it. The button changes at once.
     func toggleSaved(albumID: String, title: String) async -> String {
         let saved = !savedAlbumIDs.contains(albumID)
-        if saved { savedAlbumIDs.insert(albumID) } else { savedAlbumIDs.remove(albumID) }
-        do {
-            try await catalog.setSaved(saved, albumID: albumID)
-            return saved ? "Added \(title) to your library" : "Removed \(title) from your library"
-        } catch {
-            if saved { savedAlbumIDs.remove(albumID) } else { savedAlbumIDs.insert(albumID) }
+        if let error = await change(albumID, in: \.savedAlbumIDs, .album, to: saved, send: { [catalog] in
+            try await catalog.setSaved($0, albumID: albumID)
+        }) {
             return "Tidal didn't save that: \(error.localizedDescription)"
         }
+        return saved ? "Added \(title) to your library" : "Removed \(title) from your library"
     }
 
-    /// Adds a playlist to the library or removes it. Changes back if Tidal refuses.
+    /// Adds a playlist to the library or removes it. The button changes at once.
     func toggleSaved(playlist: Playlist) async -> String {
         let saved = !savedPlaylistIDs.contains(playlist.id)
-        if saved { savedPlaylistIDs.insert(playlist.id) } else { savedPlaylistIDs.remove(playlist.id) }
-        do {
-            try await catalog.setSaved(saved, playlistID: playlist.id)
-            return saved ? "Added \(playlist.name) to your library" : "Removed \(playlist.name) from your library"
-        } catch {
-            if saved { savedPlaylistIDs.remove(playlist.id) } else { savedPlaylistIDs.insert(playlist.id) }
+        if let error = await change(playlist.id, in: \.savedPlaylistIDs, .playlist, to: saved, send: { [catalog] in
+            try await catalog.setSaved($0, playlistID: playlist.id)
+        }) {
             return "Tidal didn't save that: \(error.localizedDescription)"
         }
+        return saved ? "Added \(playlist.name) to your library" : "Removed \(playlist.name) from your library"
     }
 
     func isOwn(_ playlistID: String) -> Bool {
@@ -121,14 +117,86 @@ final class LibraryState {
     func createPlaylist(name: String, description: String? = nil, isPublic: Bool) async throws -> Playlist {
         let playlist = try await catalog.createPlaylist(name: name, description: description, isPublic: isPublic)
         ownPlaylists.insert(playlist, at: 0)
+        ownPlaylistsChanged = Date()
         savedPlaylistIDs.insert(playlist.id)
+        changedAt[Kind.playlist.key(playlist.id)] = Date()
         return playlist
     }
 
     func deletePlaylist(id: String) async throws {
         try await catalog.deletePlaylist(id: id)
         ownPlaylists.removeAll { $0.id == id }
+        ownPlaylistsChanged = Date()
         savedPlaylistIDs.remove(id)
+        changedAt[Kind.playlist.key(id)] = Date()
+    }
+
+    // MARK: - Changes sent to Tidal
+
+    private enum Kind: String {
+        case like, follow, album, playlist
+
+        func key(_ id: String) -> String { "\(rawValue)/\(id)" }
+    }
+
+    /// When each item was last changed here, so a refresh that started
+    /// before that doesn't undo it.
+    @ObservationIgnored private var changedAt: [String: Date] = [:]
+    @ObservationIgnored private var ownPlaylistsChanged = Date.distantPast
+    /// Per item, the last change being sent. Quick taps are sent in order.
+    @ObservationIgnored private var sending: [String: (id: UUID, task: Task<Error?, Never>)] = [:]
+    /// Per item with changes being sent, what Tidal has.
+    @ObservationIgnored private var inTidal: [String: Bool] = [:]
+
+    /// Puts `id` in the set or takes it out at once, and sends that to
+    /// Tidal after the changes before it. When Tidal refuses the last one,
+    /// the set goes back to what Tidal has. Returns Tidal's error, if any.
+    private func change(
+        _ id: String, in set: ReferenceWritableKeyPath<LibraryState, Set<String>>, _ kind: Kind, to wanted: Bool,
+        send: @escaping (Bool) async throws -> Void
+    ) async -> Error? {
+        let key = kind.key(id)
+        let previous = sending[key]
+        // With nothing being sent, what shows is what Tidal has.
+        if previous == nil { inTidal[key] = self[keyPath: set].contains(id) }
+        put(id, in: set, wanted)
+        changedAt[key] = Date()
+        let mine = UUID()
+        let task = Task { () -> Error? in
+            _ = await previous?.task.value
+            do {
+                try await send(wanted)
+                self.inTidal[key] = wanted
+                return nil
+            } catch {
+                // A later tap decides what shows once it's sent.
+                if self.sending[key]?.id == mine, let has = self.inTidal[key] { self.put(id, in: set, has) }
+                return error
+            }
+        }
+        sending[key] = (mine, task)
+        let error = await task.value
+        if sending[key]?.id == mine {
+            sending[key] = nil
+            inTidal[key] = nil
+        }
+        return error
+    }
+
+    private func put(_ id: String, in set: ReferenceWritableKeyPath<LibraryState, Set<String>>, _ member: Bool) {
+        if member { self[keyPath: set].insert(id) } else { self[keyPath: set].remove(id) }
+    }
+
+    /// `found` from Tidal, with the items changed here since `started`, or
+    /// still being sent, as they show now.
+    private func kept(_ found: Set<String>, _ set: KeyPath<LibraryState, Set<String>>, _ kind: Kind, since started: Date) -> Set<String> {
+        var result = found
+        let prefix = kind.key("")
+        for (key, date) in changedAt where key.hasPrefix(prefix) && (date >= started || sending[key] != nil) {
+            let id = String(key.dropFirst(prefix.count))
+            if self[keyPath: set].contains(id) { result.insert(id) } else { result.remove(id) }
+        }
+        return result
     }
 
     func add(_ tracks: [Track], to playlist: Playlist) async throws {
