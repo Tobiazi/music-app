@@ -370,6 +370,7 @@ private struct ReportingSettingsView: View {
 private struct StatsServerSettingsView: View {
     @Environment(StatsConnection.self) private var connection
     @Environment(PlayRecorder.self) private var recorder
+    @Environment(LogUploader.self) private var logUploader
     @State private var testResult: String?
     @State private var isTesting = false
     @State private var confirmsReset = false
@@ -379,6 +380,7 @@ private struct StatsServerSettingsView: View {
 
     var body: some View {
         @Bindable var connection = connection
+        @Bindable var logUploader = logUploader
         Form {
             Section {
                 TextField("Home address", text: $connection.homeAddress)
@@ -451,6 +453,24 @@ private struct StatsServerSettingsView: View {
             .task(id: recorder.lastUpload) {
                 guard let data = try? await connection.data("api/tracks/details-status") else { return }
                 detailsCounts = try? JSONDecoder().decode([String: Int].self, from: data)
+            }
+
+            Section {
+                Toggle("Send the app log", isOn: $logUploader.isOn)
+                if logUploader.isOn {
+                    if let last = logUploader.lastSent {
+                        LabeledContent("Last sent", value: last.formatted(date: .abbreviated, time: .shortened))
+                    }
+                    if let result = logUploader.lastResult {
+                        Text(result).font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Button(logUploader.isSending ? "Sending" : "Send log now") { logUploader.send(force: true) }
+                        .disabled(logUploader.isSending || connection.token.isEmpty)
+                }
+            } header: {
+                Text("App log")
+            } footer: {
+                Text("Every ten minutes, and when Musa opens or goes to the background, the new lines of the app log go to musa-stats, into its debug-sessions folder. Then problems can be looked into there, without copying the log.")
             }
 
             Section {

@@ -20,6 +20,7 @@ struct MusaApp: App {
     @State private var updates: UpdatesStore
     @State private var downloads: DownloadStore
     @State private var sessionRecorder: SessionRecorder
+    @State private var logUploader: LogUploader
     @State private var history: PlayHistory
     @State private var browse = BrowseStore()
     @State private var downloadLyricClips: DownloadLyricClips
@@ -68,6 +69,7 @@ struct MusaApp: App {
         ))
         _statsConnection = State(initialValue: statsConnection)
         _sessionRecorder = State(initialValue: SessionRecorder(connection: statsConnection, auth: auth))
+        _logUploader = State(initialValue: LogUploader(connection: statsConnection))
         let trackDetails = TrackDetailsStore(catalog: catalog, downloads: downloads)
         _trackDetails = State(initialValue: trackDetails)
         _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection, details: trackDetails))
@@ -104,6 +106,7 @@ struct MusaApp: App {
                 .environment(updates)
                 .environment(downloads)
                 .environment(sessionRecorder)
+                .environment(logUploader)
                 .environment(history)
                 .environment(browse)
         }
@@ -113,8 +116,10 @@ struct MusaApp: App {
             if phase == .active {
                 reporter.flush()
                 recorder.flush()
+                logUploader.send()
             } else if phase == .background {
                 player.savePosition()
+                logUploader.send()
             }
         }
     }
