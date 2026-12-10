@@ -8,7 +8,15 @@ final class LyricsLiveActivity {
     private var activity: Activity<LyricsActivityAttributes>?
     private var state: LyricsActivityAttributes.ContentState?
     private var coverTrackID: String?
-    private var cover: Data?
+    /// The cover in falling sizes, base64, for the largest that fits.
+    private var covers: [String] = []
+    /// The largest cover size allowed, raised after iOS refused a state
+    /// as too big even though it measured under the limit here.
+    private var smallestFirst = 0
+    /// The last start failure logged, so a refusal that repeats every
+    /// tick is logged once.
+    private var lastStartError: String?
+    private var loggedSizeFor: String?
     private var starting = false
     /// The newest state not yet sent, and the task sending states one
     /// after another.
@@ -43,12 +51,12 @@ final class LyricsLiveActivity {
         }
         if coverTrackID != track.id {
             coverTrackID = track.id
-            cover = nil
+            covers = []
             loadCover(for: track)
         }
         var newState = LyricsActivityAttributes.ContentState(
             title: track.displayTitle, artist: track.artistNames,
-            line: line, next: next, isPlaying: isPlaying, cover: cover, transition: transition
+            line: line, next: next, isPlaying: isPlaying, cover: nil, transition: transition
         )
         if let timing, isPlaying {
             let now = Date()
@@ -62,8 +70,15 @@ final class LyricsLiveActivity {
                 newState.songEnd = Self.steady(now.addingTimeInterval(timing.duration - timing.elapsed), state?.songEnd)
             }
         }
+        newState = Self.fitted(newState, covers: Array(covers.dropFirst(smallestFirst)))
         guard newState != state else { return }
         state = newState
+        if loggedSizeFor != track.id, !covers.isEmpty {
+            loggedSizeFor = track.id
+            let size = Self.size(of: newState)
+            let cover = newState.cover.map { "\($0.count * 3 / 4) B cover" } ?? "no cover"
+            LockArtLog.note("Live Activity state: \(size) B with \(cover)")
+        }
         let content = ActivityContent(state: newState, staleDate: nil)
         if let activity, activity.activityState == .active {
             send(content, to: activity)
@@ -71,9 +86,20 @@ final class LyricsLiveActivity {
             starting = true
             do {
                 activity = try Activity.request(attributes: LyricsActivityAttributes(), content: content, pushType: nil)
+                lastStartError = nil
                 LockArtLog.note("Live Activity started")
             } catch {
-                LockArtLog.note("Live Activity didn't start: \(error)")
+                let text = "\(error)"
+                if text != lastStartError {
+                    lastStartError = text
+                    LockArtLog.note("Live Activity didn't start: \(text)")
+                }
+                // Too big by iOS's count: use a smaller cover from now on,
+                // and drop it when none is left.
+                if text.contains("ActivityPayloadError"), newState.cover != nil {
+                    smallestFirst += 1
+                    state = nil
+                }
             }
             starting = false
         }
@@ -103,6 +129,32 @@ final class LyricsLiveActivity {
         return old
     }
 
+    /// The largest state for the cover sizes that fits in the budget.
+    /// Updates over iOS's 4 KB limit are dropped without an error, so the
+    /// activity stayed on an old line while its bars kept moving.
+    nonisolated static let budget = 3600
+
+    nonisolated static func fitted(_ state: LyricsActivityAttributes.ContentState, covers: [String]) -> LyricsActivityAttributes.ContentState {
+        var state = state
+        for cover in covers {
+            state.cover = cover
+            if size(of: state) <= budget { return state }
+        }
+        state.cover = nil
+        // Very long lines: shorten them rather than lose the update.
+        for limit in [300, 150, 80] where size(of: state) > budget {
+            state.line = state.line.map { String($0.prefix(limit)) }
+            state.next = state.next.map { String($0.prefix(limit)) }
+            state.title = String(state.title.prefix(limit))
+            state.artist = String(state.artist.prefix(limit))
+        }
+        return state
+    }
+
+    nonisolated static func size(of state: LyricsActivityAttributes.ContentState) -> Int {
+        (try? JSONEncoder().encode(state).count) ?? .max
+    }
+
     private func end() {
         state = nil
         waiting = nil
@@ -111,24 +163,34 @@ final class LyricsLiveActivity {
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 
-    /// A 60 pixel JPEG of the cover, small enough for the activity's state.
+    /// The cover as JPEGs from 66 down to 30 pixels, largest first. The
+    /// activity shows it at most 44 points wide.
     private func loadCover(for track: Track) {
         guard let url = track.coverURL(width: 160) else { return }
         let id = track.id
         Task { [weak self] in
             guard let image = await ImageStore.shared.image(for: url) else { return }
-            let data = await Task.detached(priority: .utility) { () -> Data? in
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                let small = UIGraphicsImageRenderer(size: CGSize(width: 60, height: 60), format: format).image { _ in
-                    image.draw(in: CGRect(x: 0, y: 0, width: 60, height: 60))
-                }
-                return small.jpegData(compressionQuality: 0.6)
-            }.value
+            let covers = await Task.detached(priority: .utility) { Self.covers(of: image) }.value
             guard let self, self.coverTrackID == id else { return }
-            self.cover = data
+            self.covers = covers
             // The next update carries it.
             self.state = nil
+        }
+    }
+
+    nonisolated static func covers(of image: UIImage) -> [String] {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        // Standard range: an extended range image can carry a gain map
+        // and a wide colour profile, both too big for the state.
+        format.preferredRange = .standard
+        format.opaque = true
+        return [(66, 0.6), (54, 0.5), (44, 0.45), (30, 0.4)].compactMap { side, quality in
+            let size = CGSize(width: side, height: side)
+            let small = UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+            return small.jpegData(compressionQuality: quality)?.base64EncodedString()
         }
     }
 }

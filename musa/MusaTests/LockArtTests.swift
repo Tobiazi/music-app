@@ -508,6 +508,47 @@ final class LockArtTests: XCTestCase {
         XCTAssertEqual(try JSONDecoder().decode(LyricsActivityAttributes.ContentState.self, from: data), state)
     }
 
+    /// A busy cover with long lines still fits under iOS's 4 KB limit,
+    /// with the largest cover that fits.
+    func testLiveActivityStateFitsWithCover() throws {
+        let side = 160
+        let noise = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { context in
+            var seed: UInt64 = 1
+            for x in stride(from: 0, to: side, by: 2) {
+                for y in stride(from: 0, to: side, by: 2) {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    UIColor(hue: CGFloat(seed >> 40 & 0xFF) / 255, saturation: 0.8, brightness: CGFloat(seed >> 48 & 0xFF) / 255, alpha: 1).setFill()
+                    context.fill(CGRect(x: x, y: y, width: 2, height: 2))
+                }
+            }
+        }
+        let covers = LyricsLiveActivity.covers(of: noise)
+        XCTAssertEqual(covers.count, 4)
+        print("BENCH cover sizes", covers.map { $0.count * 3 / 4 })
+        XCTAssertGreaterThan(covers[0].count, covers[3].count)
+        var state = LyricsActivityAttributes.ContentState(
+            title: "Title", artist: "Artist", line: String(repeating: "laulu ", count: 30),
+            next: String(repeating: "sana ", count: 30), isPlaying: true, cover: nil
+        )
+        state.karaoke = .fill
+        state.lineStart = Date()
+        state.lineEnd = Date().addingTimeInterval(3)
+        state.songStart = Date()
+        state.songEnd = Date().addingTimeInterval(200)
+        let fitted = LyricsLiveActivity.fitted(state, covers: covers)
+        XCTAssertLessThanOrEqual(LyricsLiveActivity.size(of: fitted), LyricsLiveActivity.budget)
+        XCTAssertNotNil(fitted.cover)
+        XCTAssertEqual(fitted.line, state.line)
+        // A cover that can't fit is left out, and the update still goes.
+        let huge = String(repeating: "A", count: 5000)
+        let without = LyricsLiveActivity.fitted(state, covers: [huge])
+        XCTAssertNil(without.cover)
+        XCTAssertEqual(without.line, state.line)
+        // Lines too long for any cover are shortened.
+        state.line = String(repeating: "x", count: 5000)
+        XCTAssertLessThanOrEqual(LyricsLiveActivity.size(of: LyricsLiveActivity.fitted(state, covers: covers)), LyricsLiveActivity.budget)
+    }
+
     /// Saves the first timeline chunk around a change, for a person to look at.
     func testSaveTimelineToLookAt() throws {
         guard let path = ProcessInfo.processInfo.environment["MUSA_FRAMES_DIR"] else {

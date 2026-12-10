@@ -19,7 +19,7 @@ struct LyricsLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Cover(data: context.state.cover, size: 44)
+                    Cover(base64: context.state.cover, size: 44)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     Image(systemName: context.state.isPlaying ? "waveform" : "pause.fill")
@@ -46,7 +46,7 @@ struct LyricsLiveActivityWidget: Widget {
                     .clipped()
                 }
             } compactLeading: {
-                Cover(data: context.state.cover, size: 22)
+                Cover(base64: context.state.cover, size: 22)
             } compactTrailing: {
                 Text(context.state.line ?? "♪")
                     .font(.caption2.weight(.semibold))
@@ -54,7 +54,7 @@ struct LyricsLiveActivityWidget: Widget {
                     .contentTransition(context.state.transition == .cut ? .identity : .opacity)
                     .frame(maxWidth: 64)
             } minimal: {
-                Cover(data: context.state.cover, size: 22)
+                Cover(base64: context.state.cover, size: 22)
             }
         }
     }
@@ -66,7 +66,7 @@ private struct LockScreenLyrics: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Cover(data: state.cover, size: 22)
+                Cover(base64: state.cover, size: 22)
                 Text(state.title).font(.caption.weight(.semibold)).lineLimit(1)
                 Text(state.artist).font(.caption).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                 Spacer(minLength: 0)
@@ -143,12 +143,12 @@ private extension View {
 }
 
 private struct Cover: View {
-    let data: Data?
+    let base64: String?
     let size: CGFloat
 
     var body: some View {
         Group {
-            if let data, let image = UIImage(data: data) {
+            if let base64, let data = Data(base64Encoded: base64), let image = UIImage(data: data) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Image(systemName: "music.note")
