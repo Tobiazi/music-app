@@ -7,6 +7,8 @@ struct DownloadsView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
     @State private var confirmsRemoveAll = false
+    /// An album or playlist whose files are about to be deleted.
+    @State private var removing: DownloadedCollection?
 
     private var context: PlayContext {
         PlayContext(kind: .queue, id: nil, name: "Downloads")
@@ -57,8 +59,9 @@ struct DownloadsView: View {
                         NavigationLink(value: route(for: collection)) {
                             collectionRow(collection)
                         }
-                        .swipeActions {
-                            Button("Remove", role: .destructive) { downloads.remove(collectionID: collection.id) }
+                        // No full swipe: removing deletes every file, so it asks first.
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("Remove", role: .destructive) { removing = collection }
                         }
                     }
                 }
@@ -109,6 +112,16 @@ struct DownloadsView: View {
                     }
                 }
             }
+        }
+        .confirmationDialog(
+            "Remove the download of \(removing?.name ?? "this")?",
+            isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            titleVisibility: .visible,
+            presenting: removing
+        ) { collection in
+            Button("Remove download", role: .destructive) { downloads.remove(collectionID: collection.id) }
+        } message: { _ in
+            Text("Tracks also downloaded on their own or with another album or playlist stay.")
         }
         .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveAll, titleVisibility: .visible) {
             Button("Remove \(ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))", role: .destructive) {

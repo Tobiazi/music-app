@@ -109,7 +109,7 @@ enum VideoClips {
         }
         var data = Data()
         for url in picked {
-            let (bytes, response) = try await URLSession.shared.data(from: url)
+            let (bytes, response) = try await URLSession.uncached.data(from: url)
             guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { throw Failure.badStream("segment download failed") }
             data.append(bytes)
         }
@@ -128,7 +128,7 @@ enum VideoClips {
 
     /// The variant of a master playlist closest to 720 pixels tall.
     static func variantPlaylist(in master: URL) async throws -> URL {
-        let (data, _) = try await URLSession.shared.data(from: master)
+        let (data, _) = try await URLSession.uncached.data(from: master)
         let text = String(decoding: data, as: UTF8.self)
         let variants = parseVariants(text, base: master)
         guard !variants.isEmpty else { return master }
@@ -156,7 +156,7 @@ enum VideoClips {
     }
 
     static func segments(in variant: URL) async throws -> [Segment] {
-        let (data, _) = try await URLSession.shared.data(from: variant)
+        let (data, _) = try await URLSession.uncached.data(from: variant)
         return parseSegments(String(decoding: data, as: UTF8.self), base: variant)
     }
 

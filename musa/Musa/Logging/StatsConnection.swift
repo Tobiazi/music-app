@@ -25,6 +25,8 @@ final class StatsConnection {
         didSet {
             UserDefaults.standard.set(homeAddress, forKey: Keys.home)
             NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
+            // A changed address is used now, even while the old one answers.
+            if homeAddress != oldValue { activeBase = nil }
         }
     }
 
@@ -32,6 +34,7 @@ final class StatsConnection {
         didSet {
             UserDefaults.standard.set(remoteAddress, forKey: Keys.remote)
             NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
+            if remoteAddress != oldValue { activeBase = nil }
         }
     }
 
@@ -97,7 +100,10 @@ final class StatsConnection {
             guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else { continue }
             if !query.isEmpty { components.queryItems = query }
             guard let url = components.url else { continue }
-            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout ?? (base == activeBase ? 8 : 4))
+            // A long wait only for the address that answered last: away from
+            // home, the home address would otherwise hold every send for it.
+            let wait = base == activeBase ? (timeout ?? 8) : min(timeout ?? 4, 8)
+            var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: wait)
             request.httpMethod = method
             if method != "GET" {
                 request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -110,7 +116,7 @@ final class StatsConnection {
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await URLSession.shared.data(for: request)
+                (data, response) = try await URLSession.uncached.data(for: request)
             } catch {
                 lastError = error
                 continue

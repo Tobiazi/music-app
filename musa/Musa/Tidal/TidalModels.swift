@@ -237,19 +237,26 @@ struct Lyrics {
         lines = Lyrics.parse(lrc ?? "")
     }
 
-    /// Reads LRC lines such as "[01:02.35] text". Lines without a time are skipped.
+    /// Reads LRC lines such as "[01:02.35] text". A line with several times,
+    /// such as "[00:10.00][00:50.00] text", is shown at each of them. Lines
+    /// without a time are skipped. Ids are positions in the sorted result.
     static func parse(_ lrc: String) -> [Line] {
-        var lines: [Line] = []
+        var found: [(time: Double, text: String)] = []
         for raw in lrc.split(whereSeparator: \.isNewline) {
-            let line = String(raw)
-            guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
-            let stamp = line[line.index(after: line.startIndex)..<close]
-            let parts = stamp.split(separator: ":")
-            guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]) else { continue }
-            let text = line[line.index(after: close)...].trimmingCharacters(in: .whitespaces)
-            lines.append(Line(id: lines.count, time: minutes * 60 + seconds, text: text))
+            var rest = Substring(raw)
+            var times: [Double] = []
+            while rest.hasPrefix("["), let close = rest.firstIndex(of: "]") {
+                let parts = rest[rest.index(after: rest.startIndex)..<close].split(separator: ":")
+                guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]) else { break }
+                times.append(minutes * 60 + seconds)
+                rest = rest[rest.index(after: close)...]
+            }
+            let text = rest.trimmingCharacters(in: .whitespaces)
+            for time in times { found.append((time, text)) }
         }
-        return lines.sorted { $0.time < $1.time }
+        // Sorted by time, keeping file order for lines with the same time.
+        let sorted = found.enumerated().sorted { ($0.element.time, $0.offset) < ($1.element.time, $1.offset) }
+        return sorted.enumerated().map { Line(id: $0.offset, time: $0.element.element.time, text: $0.element.element.text) }
     }
 
     /// The index of the line that is current at the given time.

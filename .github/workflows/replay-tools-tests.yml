@@ -1,0 +1,29 @@
+name: Replay tools tests
+
+# The scripts that scrub, prepare and serve a recorded session for the UI
+# replay. The scrub decides what reaches GitHub, so it's checked on every change.
+on:
+  push:
+    paths:
+      - "musa/uitest/**"
+      - ".github/workflows/replay-tools-tests.yml"
+  pull_request:
+    paths:
+      - "musa/uitest/**"
+      - ".github/workflows/replay-tools-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.4.1
+
+      - name: Run tests
+        run: uv run --with pytest --with flask pytest musa/uitest -q

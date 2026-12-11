@@ -631,6 +631,9 @@ final class PagedLoader<Item> {
 
     @ObservationIgnored private var cursor: String?
     @ObservationIgnored private let fetch: Fetch
+    /// Set while the list is searched or sorted on the phone, which needs
+    /// every page. A reload then loads them all again, not just the first.
+    @ObservationIgnored var wantsAll = false
 
     init(fetch: @escaping Fetch) {
         self.fetch = fetch
@@ -671,6 +674,7 @@ final class PagedLoader<Item> {
             if !Self.isCancellation(error) { self.error = error.localizedDescription }
         }
         isLoading = false
+        if wantsAll, error == nil { await loadAll(catalog) }
     }
 
     func loadMore(_ catalog: TidalCatalog) async {

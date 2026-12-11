@@ -9,52 +9,67 @@ struct MusaWidgets: WidgetBundle {
     }
 }
 
+private extension ActivityViewContext<LyricsActivityAttributes> {
+    /// The state, without anything that moves on its own once Musa has
+    /// stopped updating the card, as after it was closed.
+    var shown: LyricsActivityAttributes.ContentState {
+        guard isStale else { return state }
+        var state = state
+        state.isPlaying = false
+        state.lineStart = nil
+        state.lineEnd = nil
+        state.songStart = nil
+        state.songEnd = nil
+        return state
+    }
+}
+
 /// The line being sung, on the lock screen and in the Dynamic Island.
 struct LyricsLiveActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: LyricsActivityAttributes.self) { context in
-            LockScreenLyrics(state: context.state)
+            LockScreenLyrics(state: context.shown)
                 .activityBackgroundTint(Color.black.opacity(0.45))
                 .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Cover(base64: context.state.cover, size: 44)
+                    Cover(base64: context.shown.cover, size: 44)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    Image(systemName: context.state.isPlaying ? "waveform" : "pause.fill")
+                    Image(systemName: context.shown.isPlaying ? "waveform" : "pause.fill")
                         .font(.title3)
                         .foregroundStyle(.secondary)
-                        .symbolEffect(.variableColor.iterative, isActive: context.state.isPlaying)
+                        .symbolEffect(.variableColor.iterative, isActive: context.shown.isPlaying)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(spacing: 1) {
-                        Text(context.state.title).font(.caption.weight(.semibold)).lineLimit(1)
-                        Text(context.state.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(context.shown.title).font(.caption.weight(.semibold)).lineLimit(1)
+                        Text(context.shown.artist).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 3) {
-                        SungLine(state: context.state, font: .headline)
-                            .lyricTransition(context.state.transition, id: context.state.line)
-                        if let next = context.state.next {
+                        SungLine(state: context.shown, font: .headline)
+                            .lyricTransition(context.shown.transition, id: context.shown.line)
+                        if let next = context.shown.next {
                             Text(next).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
-                                .lyricTransition(context.state.transition, id: next)
+                                .lyricTransition(context.shown.transition, id: next)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .clipped()
                 }
             } compactLeading: {
-                Cover(base64: context.state.cover, size: 22)
+                Cover(base64: context.shown.cover, size: 22)
             } compactTrailing: {
-                Text(context.state.line ?? "♪")
+                Text(context.shown.line ?? "♪")
                     .font(.caption2.weight(.semibold))
                     .lineLimit(1)
-                    .contentTransition(context.state.transition == .cut ? .identity : .opacity)
+                    .contentTransition(context.shown.transition == .cut ? .identity : .opacity)
                     .frame(maxWidth: 64)
             } minimal: {
-                Cover(base64: context.state.cover, size: 22)
+                Cover(base64: context.shown.cover, size: 22)
             }
         }
     }

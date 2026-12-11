@@ -18,8 +18,18 @@ on:
 permissions:
   contents: read
 
+# Two publishes at once would each rewrite the SideStore source.
+concurrency:
+  group: musa-publish
+  cancel-in-progress: false
+
 jobs:
+  test:
+    uses: ./.github/workflows/musa-tests.yml
+
   build:
+    # Nothing is built or published while the tests fail.
+    needs: test
     runs-on: macos-latest
     timeout-minutes: 40
     steps:
@@ -36,7 +46,7 @@ jobs:
 
       - name: Select newest stable Xcode
         run: |
-          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 

@@ -71,6 +71,8 @@ final class DownloadLyricClips {
         var jobs: [Job] = []
         var withoutLyrics = 0
         for (index, track) in tracks.enumerated() {
+            // Settings changed: the next round uses them.
+            if runAgain { return }
             status.downloadsMaking = "Getting lyrics, \(index + 1) of \(tracks.count)"
             guard let lyrics = await lyrics(of: track) else {
                 withoutLyrics += 1
@@ -94,6 +96,11 @@ final class DownloadLyricClips {
                 for chunk in 0..<timeline.chunkCount {
                     let id = LockScreenArt.chunkID(timeline, chunk, hasLook: true, options: options)
                     if await LockArtStore.shared.has(id) { continue }
+                    // Settings changed: parts in the old ones would be thrown away.
+                    if runAgain {
+                        status.downloadsMaking = nil
+                        return
+                    }
                     guard await waitForTurn() else {
                         status.downloadsMaking = nil
                         return

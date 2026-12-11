@@ -24,6 +24,8 @@ export GIT_SSH_COMMAND="ssh -i $KEY_DIR/key -o IdentitiesOnly=yes -o StrictHostK
 WORK=$(mktemp -d)
 git clone --depth 1 git@github.com:Tobiazi/musa-releases.git "$WORK/rel"
 cd "$WORK/rel"
+# The push below replaces main, so only if nobody published meanwhile.
+CLONED=$(git rev-parse HEAD)
 
 mkdir -p ipa
 cp "$IPA" "ipa/$NAME"
@@ -40,5 +42,5 @@ git config user.email "musa-ci@users.noreply.github.com"
 git checkout -q --orphan publish
 git add -A
 git commit -q -m "Musa $VERSION (build $BUILD)"
-git push -q -f origin publish:main
+git push -q --force-with-lease="main:$CLONED" origin publish:main
 echo "Published $NAME. Source: $RAW/source.json"

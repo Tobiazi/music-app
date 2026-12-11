@@ -7,16 +7,36 @@ import Security
 enum Keychain {
     private static let service = "musa"
 
+    /// Updates the item in place, so a failed write never leaves it deleted.
     static func save(_ data: Data, account: String) {
-        delete(account: account)
-        let item: [String: Any] = [
+        let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+        ]
+        let changes: [String: Any] = [
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
             kSecValueData as String: data,
         ]
-        SecItemAdd(item as CFDictionary, nil)
+        var status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        if status == errSecItemNotFound {
+            status = SecItemAdd(query.merging(changes) { $1 } as CFDictionary, nil)
+        }
+        if status != errSecSuccess {
+            AppLog.error(.tidal, "Couldn't save the login in the Keychain (error \(status))")
+        }
+    }
+
+    /// True when the Keychain can't be read yet, because the phone hasn't
+    /// been unlocked since it started.
+    static func isLocked(account: String) -> Bool {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: false,
+        ]
+        return SecItemCopyMatching(query as CFDictionary, nil) == errSecInteractionNotAllowed
     }
 
     static func load(account: String) -> Data? {

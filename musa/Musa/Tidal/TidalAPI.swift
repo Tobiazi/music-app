@@ -134,8 +134,29 @@ enum TidalAPI {
         )
     }
 
-    /// GETs a v2 path and returns the JSON object. Retries once when Tidal
-    /// answers 429 (rate limited).
+    /// Called with a token Tidal refused with 401, so the next request
+    /// fetches a new one. Tidal can revoke a token before it expires.
+    static var tokenRefused: (@Sendable (String) -> Void)?
+
+    /// Sends a request, waiting and trying again up to twice when Tidal
+    /// answers 429 (rate limited), for as long as Retry-After says.
+    private static func perform(_ request: URLRequest, token: String) async throws -> (Data, Int) {
+        var attempt = 0
+        while true {
+            attempt += 1
+            let (data, response) = try await URLSession.uncached.loggedData(for: request)
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
+            if status == 429, attempt < 3 {
+                let asked = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 0
+                try await Task.sleep(for: .seconds(min(max(asked, Double(attempt)), 30)))
+                continue
+            }
+            if status == 401 { tokenRefused?(token) }
+            return (data, status)
+        }
+    }
+
     /// A write request (POST, PATCH or DELETE) with an optional JSON:API body.
     /// Returns the response JSON, or an empty object for an empty response.
     @discardableResult
@@ -162,39 +183,29 @@ enum TidalAPI {
             request.setValue("application/vnd.api+json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, status) = try await perform(request, token: token)
         guard (200..<300).contains(status) else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
         if data.isEmpty { return [:] }
         return (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
+    /// GETs a v2 path and returns the JSON object.
     static func get(_ path: String, token: String, query: [(String, String)]) async throws -> [String: Any] {
         var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false)!
         components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
         // URLComponents leaves "+" as is, and servers read it as a space.
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
-        // The image cache is URLCache.shared, so API answers skip it. Saved
-        // track lists are in DiskCache instead.
+        // Saved track lists are in DiskCache, not URLCache.
         var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/vnd.api+json", forHTTPHeaderField: "Accept")
 
-        var attempt = 0
-        while true {
-            attempt += 1
-            let (data, response) = try await URLSession.shared.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if status == 429, attempt < 3 {
-                try await Task.sleep(for: .seconds(Double(attempt)))
-                continue
-            }
-            guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
-            guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                throw TidalError.unexpected("Tidal returned something other than a JSON object.")
-            }
-            return json
+        let (data, status) = try await perform(request, token: token)
+        guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw TidalError.unexpected("Tidal returned something other than a JSON object.")
         }
+        return json
     }
 
     /// GETs a path on the older api.tidal.com/v1, which still has data that
@@ -204,8 +215,7 @@ enum TidalAPI {
         components.queryItems = query.map { URLQueryItem(name: $0.0, value: $0.1) }
         var request = URLRequest(url: components.url!, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        let (data, status) = try await perform(request, token: token)
         guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw TidalError.unexpected("Tidal returned something other than a JSON object.")

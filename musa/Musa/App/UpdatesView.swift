@@ -34,7 +34,8 @@ final class UpdatesStore {
         seenIDs = Set(UserDefaults.standard.stringArray(forKey: Self.seenKey) ?? [])
         if let saved = DiskCache.load(Saved.self, key: Self.cacheKey) {
             releases = saved.releases
-            lastChecked = saved.checked
+            // A partial check was saved without a time, so it runs again.
+            lastChecked = saved.checked == .distantPast ? nil : saved.checked
         }
         unseenCount = releases.filter { !seenIDs.contains($0.id) }.count
     }
@@ -49,7 +50,17 @@ final class UpdatesStore {
         await refresh()
     }
 
+    /// Runs on its own task, so leaving Home doesn't cut a check short and
+    /// save only the artists it got to.
     func refresh() async {
+        await Task { await check() }.value
+    }
+
+    /// True when the last check reached every artist, so ids missing from
+    /// the list really left the window.
+    @ObservationIgnored private var lastCheckComplete = false
+
+    private func check() async {
         guard !isLoading else { return }
         isLoading = true
         error = nil
@@ -82,14 +93,23 @@ final class UpdatesStore {
                 error = "Couldn't reach Tidal. Pull down to try again."
                 return
             }
-            let firstCheck = lastChecked == nil
+            // Never seen anything: a first launch, not a cleared cache.
+            let firstCheck = UserDefaults.standard.object(forKey: Self.seenKey) == nil
+            lastCheckComplete = failures == 0
+            if failures > 0 {
+                // Artists that failed keep their releases from before, and
+                // the check runs again next time Home shows.
+                for old in releases where found[old.id] == nil && (old.releaseDate ?? "") >= cutoff {
+                    found[old.id] = old
+                }
+            }
             releases = found.values.sorted { ($0.releaseDate ?? "", $0.title) > ($1.releaseDate ?? "", $1.title) }
-            lastChecked = Date()
+            lastChecked = failures == 0 ? Date() : nil
             // On the first check everything counts as seen, so the bell
             // doesn't start with a pile of old releases.
             if firstCheck { markAllSeen() }
             unseenCount = releases.filter { !seenIDs.contains($0.id) }.count
-            DiskCache.save(Saved(releases: releases, checked: lastChecked ?? Date()), key: Self.cacheKey)
+            DiskCache.save(Saved(releases: releases, checked: lastChecked ?? .distantPast), key: Self.cacheKey)
         } catch {
             if !PagedLoader<Album>.isCancellation(error) { self.error = error.localizedDescription }
         }
@@ -97,8 +117,9 @@ final class UpdatesStore {
 
     func markAllSeen() {
         seenIDs.formUnion(releases.map(\.id))
-        // Ids of releases that left the window aren't needed anymore.
-        seenIDs.formIntersection(releases.map(\.id))
+        // Ids of releases that left the window aren't needed anymore. After
+        // a partial check, a missing id may only be from an artist that failed.
+        if lastCheckComplete { seenIDs.formIntersection(releases.map(\.id)) }
         UserDefaults.standard.set(Array(seenIDs), forKey: Self.seenKey)
         unseenCount = 0
     }

@@ -87,6 +87,8 @@ final class MusaPlayer {
     /// twice, by its status and by a notification, and the second mustn't
     /// end the track the first is loading again.
     @ObservationIgnored private var recoveringItemID: ObjectIdentifier?
+    /// Where the user moved to while the current track's stream was loaded again.
+    @ObservationIgnored private var reloadPosition: Double?
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var seekStarted = Date.distantPast
     @ObservationIgnored private var userPaused = false
@@ -128,11 +130,13 @@ final class MusaPlayer {
         }
         var start = startAt
         if let startAt, tracks.indices.contains(startAt) {
-            guard let found = playable.firstIndex(where: { $0.id == tracks[startAt].id }) else {
+            guard !playableNow([tracks[startAt]]).isEmpty else {
                 errorMessage = "You're offline, and \(tracks[startAt].title) isn't downloaded."
                 return
             }
-            start = found
+            // Counted by position, so a track that is in the list twice
+            // starts at the copy that was picked.
+            start = playableNow(Array(tracks[..<startAt])).count
         }
         autoplayTask?.cancel()
         autoplayTask = nil
@@ -186,6 +190,7 @@ final class MusaPlayer {
         if isLoading {
             loadTask?.cancel()
             isLoading = false
+            recoveringItemID = nil
             resumePosition = elapsed
         }
         isPlaying = false
@@ -350,6 +355,16 @@ final class MusaPlayer {
         events.send(.seeked(playID: session.playID, from: from, to: seconds, wasPlaying: wasPlaying, at: Date()))
         elapsed = seconds
         session.lastPosition = seconds
+        if item.status != .readyToPlay {
+            // AVFoundation refuses a seek with a completion handler before the
+            // item is ready. A loading item seeks when it's ready, and a
+            // failed one being loaded again starts from here.
+            prepared[session.itemID]?.pendingSeek = seconds
+            if isLoading { reloadPosition = seconds }
+            updateNowPlaying()
+            savePosition()
+            return
+        }
         isSeeking = true
         let started = Date()
         seekStarted = started
@@ -451,6 +466,10 @@ final class MusaPlayer {
            let next = prepared[ObjectIdentifier(items[1])],
            next.entry.id == target.id,
            next.stream.age < Self.maxPreparedAge {
+            // A reload or an Autoplay wait for the track before is over.
+            loadTask?.cancel()
+            isLoading = false
+            recoveringItemID = nil
             userPaused = false
             activateAudioSession()
             player.advanceToNextItem()
@@ -532,12 +551,15 @@ final class MusaPlayer {
         loadTask?.cancel()
         isLoading = true
         isPlaying = autoPlay
+        reloadPosition = nil
         loadTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let stream = try await self.fetchStream(for: entry.track)
                 guard !Task.isCancelled, self.session === session else { return }
-                let item = self.makeItem(entry: entry, stream: stream, startPosition: position)
+                let start = self.reloadPosition ?? position
+                self.reloadPosition = nil
+                let item = self.makeItem(entry: entry, stream: stream, startPosition: start)
                 let old = self.player.currentItem
                 session.itemID = ObjectIdentifier(item.item)
                 session.stream = stream
@@ -690,6 +712,12 @@ final class MusaPlayer {
         failedPrefetchEntryID = nil
         stream = item.stream
         duration = item.entry.track.duration
+        // An item prepared ahead was ready before it became current, so its
+        // own length is known already.
+        if item.item.status == .readyToPlay {
+            let seconds = item.item.duration.seconds
+            if seconds.isFinite, seconds > 0 { duration = seconds }
+        }
         elapsed = startPosition
         outputRoute = .current
 
@@ -890,6 +918,11 @@ final class MusaPlayer {
                 self?.cancelCrossfade()
                 return
             }
+            // A tail item that is still loading can't seek yet.
+            guard tail.currentItem?.status == .readyToPlay else {
+                self?.cancelCrossfade()
+                return
+            }
             let target = CMTime(seconds: position + 0.12, preferredTimescale: 600)
             let lined = await tail.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
             guard let self, !Task.isCancelled, self.tailPlayer === tail else { return }
@@ -1034,9 +1067,17 @@ final class MusaPlayer {
         emptiedOnPurpose = false
         let id = ObjectIdentifier(item)
         guard id != session?.itemID, let next = prepared[id] else { return }
-        // The queue player moved on by itself, so the previous track finished.
         let isReplay = queue.current?.id == next.entry.id
-        endSession(reason: .finished, position: duration)
+        if let session, recoveringItemID == session.itemID || isLoading {
+            // The queue player dropped a failed track that was being loaded again.
+            loadTask?.cancel()
+            isLoading = false
+            recoveringItemID = nil
+            endSession(reason: .error, position: currentPosition(), errorMessage: "The stream stopped")
+        } else {
+            // The queue player moved on by itself, so the previous track finished.
+            endSession(reason: .finished, position: duration)
+        }
         if let index = queue.index(of: next.entry.id) {
             queue.setCurrent(index)
         }
@@ -1167,7 +1208,8 @@ final class MusaPlayer {
             let added = await task.value
             guard let self, self.queue.current?.id == seed else { return }
             self.isLoading = false
-            if added, let next = self.queue.nextIndex(automatic: false) {
+            // A track the user queued during the wait plays too.
+            if let next = self.queue.nextIndex(automatic: false), next != self.queue.currentIndex {
                 self.queue.setCurrent(next)
                 self.loadCurrent(at: 0, autoPlay: autoPlay && !self.userPaused)
             } else {
@@ -1213,6 +1255,32 @@ final class MusaPlayer {
         }
         defaults.set(session == nil ? resumePosition : currentPosition(), forKey: Self.positionKey)
         defaults.set(entry.id.uuidString, forKey: Self.positionEntryKey)
+        sendCheckpoint()
+    }
+
+    @ObservationIgnored private var checkpointAt = Date.distantPast
+
+    /// Tells the recorders where the open play stands: when paused, and
+    /// every half minute while playing. A play that Musa never ended, as
+    /// when iOS closed it in the background, is then still counted.
+    private func sendCheckpoint() {
+        guard let session, session.firstAudioAt != nil else { return }
+        let now = Date()
+        guard !isPlaying || now.timeIntervalSince(checkpointAt) >= 30 else { return }
+        checkpointAt = now
+        let listened = session.listened + (session.playingSince.map { now.timeIntervalSince($0) } ?? 0)
+        let paused = session.paused + (session.pausedSince.map { now.timeIntervalSince($0) } ?? 0)
+        events.send(.checkpoint(PlaybackEnd(
+            playID: session.playID,
+            track: session.entry.track,
+            reason: .stopped,
+            endPosition: currentPosition(),
+            listenedSeconds: listened,
+            pausedSeconds: paused,
+            firstAudioAt: session.firstAudioAt,
+            endedAt: now,
+            errorMessage: nil
+        )))
     }
 
     /// Puts back the queue of the last launch, paused where it was.
@@ -1377,6 +1445,8 @@ final class MusaPlayer {
     private func loadArtwork(for track: Track) {
         guard artworkTrackID != track.id else { return }
         artworkTrackID = track.id
+        stillTask?.cancel()
+        lyricAnimation = .none
         artwork = nil
         lyricLook = nil
         lyricArtwork = nil

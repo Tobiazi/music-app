@@ -550,7 +550,7 @@ private struct SleepBadge: View {
 private struct StatusLine: View {
     @Environment(MusaPlayer.self) private var player
 
-    /// Always two lines high, empty or not, so a message appearing or going
+    /// Always one line high, empty or not, so a message appearing or going
     /// away doesn't move the rest of Now Playing.
     var body: some View {
         let (message, color) = status

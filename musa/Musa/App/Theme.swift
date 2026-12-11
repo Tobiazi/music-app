@@ -118,6 +118,9 @@ final class ArtworkColors {
     @ObservationIgnored private var pending: [URL: UIColor] = [:]
     @ObservationIgnored private var loading: Set<URL> = []
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// Cover URLs in the order their colours came in, oldest first, so the
+    /// newest are the ones kept.
+    @ObservationIgnored private var order: [URL] = []
 
     private static let cacheKey = "artwork-colours"
     private static let limit = 1500
@@ -132,6 +135,7 @@ final class ArtworkColors {
             for (key, rgb) in saved.colors where rgb.count == 3 {
                 if let url = URL(string: key) {
                     colors[url] = UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+                    order.append(url)
                 }
             }
         }
@@ -161,6 +165,14 @@ final class ArtworkColors {
             try? await Task.sleep(for: .milliseconds(150))
             guard let self else { return }
             self.colors.merge(self.pending) { _, new in new }
+            let added = Set(self.pending.keys)
+            self.order.removeAll { added.contains($0) }
+            self.order += added
+            // Only the newest colours stay, in memory as on disk.
+            if self.order.count > Self.limit {
+                for old in self.order.prefix(self.order.count - Self.limit) { self.colors[old] = nil }
+                self.order.removeFirst(self.order.count - Self.limit)
+            }
             self.pending = [:]
             self.scheduleSave()
         }
@@ -173,7 +185,8 @@ final class ArtworkColors {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
             var saved: [String: [Double]] = [:]
-            for (url, color) in self.colors.prefix(Self.limit) {
+            for url in self.order {
+                guard let color = self.colors[url] else { continue }
                 var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
                 color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
                 saved[url.absoluteString] = [Double(red), Double(green), Double(blue)]
@@ -294,6 +307,8 @@ struct DetailActions<MenuItems: View>: View {
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: .circle)
                 .accessibilityLabel("Shuffle")
+                .disabled(isDisabled)
+                .opacity(isDisabled ? 0.6 : 1)
 
                 Button(action: play) {
                     Label("Play", systemImage: "play.fill")
@@ -304,6 +319,8 @@ struct DetailActions<MenuItems: View>: View {
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.tint(Color.white.opacity(0.10)).interactive(), in: .capsule)
+                .disabled(isDisabled)
+                .opacity(isDisabled ? 0.6 : 1)
 
                 Menu {
                     menuItems
@@ -319,8 +336,8 @@ struct DetailActions<MenuItems: View>: View {
                 .accessibilityLabel("More")
             }
         }
-        .disabled(isDisabled)
-        .opacity(isDisabled ? 0.6 : 1)
+        // The menu stays usable on an empty list, such as a new playlist
+        // that can still be edited, shared or deleted.
     }
 }
 

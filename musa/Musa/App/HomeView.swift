@@ -195,6 +195,7 @@ struct HomeView: View {
         } else if dailyMixes.isEmpty, madeForYou.isEmpty, albums.isEmpty, playlists.isEmpty, artists.isEmpty {
             error = "Couldn't load Home from Tidal. Check the connection and try again."
         }
-        hasLoaded = true
+        // A load cut short by opening a page runs again on return.
+        if !Task.isCancelled { hasLoaded = true }
     }
 }

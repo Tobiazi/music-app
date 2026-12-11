@@ -12,6 +12,9 @@ names that are still listed, one per line.
 import argparse
 import json
 import os
+import plistlib
+import sys
+import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -39,7 +42,8 @@ def main():
     parser.add_argument("--build", required=True)
     parser.add_argument("--ipa", type=Path, required=True)
     parser.add_argument("--download-url", required=True)
-    parser.add_argument("--min-os", default="26.0")
+    # Read from the IPA when left out, so it can't drift from project.yml.
+    parser.add_argument("--min-os")
     parser.add_argument("--notes", default="")
     parser.add_argument("--keep", type=int, default=3)
     args = parser.parse_args()
@@ -68,6 +72,16 @@ def main():
         app.update(json.loads(json.dumps(APP_TEMPLATE)))
         app["versions"] = versions
 
+    info = ipa_info(args.ipa)
+    # What the app asks permission for, as AltStore-style clients compare it.
+    app["appPermissions"]["privacy"] = {k: v for k, v in info.items() if k.endswith("UsageDescription")}
+
+    # A rerun of an old workflow run keeps its old build number. Listing it
+    # first would offer the older build as the update.
+    builds = [int(v["buildVersion"]) for v in app["versions"] if str(v.get("buildVersion", "")).isdigit()]
+    if builds and int(args.build) < max(builds):
+        sys.exit(f"Build {args.build} is older than build {max(builds)}, which is already published.")
+
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     entry = {
         "version": args.version,
@@ -76,10 +90,11 @@ def main():
         "localizedDescription": args.notes or f"Musa {args.version} (build {args.build})",
         "downloadURL": args.download_url,
         "size": os.path.getsize(args.ipa),
-        "minOSVersion": args.min_os,
+        "minOSVersion": args.min_os or info.get("MinimumOSVersion", "26.0"),
     }
     versions = [v for v in app["versions"] if not (v["version"] == entry["version"] and v["buildVersion"] == entry["buildVersion"])]
-    app["versions"] = [entry, *versions][: args.keep]
+    newest_first = sorted([entry, *versions], key=lambda v: int(v["buildVersion"]) if str(v["buildVersion"]).isdigit() else 0, reverse=True)
+    app["versions"] = newest_first[: args.keep]
 
     # Older AltStore-based clients read these app-level fields instead of `versions`.
     newest = app["versions"][0]
@@ -92,6 +107,14 @@ def main():
     args.source.write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n")
     for v in app["versions"]:
         print(v["downloadURL"].rsplit("/", 1)[-1])
+
+
+def ipa_info(ipa):
+    """The app's Info.plist inside the IPA."""
+    with zipfile.ZipFile(ipa) as archive:
+        name = next((n for n in archive.namelist()
+                     if n.startswith("Payload/") and n.count("/") == 2 and n.endswith(".app/Info.plist")), None)
+        return plistlib.loads(archive.read(name)) if name else {}
 
 
 if __name__ == "__main__":

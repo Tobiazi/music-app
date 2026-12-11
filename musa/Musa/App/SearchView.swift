@@ -365,7 +365,8 @@ struct SearchView: View {
         isSearching = true
         do {
             let found = try await catalog.searchTopHits(text)
-            guard !Task.isCancelled else { return }
+            // A Retry for text that has since changed mustn't replace newer hits.
+            guard !Task.isCancelled, text == trimmedQuery else { return }
             hits = found
             hitsQuery = text
             error = nil
@@ -374,7 +375,7 @@ struct SearchView: View {
                 self.error = error.localizedDescription
             }
         }
-        if !Task.isCancelled { isSearching = false }
+        if !Task.isCancelled, text == trimmedQuery { isSearching = false }
     }
 
     private func loadResults(_ text: String) async {

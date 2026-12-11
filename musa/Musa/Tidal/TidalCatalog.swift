@@ -92,7 +92,7 @@ final class TidalCatalog {
     func allFollowedArtists() async throws -> [ArtistRef] {
         var artists: [ArtistRef] = []
         var cursor: String?
-        for _ in 0..<50 {
+        for _ in 0..<200 {
             let document = try await get("userCollectionArtists/me/relationships/items", [("include", "items")], cursor: cursor)
             artists += document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource)?.ref }
             guard let next = document.nextCursor else { break }
@@ -115,7 +115,7 @@ final class TidalCatalog {
     func ownPlaylistIDs() async throws -> Set<String> {
         var ids = Set<String>()
         var cursor: String?
-        for _ in 0..<20 {
+        for _ in 0..<100 {
             let document = try await get("playlists", [("filter[owners.id]", "me")], cursor: cursor)
             for resource in document.primary {
                 if let id = resource["id"] as? String { ids.insert(id) }
@@ -262,7 +262,7 @@ final class TidalCatalog {
     func credits(trackID: String) async throws -> [Credit] {
         var credits: [Credit] = []
         var cursor: String?
-        for _ in 0..<10 {
+        for _ in 0..<50 {
             let document = try await get("tracks/\(trackID)/relationships/credits", [
                 ("include", "credits,credits.artist"),
             ], cursor: cursor)
@@ -427,7 +427,7 @@ final class TidalCatalog {
     private func collectionIDs(_ collection: String) async throws -> Set<String> {
         var ids = Set<String>()
         var cursor: String?
-        for _ in 0..<200 {
+        for _ in 0..<1000 {
             let document = try await get("\(collection)/me/relationships/items", [], cursor: cursor)
             for resource in document.primary {
                 if let id = resource["id"] as? String { ids.insert(id) }
@@ -500,7 +500,7 @@ final class TidalCatalog {
     func ownPlaylists() async throws -> [Playlist] {
         var playlists: [Playlist] = []
         var cursor: String?
-        for _ in 0..<20 {
+        for _ in 0..<100 {
             let document = try await get("playlists", [("filter[owners.id]", "me"), ("include", "coverArt")], cursor: cursor)
             playlists += document.primary.compactMap { document.playlist($0) }
             guard let next = document.nextCursor else { break }

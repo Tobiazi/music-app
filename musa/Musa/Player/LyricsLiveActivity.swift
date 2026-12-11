@@ -20,13 +20,27 @@ final class LyricsLiveActivity {
     private var starting = false
     /// The newest state not yet sent, and the task sending states one
     /// after another.
-    private var waiting: ActivityContent<LyricsActivityAttributes.ContentState>?
+    private var waiting: (content: ActivityContent<LyricsActivityAttributes.ContentState>, activity: Activity<LyricsActivityAttributes>)?
     private var sending: Task<Void, Never>?
+    /// When the card was started. iOS ends a card 8 hours after its start,
+    /// paused or not, so Musa starts a new one before that while it's open.
+    private var startedAt: Date?
+    /// The line start the karaoke dates were last made for.
+    private var sentLineStart: Double?
 
     init() {
-        // An activity left over from before Musa was closed.
+        // A card left over from before Musa was closed. The first one still
+        // showing is kept, because a new one can't be started while Musa is
+        // in the background, as when iOS opens it for a play command.
+        var kept = false
         for old in Activity<LyricsActivityAttributes>.activities {
-            Task { await old.end(nil, dismissalPolicy: .immediate) }
+            if !kept, old.activityState == .active {
+                kept = true
+                activity = old
+                startedAt = Date()
+            } else {
+                Task { await old.end(nil, dismissalPolicy: .immediate) }
+            }
         }
     }
 
@@ -52,6 +66,8 @@ final class LyricsLiveActivity {
         if coverTrackID != track.id {
             coverTrackID = track.id
             covers = []
+            // A smaller cover was needed for another track's state.
+            smallestFirst = 0
             loadCover(for: track)
         }
         var newState = LyricsActivityAttributes.ContentState(
@@ -62,8 +78,11 @@ final class LyricsLiveActivity {
             let now = Date()
             newState.karaoke = timing.karaoke
             if timing.karaoke != .off, line != nil, let start = timing.lineStart, let end = timing.lineEnd, end > start {
-                newState.lineStart = Self.steady(now.addingTimeInterval(start - timing.elapsed), state?.lineStart)
-                newState.lineEnd = Self.steady(now.addingTimeInterval(end - timing.elapsed), state?.lineEnd)
+                // Dates of the line before are no base for a new line's.
+                let sameLine = sentLineStart == start
+                sentLineStart = start
+                newState.lineStart = Self.steady(now.addingTimeInterval(start - timing.elapsed), sameLine ? state?.lineStart : nil)
+                newState.lineEnd = Self.steady(now.addingTimeInterval(end - timing.elapsed), sameLine ? state?.lineEnd : nil)
             }
             if timing.showsProgress, timing.duration > 0 {
                 newState.songStart = Self.steady(now.addingTimeInterval(-timing.elapsed), state?.songStart)
@@ -79,13 +98,31 @@ final class LyricsLiveActivity {
             let cover = newState.cover.map { "\($0.count * 3 / 4) B cover" } ?? "no cover"
             LockArtLog.note("Live Activity state: \(size) B with \(cover)")
         }
-        let content = ActivityContent(state: newState, staleDate: nil)
-        if let activity, activity.activityState == .active {
+        // If Musa stops updating, as when it is closed, the card shows as
+        // stopped once the song should have ended.
+        var staleDate: Date?
+        if let timing, isPlaying, timing.duration > 0 {
+            staleDate = Date().addingTimeInterval(timing.duration - timing.elapsed + 30)
+        }
+        let content = ActivityContent(state: newState, staleDate: staleDate)
+        let isOpen = UIApplication.shared.applicationState == .active
+        if let activity, activity.activityState == .active,
+           !(isOpen && startedAt.map { Date().timeIntervalSince($0) > 7 * 3600 } ?? false) {
             send(content, to: activity)
-        } else if isPlaying, !starting {
+        } else if isPlaying || isOpen, !starting {
+            // iOS only lets Musa start a card while it's open, so one is
+            // started then even when paused, ready for play on the lock screen.
             starting = true
             do {
+                // An ended or dismissed card stays on the lock screen for
+                // hours with its last line unless it's removed.
+                if let old = activity {
+                    Task { await old.end(nil, dismissalPolicy: .immediate) }
+                }
+                activity = nil
+                waiting = nil
                 activity = try Activity.request(attributes: LyricsActivityAttributes(), content: content, pushType: nil)
+                startedAt = Date()
                 lastStartError = nil
                 LockArtLog.note("Live Activity started")
             } catch {
@@ -109,12 +146,14 @@ final class LyricsLiveActivity {
     /// Updates sent side by side could finish in any order, so after
     /// scrubbing an older position could win and the bar ran out of step.
     private func send(_ content: ActivityContent<LyricsActivityAttributes.ContentState>, to activity: Activity<LyricsActivityAttributes>) {
-        waiting = content
+        // The card goes with the state, so a state never reaches a card
+        // that was replaced while the loop slept.
+        waiting = (content, activity)
         guard sending == nil else { return }
         sending = Task { [weak self] in
-            while let self, let content = self.waiting {
+            while let self, let next = self.waiting {
                 self.waiting = nil
-                await activity.update(content)
+                await next.activity.update(next.content)
                 // Updates close together may be dropped by iOS.
                 try? await Task.sleep(for: .milliseconds(250))
             }
@@ -158,8 +197,10 @@ final class LyricsLiveActivity {
     private func end() {
         state = nil
         waiting = nil
+        sentLineStart = nil
         guard let activity else { return }
         self.activity = nil
+        startedAt = nil
         Task { await activity.end(nil, dismissalPolicy: .immediate) }
     }
 

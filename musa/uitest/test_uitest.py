@@ -196,6 +196,8 @@ def test_stats_come_from_the_recording_then_the_fallback(session, tmp_path):
         other = json.loads(get(f"{base}/api/stats/hours?period=7d")[1])
         assert other == {"from": "fallback", "path": "/api/stats/hours?period=7d"}
         assert json.loads(get(f"{base}/api/plays", method="POST")[1])["from"] == "fallback"
+        week = json.loads(get(f"{base}/api/stats/overview?period=7d")[1])
+        assert week == {"from": "fallback", "path": "/api/stats/overview?period=7d"}
     finally:
         srv.shutdown()
         fallback.shutdown()
@@ -213,9 +215,9 @@ def test_scrub_finds_short_names_and_encoded_emails_and_keeps_clean_binary(tmp_p
     noise = base64.b64encode(bytes(range(128, 256)) * 1000).decode()
     blob = {"kind": "http", "url": "https://api.tidal.com/v1/blob", "bodyBase64": noise}
     source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl.gz"
-    source.write_text("\n".join(json.dumps(e) for e in [me, mix, blob]))
+    source.write_text("\n".join(json.dumps(e) for e in [{"kind": "start"}, me, mix, blob]))
     subprocess.run([sys.executable, str(HERE / "scrub.py"), str(source), str(target)], check=True, capture_output=True)
-    entries = [json.loads(line) for line in gzip.decompress(target.read_bytes()).decode().splitlines()]
+    entries = [json.loads(line) for line in gzip.decompress(target.read_bytes()).decode().splitlines()][1:]
     body = json.loads(entries[1]["body"])
     assert body == {"description": "Mix for Test", "other": "Evanescence"}
     assert "eva.k" not in entries[1]["url"]
@@ -223,3 +225,48 @@ def test_scrub_finds_short_names_and_encoded_emails_and_keeps_clean_binary(tmp_p
     # The check also sees a short name inside a JSON body.
     leftover = {"kind": "http", "url": "x", "body": json.dumps({"d": "Mix for Eva"})}
     assert scrub.found_in(scrub.texts_of(leftover), {"Eva": "Test"}) == {"Eva"}
+
+
+def run_scrub(tmp_path, entries, *extra):
+    source, target = tmp_path / "in.jsonl", tmp_path / "out.jsonl.gz"
+    source.write_text("\n".join(json.dumps(e) for e in entries))
+    result = subprocess.run([sys.executable, str(HERE / "scrub.py"), str(source), str(target), *extra], capture_output=True)
+    text = gzip.decompress(target.read_bytes()).decode() if target.exists() else None
+    return result, text
+
+
+ME = {"kind": "http", "url": "https://openapi.tidal.com/v2/users/me",
+      "body": json.dumps({"data": {"attributes": {"firstName": "Tobiaksen"}}})}
+
+
+def test_scrub_finds_names_in_any_case(tmp_path):
+    mix = {"kind": "http", "url": "https://openapi.tidal.com/v2/playlists/1",
+           "body": json.dumps({"a": "tobiaksen bangers", "b": "TOBIAKSEN mix"})}
+    result, text = run_scrub(tmp_path, [{"kind": "start"}, ME, mix])
+    assert result.returncode == 0, result.stderr
+    assert "obiaksen" not in text.lower()
+
+
+def test_scrub_removes_signed_links_and_the_session_answer(tmp_path):
+    video = {"kind": "http", "url": "https://openapi.tidal.com/v2/videoManifests/9",
+             "body": json.dumps({"href": "https://v.tidal.com/x.m3u8?Policy=a&Signature=b&Key-Pair-Id=c"})}
+    cover = {"kind": "http", "url": "https://openapi.tidal.com/v2/playlists/3",
+             "body": json.dumps({"img": "https://s3.amazonaws.com/c.jpg?X-Amz-Security-Token=t&X-Amz-Signature=s"})}
+    sessions = {"kind": "http", "url": "https://api.tidal.com/v1/sessions", "body": json.dumps({"sessionId": "secret-id"})}
+    result, text = run_scrub(tmp_path, [{"kind": "start"}, ME, video, cover, sessions])
+    assert result.returncode == 0, result.stderr
+    for gone in ("Signature", "X-Amz", "secret-id", "Policy="):
+        assert gone not in text
+    assert "https://s3.amazonaws.com/c.jpg" in text
+
+
+def test_scrub_fails_without_names_or_a_start(tmp_path):
+    result, _ = run_scrub(tmp_path, [{"kind": "start"}, {"kind": "text", "text": "hello"}])
+    assert result.returncode != 0
+    result, _ = run_scrub(tmp_path, [ME, {"kind": "text", "text": "hello"}])
+    assert result.returncode != 0
+    names = tmp_path / "names"
+    names.write_text("Tobiaksen\n")
+    result, text = run_scrub(tmp_path, [{"kind": "start"}, {"kind": "text", "text": "tobiaksen"}], "--names", str(names))
+    assert result.returncode == 0, result.stderr
+    assert "obiaksen" not in text.lower()

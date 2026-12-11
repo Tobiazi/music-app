@@ -160,8 +160,11 @@ struct EditPlaylistView: View {
                             }
                         }
                     }
-                    .onDelete { offsets in Task { await remove(at: offsets) } }
-                    .onMove { source, destination in Task { await move(from: source, to: destination) } }
+                    .onDelete { offsets in remove(at: offsets) }
+                    .onMove { source, destination in move(from: source, to: destination) }
+                    // Each loaded page replaces the list, so edits wait for the last one.
+                    .deleteDisabled(isLoading)
+                    .moveDisabled(isLoading)
                     if isLoading { ProgressView().frame(maxWidth: .infinity) }
                 } header: {
                     Text("\(items.count) tracks")
@@ -211,28 +214,34 @@ struct EditPlaylistView: View {
         isLoading = false
     }
 
-    private func remove(at offsets: IndexSet) async {
+    /// The rows are read at once, before anything can change the list.
+    private func remove(at offsets: IndexSet) {
+        guard !isLoading else { return }
         let removed = offsets.map { items[$0] }
         items.remove(atOffsets: offsets)
-        do {
-            try await catalog.removeItems(removed, fromPlaylist: playlist.id)
-        } catch {
-            self.error = "Tidal didn't remove that: \(error.localizedDescription)"
-            await load()
+        Task {
+            do {
+                try await catalog.removeItems(removed, fromPlaylist: playlist.id)
+            } catch {
+                self.error = "Tidal didn't remove that: \(error.localizedDescription)"
+                await load()
+            }
         }
     }
 
-    private func move(from source: IndexSet, to destination: Int) async {
-        guard let from = source.first else { return }
+    private func move(from source: IndexSet, to destination: Int) {
+        guard !isLoading, let from = source.first else { return }
         let moved = items[from]
         items.move(fromOffsets: source, toOffset: destination)
         guard let newIndex = items.firstIndex(of: moved) else { return }
         let before = newIndex + 1 < items.count ? items[newIndex + 1] : nil
-        do {
-            try await catalog.moveItem(moved, before: before, inPlaylist: playlist.id)
-        } catch {
-            self.error = "Tidal didn't move that: \(error.localizedDescription)"
-            await load()
+        Task {
+            do {
+                try await catalog.moveItem(moved, before: before, inPlaylist: playlist.id)
+            } catch {
+                self.error = "Tidal didn't move that: \(error.localizedDescription)"
+                await load()
+            }
         }
     }
 

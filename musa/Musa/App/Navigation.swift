@@ -248,6 +248,10 @@ enum TidalLink: Equatable {
         }
         // tidal.com/browse/album/123 and tidal.com/album/123/u both occur.
         parts.removeAll { $0 == "browse" }
+        // album/1/track/2 is a track on its album, so the track is played.
+        if let index = parts.firstIndex(where: { $0.lowercased() == "track" }), index + 1 < parts.count {
+            return .track(parts[index + 1])
+        }
         for (index, part) in parts.enumerated() where index + 1 < parts.count {
             let id = parts[index + 1]
             switch part.lowercased() {

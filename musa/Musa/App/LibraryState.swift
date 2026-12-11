@@ -14,6 +14,13 @@ final class LibraryState {
     /// True once the saved albums and playlists have loaded, so lists don't
     /// hide everything before then.
     private(set) var knowsSavedItems = false
+    /// True once the followed artists have loaded.
+    private(set) var knowsFollowedArtists = false
+    /// True once the liked tracks' ids have loaded.
+    private(set) var knowsLikedTracks = false
+    /// When every list last loaded, so they load again after a while:
+    /// items saved in another Tidal app show up then.
+    @ObservationIgnored private var refreshedAt: Date?
     private(set) var ownPlaylists: [Playlist] = []
     /// The Tidal profile and plan, for Settings. Nil until it loads.
     private(set) var account: TidalAccount?
@@ -36,16 +43,34 @@ final class LibraryState {
         async let albums = try? catalog.savedAlbumIDs()
         async let playlists = try? catalog.savedPlaylistIDs()
         // What changed here while the lists loaded stays as it is now.
-        if let found = await followed { followedArtistIDs = kept(Set(found.map(\.id)), \.followedArtistIDs, .follow, since: started) }
+        let foundFollowed = await followed
+        if let found = foundFollowed {
+            followedArtistIDs = kept(Set(found.map(\.id)), \.followedArtistIDs, .follow, since: started)
+            knowsFollowedArtists = true
+        }
         let savedAlbums = await albums
         let savedPlaylists = await playlists
         if let savedAlbums { savedAlbumIDs = kept(savedAlbums, \.savedAlbumIDs, .album, since: started) }
         if let savedPlaylists { savedPlaylistIDs = kept(savedPlaylists, \.savedPlaylistIDs, .playlist, since: started) }
         if savedAlbums != nil, savedPlaylists != nil { knowsSavedItems = true }
-        if let found = await liked { likedIDs = kept(found, \.likedIDs, .like, since: started) }
+        let foundLiked = await liked
+        if let found = foundLiked {
+            likedIDs = kept(found, \.likedIDs, .like, since: started)
+            knowsLikedTracks = true
+        }
         if let found = await own, ownPlaylistsChanged < started { ownPlaylists = found }
         if let found = await account { self.account = found }
         changedAt = changedAt.filter { $0.value >= started || sending[$0.key] != nil }
+        if foundFollowed != nil, savedAlbums != nil, savedPlaylists != nil, foundLiked != nil {
+            refreshedAt = Date()
+        }
+    }
+
+    /// Loads the lists again when they never fully loaded, as after a
+    /// launch without a connection, or loaded over ten minutes ago.
+    func refreshIfStale() async {
+        if let refreshedAt, Date().timeIntervalSince(refreshedAt) < 600 { return }
+        await refresh()
     }
 
     func refreshAccount() async {

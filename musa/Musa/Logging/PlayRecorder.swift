@@ -90,7 +90,7 @@ struct PlayUpload: Codable, Identifiable {
     let repeatMode: String
     let outputRoute: String
     let network: String
-    let reportedToTidal: Bool
+    var reportedToTidal: Bool
     let context: Context
     let events: [Event]
     var track: TrackSnapshot
@@ -151,15 +151,49 @@ final class PlayRecorder {
         return folder.appending(path: "pending-plays.json")
     }()
 
+    /// Open plays as of their last checkpoint, by id.
+    static var openFileURL: URL { fileURL.deletingLastPathComponent().appending(path: "open-plays.json") }
+    @ObservationIgnored private var checkpoints: [String: PlayUpload] = [:]
+
+    /// Renames a file that couldn't be read, so the next save doesn't
+    /// overwrite what is in it.
+    static func setAside(_ url: URL) {
+        let stamp = Int(Date().timeIntervalSince1970)
+        let aside = url.deletingPathExtension().appendingPathExtension("bad-\(stamp).json")
+        try? FileManager.default.moveItem(at: url, to: aside)
+        AppLog.error(.stats, "\(url.lastPathComponent) couldn't be read and was kept as \(aside.lastPathComponent)")
+    }
+
+    private func saveCheckpoints() {
+        if checkpoints.isEmpty {
+            try? FileManager.default.removeItem(at: Self.openFileURL)
+        } else if let data = try? JSONEncoder().encode(checkpoints) {
+            try? data.write(to: Self.openFileURL, options: .atomic)
+        }
+    }
+
     init(events: PlaybackEventHub, settings: AppSettings, connection: StatsConnection, details: TrackDetailsStore) {
         self.settings = settings
         self.connection = connection
         self.details = details
-        if let data = try? Data(contentsOf: Self.fileURL),
-           let stored = try? JSONDecoder().decode([PlayUpload].self, from: data) {
-            pending = stored
-            pendingCount = stored.count
+        if let data = try? Data(contentsOf: Self.fileURL) {
+            if let stored = try? JSONDecoder().decode([PlayUpload].self, from: data) {
+                pending = stored
+            } else {
+                Self.setAside(Self.fileURL)
+            }
         }
+        // Plays still open when Musa was last closed count up to their last
+        // checkpoint. The server keeps one copy per id.
+        if let data = try? Data(contentsOf: Self.openFileURL) {
+            if let stored = try? JSONDecoder().decode([String: PlayUpload].self, from: data) {
+                let known = Set(pending.map(\.id))
+                pending += stored.values.filter { !known.contains($0.id) }.sorted { $0.startedAt < $1.startedAt }
+            }
+            try? FileManager.default.removeItem(at: Self.openFileURL)
+        }
+        pendingCount = pending.count
+        if !pending.isEmpty { save() }
         let stream = events.stream()
         listenTask = Task { [weak self] in
             for await event in stream {
@@ -189,7 +223,16 @@ final class PlayRecorder {
             open[id]?.events.append(.init(t: from, type: "seek", to: to))
         case .bufferingStarted, .bufferingEnded:
             break
+        case let .checkpoint(end):
+            guard let play = open[end.playID], end.firstAudioAt != nil else { return }
+            var upload = makeUpload(play, end)
+            if let found = details.cached(upload.trackID) { upload.track.apply(found) }
+            // Tidal hears of a play only when it ends.
+            upload.reportedToTidal = false
+            checkpoints[upload.id] = upload
+            saveCheckpoints()
         case let .ended(end):
+            if checkpoints.removeValue(forKey: end.playID.uuidString) != nil { saveCheckpoints() }
             guard let play = open.removeValue(forKey: end.playID) else { return }
             // A track that never made a sound, such as one skipped while loading, isn't a play.
             guard end.firstAudioAt != nil else { return }
@@ -206,7 +249,9 @@ final class PlayRecorder {
         let track = start.track
         return PlayUpload(
             id: start.playID.uuidString,
-            startedAt: start.startedAt.timeIntervalSince1970,
+            // When sound first came, not when the track loaded: a track
+            // loaded paused at night and played in the morning counts then.
+            startedAt: (end.firstAudioAt ?? start.startedAt).timeIntervalSince1970,
             endedAt: end.endedAt.timeIntervalSince1970,
             msPlayed: Int((end.listenedSeconds * 1000).rounded()),
             durationMs: Int((track.duration * 1000).rounded()),
@@ -290,6 +335,7 @@ final class PlayRecorder {
                     // It names that play, so leave it out and send the rest.
                     guard let bad = batch.first(where: { message.contains($0.id) }) else { throw StatsError.http(400, message) }
                     pending.removeAll { $0.id == bad.id }
+                    keepRejected(bad, message: message)
                     dropped += 1
                     save()
                     continue
@@ -366,11 +412,36 @@ final class PlayRecorder {
         lastResult = nil
     }
 
+    /// Writes run one after another, off the main thread: months of plays
+    /// waiting for an unreachable server make a big file.
+    private static let writes = DispatchQueue(label: "io.github.tobiazi.musa.plays", qos: .utility)
+
     private func save() {
         pendingCount = pending.count
-        if let data = try? JSONEncoder().encode(pending) {
-            try? data.write(to: Self.fileURL, options: .atomic)
+        let snapshot = pending
+        Self.writes.async {
+            if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.fileURL, options: .atomic)
+            }
         }
+    }
+
+    /// A play musa-stats refused goes to rejected-plays.json with the
+    /// server's reason, so it can be sent again after a server fix.
+    private func keepRejected(_ play: PlayUpload, message: String) {
+        struct Rejected: Codable {
+            let play: PlayUpload
+            let message: String
+        }
+        let url = Self.fileURL.deletingLastPathComponent().appending(path: "rejected-plays.json")
+        Self.writes.async {
+            var kept = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([Rejected].self, from: $0) } ?? []
+            kept.append(Rejected(play: play, message: String(message.prefix(500))))
+            if let data = try? JSONEncoder().encode(kept.suffix(500)) {
+                try? data.write(to: url, options: .atomic)
+            }
+        }
+        AppLog.error(.stats, "musa-stats refused a play of \(play.track.title), kept in rejected-plays.json: \(message.prefix(200))")
     }
 
     private static func quality(for formats: [String]) -> String {

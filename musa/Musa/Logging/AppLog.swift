@@ -65,7 +65,9 @@ enum AppLog {
         let rewrite = written > keep
         if rewrite { written = 0 }
         let snapshot = rewrite ? stored : []
-        lock.unlock()
+        // Queued while still locked, so writes reach the file in the order
+        // the entries were added.
+        defer { lock.unlock() }
         queue.async {
             if rewrite {
                 // Now and then the file starts over with only what's kept.
@@ -95,8 +97,8 @@ enum AppLog {
 
     static func clear() {
         lock.lock()
+        defer { lock.unlock() }
         stored.removeAll()
-        lock.unlock()
         queue.async { try? FileManager.default.removeItem(at: fileURL) }
     }
 
@@ -115,7 +117,15 @@ enum AppLog {
     private static func loadFile() -> [Entry] {
         guard let data = try? Data(contentsOf: fileURL) else { return [] }
         let decoder = JSONDecoder()
-        let entries = data.split(separator: 0x0A).compactMap { try? decoder.decode(Entry.self, from: Data($0)) }
-        return Array(entries.suffix(keep))
+        let lines = data.split(separator: 0x0A)
+        // Only the kept lines are read. A file that grew over several
+        // launches, each too short to start it over, is cut back now.
+        let kept = lines.suffix(keep)
+        if lines.count > keep {
+            var trimmed = Data()
+            for line in kept { trimmed.append(contentsOf: line); trimmed.append(0x0A) }
+            try? trimmed.write(to: fileURL, options: .atomic)
+        }
+        return kept.compactMap { try? decoder.decode(Entry.self, from: Data($0)) }
     }
 }

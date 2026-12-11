@@ -66,9 +66,12 @@ enum ClipWriter {
                 return (file, codec)
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
-                setH264Refused(true)
                 LockArtLog.note("H.264 failed (\(error))")
-                if !fallback { throw error }
+                if !fallback || error is CancellationError { throw error }
+                // Only a caller that falls back to Motion JPEG marks H.264 as
+                // refused. A lyric part that failed in the background made
+                // album covers Motion JPEG, which stands still.
+                setH264Refused(true)
             }
         }
         let file = url.deletingPathExtension().appendingPathExtension("mov")
@@ -111,6 +114,8 @@ enum ClipWriter {
         let frames: Int
         do {
             frames = try await feed(input, of: writer) { frame in
+                // A failed writer has dropped its pool: report why it failed.
+                guard writer.status == .writing else { throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped") }
                 guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
                 var buffer: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
@@ -125,6 +130,11 @@ enum ClipWriter {
             // Off this thread: with the encoder held it waits until the phone wakes.
             DispatchQueue.global(qos: .utility).async { if writer.status == .writing { writer.cancelWriting() } }
             throw error
+        }
+        // Calls on a writer that failed meanwhile, such as when the phone
+        // locked, raise an exception that can't be caught.
+        guard writer.status == .writing else {
+            throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped")
         }
         guard frames > 0 else {
             writer.cancelWriting()
@@ -161,31 +171,41 @@ enum ClipWriter {
         case .medium: .default
         default: .utility
         }
-        let frames: Int = try await withCheckedThrowingContinuation { continuation in
-            feeding.start(continuation)
-            input.requestMediaDataWhenReady(on: DispatchQueue(label: "Musa clip frames", qos: qos)) {
-                while input.isReadyForMoreMediaData {
-                    guard let frame = feeding.frame else { return }
-                    do {
-                        if try next(frame) {
-                            feeding.advance()
-                        } else {
-                            input.markAsFinished()
-                            feeding.end(.success(frame))
+        let frames: Int = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                feeding.start(continuation)
+                input.requestMediaDataWhenReady(on: DispatchQueue(label: "Musa clip frames", qos: qos)) {
+                    while input.isReadyForMoreMediaData {
+                        guard let frame = feeding.frame else { return }
+                        do {
+                            if try next(frame) {
+                                feeding.advance()
+                            } else {
+                                input.markAsFinished()
+                                feeding.end(.success(frame))
+                                return
+                            }
+                        } catch {
+                            feeding.end(.failure(error))
                             return
                         }
-                    } catch {
-                        feeding.end(.failure(error))
-                        return
+                    }
+                }
+                Task {
+                    while let idle = feeding.idleSeconds {
+                        // A failed writer stops asking for frames: say why at once.
+                        if writer.status == .failed {
+                            feeding.end(.failure(Failure.failed(writer.error?.localizedDescription ?? "the writer failed")))
+                        } else if idle > 10 {
+                            feeding.end(.failure(Failure.failed("the encoder stopped taking frames")))
+                        }
+                        try? await Task.sleep(for: .seconds(1))
                     }
                 }
             }
-            Task {
-                while let idle = feeding.idleSeconds {
-                    if idle > 10 { feeding.end(.failure(Failure.failed("the encoder stopped taking frames"))) }
-                    try? await Task.sleep(for: .seconds(1))
-                }
-            }
+        } onCancel: {
+            // A part no longer wanted stops, and the caller cancels the writer.
+            feeding.end(.failure(CancellationError()))
         }
         return frames
     }
@@ -197,8 +217,18 @@ enum ClipWriter {
         private var count = 0
         private var progress = Date()
 
+        /// An end that came before the start, such as a cancellation.
+        private var early: Result<Int, Error>?
+        private var started = false
+
         func start(_ continuation: CheckedContinuation<Int, Error>) {
-            lock.withLock { self.continuation = continuation }
+            let ended: Result<Int, Error>? = lock.withLock {
+                started = true
+                if let early { return early }
+                self.continuation = continuation
+                return nil
+            }
+            if let ended { continuation.resume(with: ended) }
         }
 
         /// The next frame's number, or nil once it ended.
@@ -217,6 +247,7 @@ enum ClipWriter {
         /// Ends it once; later calls do nothing.
         func end(_ result: Result<Int, Error>) {
             let waiting = lock.withLock {
+                if !started, early == nil { early = result }
                 defer { continuation = nil }
                 return continuation
             }

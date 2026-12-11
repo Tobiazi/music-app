@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import Observation
 
 /// Tokens and account details from a Tidal device login. Stored in the Keychain.
@@ -57,14 +58,34 @@ final class TidalAuth {
     private var refreshTask: Task<String, Error>?
 
     init() {
+        TidalAPI.tokenRefused = { [weak self] token in
+            Task { @MainActor in self?.invalidate(token: token) }
+        }
         if let session = TestMode.session {
             self.session = session
             return
         }
         if let data = Keychain.load(account: Self.keychainAccount) {
             session = try? JSONDecoder().decode(TidalSession.self, from: data)
+        } else if Keychain.isLocked(account: Self.keychainAccount) {
+            // Started before the first unlock, as for a play command after a
+            // restart: the login is there, but readable only after unlocking.
+            unlockObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    if self.session == nil, let data = Keychain.load(account: Self.keychainAccount) {
+                        self.session = try? JSONDecoder().decode(TidalSession.self, from: data)
+                    }
+                    if let observer = self.unlockObserver { NotificationCenter.default.removeObserver(observer) }
+                    self.unlockObserver = nil
+                }
+            }
         }
     }
+
+    @ObservationIgnored private var unlockObserver: NSObjectProtocol?
 
     var isLoggedIn: Bool { session != nil }
 
@@ -79,9 +100,11 @@ final class TidalAuth {
 
     /// Polls until the user approves the code on link.tidal.com, then stores the session.
     func finishLogin(_ auth: DeviceAuthorization) async throws {
+        pollMessage = nil
         let deadline = Date().addingTimeInterval(auth.expiresIn)
+        var interval = max(auth.interval, 1)
         while Date() < deadline {
-            try await Task.sleep(for: .seconds(max(auth.interval, 1)))
+            try await Task.sleep(for: .seconds(interval))
             let (data, status) = try await Self.postForm(Self.tokenURL, [
                 "client_id": TidalClient.id,
                 "client_secret": TidalClient.secret,
@@ -98,6 +121,8 @@ final class TidalAuth {
             // Like tidalapi: keep polling on any error except an expired code.
             let error = (try? JSONDecoder().decode(OAuthError.self, from: data))?.error ?? "HTTP \(status)"
             if error == "expired_token" { break }
+            // OAuth asks for a longer wait between polls.
+            if error == "slow_down" { interval += 5 }
             pollMessage = error
         }
         throw TidalError.loginExpired
@@ -108,6 +133,12 @@ final class TidalAuth {
         refreshTask = nil
         session = nil
         Keychain.delete(account: Self.keychainAccount)
+    }
+
+    /// Tidal refused this token, so the next request gets a new one.
+    func invalidate(token: String) {
+        guard session?.accessToken == token else { return }
+        session?.expiresAt = .distantPast
     }
 
     /// Returns an access token that is valid for at least another minute.
@@ -129,7 +160,17 @@ final class TidalAuth {
             "refresh_token": refreshToken,
             "grant_type": "refresh_token",
         ])
-        guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
+        guard status == 200 else {
+            // The login was revoked, such as after a password change. Only a
+            // new login helps, so the login screen shows instead of errors.
+            let error = (try? JSONDecoder().decode(OAuthError.self, from: data))?.error
+            if error == "invalid_grant", session?.refreshToken == refreshToken {
+                AppLog.error(.tidal, "Tidal no longer accepts the login, so Musa logged out")
+                logout()
+                throw TidalError.notLoggedIn
+            }
+            throw TidalError.http(status, String(decoding: data, as: UTF8.self))
+        }
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)
         try await store(token, previousRefreshToken: refreshToken)
         return token.accessToken
@@ -140,12 +181,19 @@ final class TidalAuth {
             throw TidalError.unexpected("Tidal returned no refresh token.")
         }
         // The user id and country come from the same endpoint tidalapi uses.
-        var request = URLRequest(url: Self.sessionsURL)
+        var request = URLRequest(url: Self.sessionsURL, cachePolicy: .reloadIgnoringLocalCacheData)
         request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
-        let info = try JSONDecoder().decode(SessionInfo.self, from: data)
+        let info: SessionInfo
+        do {
+            let (data, response) = try await URLSession.uncached.loggedData(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
+            info = try JSONDecoder().decode(SessionInfo.self, from: data)
+        } catch {
+            // A refresh keeps its new token: the account is the same one.
+            guard previousRefreshToken != nil, let session else { throw error }
+            info = SessionInfo(userId: session.userId, countryCode: session.countryCode)
+        }
         // A refresh that ends after logging out, or after logging in again,
         // mustn't bring the old session back.
         if let previousRefreshToken, session?.refreshToken != previousRefreshToken || Task.isCancelled {
@@ -173,7 +221,7 @@ final class TidalAuth {
             .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
             .joined(separator: "&")
             .data(using: .utf8)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.uncached.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }

@@ -243,6 +243,11 @@ private struct TrackSelectionModifier: ViewModifier {
             .onDisappear {
                 selection.end()
                 if navigation.activeSelection === selection { navigation.activeSelection = nil }
+                // The closures hold the page, which holds the selection, so
+                // the page would stay in memory. The page's task sets them
+                // again when it shows.
+                selection.allRows = { [] }
+                selection.removeFromPlaylist = nil
             }
     }
 }
@@ -257,6 +262,7 @@ struct SelectionBar: View {
     @Environment(DownloadStore.self) private var downloads
     @Environment(LibraryState.self) private var library
     @State private var isWorking = false
+    @State private var confirmsRemove = false
 
     var body: some View {
         let tracks = selection.tracks
@@ -296,19 +302,17 @@ struct SelectionBar: View {
                     downloads.download(tracks)
                     finish("Downloading \(tracks.count) tracks")
                 }
-                if let remove = selection.removeFromPlaylist {
+                if selection.removeFromPlaylist != nil {
                     action("Remove", "minus.circle", role: .destructive) {
-                        let picked = selection.selected
-                        isWorking = true
-                        Task {
-                            await remove(picked)
-                            isWorking = false
-                            selection.end()
-                        }
+                        // Removing is final in Tidal, so more than one asks first.
+                        if tracks.count > 1 { confirmsRemove = true } else { removePicked() }
                     }
                 }
             }
             .disabled(tracks.isEmpty || isWorking)
+        }
+        .confirmationDialog("Remove \(tracks.count) tracks from the playlist?", isPresented: $confirmsRemove, titleVisibility: .visible) {
+            Button("Remove \(tracks.count) tracks", role: .destructive) { removePicked() }
         }
         .padding(12)
         .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 24))
@@ -333,12 +337,26 @@ struct SelectionBar: View {
         withAnimation(.snappy) { selection.end() }
     }
 
+    private func removePicked() {
+        guard let remove = selection.removeFromPlaylist else { return }
+        let picked = selection.selected
+        isWorking = true
+        Task {
+            await remove(picked)
+            isWorking = false
+            selection.end()
+        }
+    }
+
     /// Likes the picked tracks that aren't liked yet.
     private func like(_ tracks: [Track]) async {
         isWorking = true
-        let unliked = tracks.filter { !library.isLiked($0.id) }
+        // A track picked twice, as when it's in a playlist twice, would be
+        // liked and then unliked again.
+        var seen = Set<String>()
+        let unliked = tracks.filter { !library.isLiked($0.id) && seen.insert($0.id).inserted }
         var failed = 0
-        for track in unliked {
+        for track in unliked where !library.isLiked(track.id) {
             let message = await library.toggleLike(track)
             if message?.hasPrefix("Tidal didn't") ?? false { failed += 1 }
         }

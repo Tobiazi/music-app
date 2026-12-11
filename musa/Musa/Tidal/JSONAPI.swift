@@ -50,7 +50,11 @@ struct JSONAPIDocument {
     static func linkages(_ object: Object, _ name: String) -> [Object] {
         let relationships = object["relationships"] as? Object
         let related = relationships?[name] as? Object
-        return (related?["data"] as? [Object]) ?? []
+        // A to-one relationship, such as an artist's biography, has one
+        // object as its data instead of a list.
+        if let list = related?["data"] as? [Object] { return list }
+        if let one = related?["data"] as? Object { return [one] }
+        return []
     }
 
     /// The related resources of one relationship, in Tidal's order.

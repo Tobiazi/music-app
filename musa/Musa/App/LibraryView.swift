@@ -3,6 +3,7 @@ import SwiftUI
 /// Shortcuts to the collection, then the user's playlists.
 struct LibraryView: View {
     @Environment(TidalCatalog.self) private var catalog
+    @Environment(LibraryState.self) private var library
     @State private var playlists = PagedLoader<Playlist> { catalog, cursor in
         try await catalog.collectionPlaylists(cursor: cursor)
     }
@@ -36,7 +37,8 @@ struct LibraryView: View {
                             .font(.title3.bold())
                             .padding(.horizontal, 20)
                             .padding(.bottom, 8)
-                        ForEach(playlists.items.prefix(12)) { playlist in
+                        // Without playlists deleted or removed here since they loaded.
+                        ForEach(playlists.items.filter { !library.knowsSavedItems || library.isSaved(playlistID: $0.id) }.prefix(12)) { playlist in
                             NavigationLink(value: Route.playlist(playlist)) {
                                 PlaylistRow(playlist: playlist)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -155,8 +157,11 @@ struct FavoriteAlbumsView: View {
             if !query.isEmpty, shown.isEmpty, !loader.isLoading {
                 Text("No albums match \"\(query)\".").foregroundStyle(.secondary)
             }
-            LoadStateRow(isLoading: loader.isLoading, error: loader.items.isEmpty ? loader.error : nil) {
-                Task { await load() }
+            // A later page that failed shows too, or the list just ends early.
+            LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
+                Task {
+                    if loader.items.isEmpty { await load() } else { await loader.loadMore(catalog) }
+                }
             }
         }
         .navigationTitle("Albums")
@@ -174,15 +179,23 @@ struct FavoriteAlbumsView: View {
         .task { await load() }
         .onChange(of: sortValue) { _, _ in
             loader = Self.makeLoader(sort)
+            loader.wantsAll = !query.isEmpty
             Task { await load() }
         }
-        .onChange(of: query.isEmpty) { _, isEmpty in
+        .onChange(of: query.isEmpty, initial: true) { _, isEmpty in
+            loader.wantsAll = !isEmpty
             if !isEmpty { Task { await loader.loadAll(catalog) } }
         }
         .onChange(of: library.savedAlbumIDs.count) { old, new in
             if new > old { Task { await loader.reload(catalog) } }
         }
-        .refreshable { await loader.reload(catalog); save() }
+        .refreshable {
+            // Also finds items saved in another Tidal app since launch.
+            async let lists: Void = library.refresh()
+            await loader.reload(catalog)
+            await lists
+            save()
+        }
     }
 
     private func load() async {
@@ -225,7 +238,7 @@ struct FavoriteArtistsView: View {
         // An artist unfollowed on its page leaves the list at once.
         let shown = loader.items.enumerated().filter { entry in
             (trimmed.isEmpty || entry.element.name.localizedCaseInsensitiveContains(trimmed))
-                && (library.followedArtistIDs.isEmpty || library.isFollowing(entry.element.id))
+                && (!library.knowsFollowedArtists || library.isFollowing(entry.element.id))
         }
         List {
             ForEach(shown, id: \.element.id) { index, artist in
@@ -235,8 +248,11 @@ struct FavoriteArtistsView: View {
             if !trimmed.isEmpty, shown.isEmpty, !loader.isLoading {
                 Text("No artists match \"\(query)\".").foregroundStyle(.secondary)
             }
-            LoadStateRow(isLoading: loader.isLoading, error: loader.items.isEmpty ? loader.error : nil) {
-                Task { await load() }
+            // A later page that failed shows too, or the list just ends early.
+            LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
+                Task {
+                    if loader.items.isEmpty { await load() } else { await loader.loadMore(catalog) }
+                }
             }
         }
         .navigationTitle("Artists")
@@ -254,16 +270,24 @@ struct FavoriteArtistsView: View {
         .task { await load() }
         .onChange(of: sortValue) { _, _ in
             loader = Self.makeLoader(sort)
+            loader.wantsAll = !trimmed.isEmpty
             Task { await load() }
         }
-        .onChange(of: trimmed.isEmpty) { _, isEmpty in
+        .onChange(of: trimmed.isEmpty, initial: true) { _, isEmpty in
+            loader.wantsAll = !isEmpty
             if !isEmpty { Task { await loader.loadAll(catalog) } }
         }
         // A newly followed artist shows after a reload.
         .onChange(of: library.followedArtistIDs.count) { old, new in
             if new > old { Task { await loader.reload(catalog) } }
         }
-        .refreshable { await loader.reload(catalog); save() }
+        .refreshable {
+            // Also finds items saved in another Tidal app since launch.
+            async let lists: Void = library.refresh()
+            await loader.reload(catalog)
+            await lists
+            save()
+        }
     }
 
     private func load() async {
@@ -331,8 +355,10 @@ struct PlaylistsView: View {
             if !trimmed.isEmpty, visible.isEmpty, !loader.isLoading {
                 Text("No playlists match \"\(query)\".").foregroundStyle(.secondary)
             }
-            LoadStateRow(isLoading: loader.isLoading, error: loader.items.isEmpty ? loader.error : nil) {
-                Task { await load(force: true) }
+            LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
+                Task {
+                    if loader.items.isEmpty { await load(force: true) } else { await loader.loadMore(catalog) }
+                }
             }
         }
         .navigationTitle("Playlists")
@@ -391,7 +417,7 @@ struct PlaylistsView: View {
 /// Makes a playlist in Tidal: a name, an optional description, and whether
 /// anyone can find it.
 struct NewPlaylistView: View {
-    /// Called with the new playlist after the sheet closes.
+    /// Called with the new playlist right after the sheet is told to close.
     let created: (Playlist) -> Void
 
     @Environment(LibraryState.self) private var library

@@ -157,7 +157,8 @@ def make_handler(recording, port, log, stats_fallback=None):
                 }})
 
             entry, outcome = recording.find(self.command, host, path, query)
-            if host == STATS and (entry is None or self.command != "GET"):
+            # Stats for another period or day are another answer, not a near one.
+            if host == STATS and (entry is None or outcome != "exact" or self.command != "GET"):
                 return self.forward_stats(path, parts.query, body)
             if entry is None and host == "api.tidal.com" and path == "/v1/sessions":
                 self.note("made", 200)
@@ -203,8 +204,12 @@ def make_handler(recording, port, log, stats_fallback=None):
             match = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
             if not match:
                 return self.send(200, silence, "audio/wav", {"Accept-Ranges": "bytes"})
-            start = int(match.group(1) or 0)
-            end = int(match.group(2)) if match.group(2) else size - 1
+            if not match.group(1) and match.group(2):
+                # bytes=-N: the last N bytes.
+                start, end = max(size - int(match.group(2)), 0), size - 1
+            else:
+                start = int(match.group(1) or 0)
+                end = int(match.group(2)) if match.group(2) else size - 1
             end = min(end, size - 1)
             if start > end:
                 return self.send(416, b"", "audio/wav", {"Content-Range": f"bytes */{size}"})

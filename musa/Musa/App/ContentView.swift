@@ -27,6 +27,8 @@ private struct MainView: View {
     @Environment(SessionRecorder.self) private var sessionRecorder
     @Environment(TidalCatalog.self) private var catalog
     @Environment(MusaPlayer.self) private var player
+    @Environment(NetworkMonitor.self) private var network
+    @Environment(\.scenePhase) private var scenePhase
     /// Counters that trigger the tab haptics. See `TabHaptics`.
     @State private var swipeTick = 0
     @State private var landTick = 0
@@ -153,6 +155,12 @@ private struct MainView: View {
             }
         }
         .task { await library.refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await library.refreshIfStale() } }
+        }
+        .onChange(of: network.kind) { old, new in
+            if old == .offline, new != .offline { Task { await library.refreshIfStale() } }
+        }
     }
 
     @ViewBuilder private func page(_ tab: AppTab) -> some View {
@@ -554,18 +562,22 @@ struct LoginView: View {
     }
 
     private func startLogin() {
+        // A second tap while the first login starts would poll twice.
+        loginTask?.cancel()
         error = nil
         loginTask = Task {
             do {
                 let authorization = try await auth.startLogin()
+                try Task.checkCancellation()
                 pending = authorization
                 if let url = authorization.loginURL { openURL(url) }
                 try await auth.finishLogin(authorization)
             } catch is CancellationError {
+            } catch let error as URLError where error.code == .cancelled {
             } catch {
-                self.error = error.localizedDescription
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
-            pending = nil
+            if !Task.isCancelled { pending = nil }
         }
     }
 }

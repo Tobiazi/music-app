@@ -61,10 +61,19 @@ final class SessionLog: @unchecked Sendable {
         }
         state.withLock { $0 = Status(isRecording: isRecording, id: id, started: started, bytes: bytes) }
         queue.async { [self] in
-            let lines = ((try? Data(contentsOf: Self.fileURL)) ?? Data()).count(of: 0x0A)
+            // Counted a megabyte at a time: the file can be 150 MB.
+            var lines = 0
+            if let reader = try? FileHandle(forReadingFrom: Self.fileURL) {
+                while let chunk = try? reader.read(upToCount: 1 << 20), !chunk.isEmpty {
+                    lines += chunk.count(of: 0x0A)
+                }
+                try? reader.close()
+            }
             state.withLock { $0.lines += lines }
         }
     }
+
+    static let stoppedBySizeNotification = Notification.Name("io.github.tobiazi.musa.sessionLogFull")
 
     var status: Status { state.withLock { $0 } }
     var isRecording: Bool { state.withLock { $0.isRecording } }
@@ -137,6 +146,8 @@ final class SessionLog: @unchecked Sendable {
                     $0.stopReason = "The recording reached 150 MB and stopped. Send it, then start a new one."
                 }
                 UserDefaults.standard.set(false, forKey: Keys.isRecording)
+                // So the red dot and Settings show it stopped.
+                DispatchQueue.main.async { NotificationCenter.default.post(name: Self.stoppedBySizeNotification, object: nil) }
                 return
             }
             do {

@@ -188,7 +188,8 @@ extension LyricTimeline {
             frameTime: { CMTime(value: CMTimeValue($0 < times.count ? times[$0] : end), timescale: 600) },
             // Soft colours and still text need few bits: about 20 MB for a
             // four minute song, a third of what 2 Mbit/s took. A key frame
-            // each second lets a copy start close to anywhere.
+            // every 12 frames, under a second apart, lets a copy start close
+            // to anywhere.
             bitRate: size.width >= 1000 ? 1_200_000 : 600_000, keyFrameInterval: 12
         ) { frame, context in
             guard frame < times.count else { return false }

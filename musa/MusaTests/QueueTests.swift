@@ -55,6 +55,15 @@ final class QueueTests: XCTestCase {
         XCTAssertEqual(lyrics.lineIndex(at: 5.5), 0)
         XCTAssertEqual(lyrics.lineIndex(at: 30), 1)
         XCTAssertEqual(lyrics.lineIndex(at: 500), 2)
+        // Ids follow the sorted order, so views keyed by id stay in step.
+        XCTAssertEqual(lyrics.lines.map(\.id), [0, 1, 2])
+    }
+
+    func testLyricsLineWithTwoTimesShowsTwice() {
+        let lyrics = Lyrics(lrc: "[00:01.00]Verse\n[00:02.00][00:04.00]Chorus\n[00:03.00]Bridge\n", text: nil, provider: nil)
+        XCTAssertEqual(lyrics.lines.map(\.text), ["Verse", "Chorus", "Bridge", "Chorus"])
+        XCTAssertEqual(lyrics.lines.map(\.time), [1, 2, 3, 4])
+        XCTAssertEqual(lyrics.lines.map(\.id), [0, 1, 2, 3])
     }
 
     func testTimelineIndexAndParts() {

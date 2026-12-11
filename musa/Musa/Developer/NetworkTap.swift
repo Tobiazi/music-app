@@ -1,7 +1,8 @@
 import Foundation
 import os
 
-/// Sees the requests that go through URLSession.shared. While a session is
+/// Sees the requests that go through URLSession.shared and
+/// URLSession.uncached. While a session is
 /// recorded, it writes Tidal's answers into it. In test mode it sends Tidal
 /// requests to the fake Tidal server instead. It never records auth.tidal.com,
 /// whose answers hold the login tokens, nor the request headers, which hold
@@ -11,9 +12,28 @@ final class NetworkTap: URLProtocol {
 
     /// Runs the requests this class takes over. It must not be
     /// URLSession.shared, or the requests would come back here.
-    private static let session = URLSession(configuration: .default)
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        return URLSession(configuration: config)
+    }()
 
     private var forwardedTask: URLSessionDataTask?
+    /// The URL loading system wants its client called on the thread that
+    /// started loading, and not at all after stopLoading.
+    private var clientThread: Thread?
+    private var clientModes: [String] = [RunLoop.Mode.default.rawValue]
+    private var stopped = false
+
+    private final class Delivery: NSObject {
+        let run: () -> Void
+        init(_ run: @escaping () -> Void) { self.run = run }
+    }
+
+    @objc private func deliver(_ delivery: Delivery) {
+        guard !stopped else { return }
+        delivery.run()
+    }
 
     /// The hosts of the musa-stats addresses, whose answers a session keeps
     /// too, so the replay shows the same stats. StatsConnection sets them.
@@ -50,6 +70,9 @@ final class NetworkTap: URLProtocol {
         else { return false }
         if TestMode.isOn { return isRedirected(host) }
         guard SessionLog.shared.isRecording else { return false }
+        // The sessions answer holds Tidal's session id, which a recording
+        // must not keep.
+        if request.url?.path() == "/v1/sessions" { return false }
         return isRecorded(host) || (request.url.map(isStats) ?? false)
     }
 
@@ -73,18 +96,28 @@ final class NetworkTap: URLProtocol {
         }
         let original = request
         let started = Date()
+        clientThread = Thread.current
+        clientModes = [RunLoop.current.currentMode?.rawValue ?? RunLoop.Mode.default.rawValue]
         forwardedTask = Self.session.dataTask(with: forwarded as URLRequest) { [weak self] data, response, error in
             guard let self else { return }
-            if let error {
-                self.client?.urlProtocol(self, didFailWithError: error)
+            let delivery = Delivery { [weak self] in
+                guard let self else { return }
+                if let error {
+                    self.client?.urlProtocol(self, didFailWithError: error)
+                } else {
+                    if let response {
+                        self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    }
+                    if let data, !data.isEmpty {
+                        self.client?.urlProtocol(self, didLoad: data)
+                    }
+                    self.client?.urlProtocolDidFinishLoading(self)
+                }
+            }
+            if let thread = self.clientThread {
+                self.perform(#selector(self.deliver(_:)), on: thread, with: delivery, waitUntilDone: false, modes: self.clientModes)
             } else {
-                if let response {
-                    self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-                }
-                if let data, !data.isEmpty {
-                    self.client?.urlProtocol(self, didLoad: data)
-                }
-                self.client?.urlProtocolDidFinishLoading(self)
+                delivery.run()
             }
             Self.logOutcome(original, response: response as? HTTPURLResponse, error: error, started: started)
             if !TestMode.isOn {
@@ -117,6 +150,7 @@ final class NetworkTap: URLProtocol {
     }
 
     override func stopLoading() {
+        stopped = true
         forwardedTask?.cancel()
     }
 

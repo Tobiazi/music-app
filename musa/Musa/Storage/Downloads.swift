@@ -103,6 +103,11 @@ final class DownloadStore {
         self.settings = settings
         self.network = network
         if let data = try? Data(contentsOf: Self.indexURL),
+           (try? JSONDecoder().decode(Index.self, from: data)) == nil {
+            // Kept aside, or the next save would forget every download.
+            PlayRecorder.setAside(Self.indexURL)
+        }
+        if let data = try? Data(contentsOf: Self.indexURL),
            let index = try? JSONDecoder().decode(Index.self, from: data) {
             // A file deleted outside Musa drops out of the index.
             tracks = index.tracks.filter { FileManager.default.fileExists(atPath: Self.folder.appending(path: $0.value.fileName).path) }
@@ -173,7 +178,9 @@ final class DownloadStore {
     /// that were added to it since.
     func download(_ kind: DownloadedCollection.Kind, id: String, name: String, cover: Artwork?, tracks: [Track]) {
         let playable = tracks.filter(\.isStreamable)
-        let ids = playable.map(\.id)
+        // A track Tidal no longer streams stays while it's on the phone:
+        // its file still plays.
+        let ids = tracks.filter { $0.isStreamable || self.tracks[$0.id] != nil }.map(\.id)
         if let index = collections.firstIndex(where: { $0.kind == kind && $0.itemID == id }) {
             let dropped = Set(collections[index].trackIDs).subtracting(ids)
             collections[index].trackIDs = ids
@@ -184,6 +191,7 @@ final class DownloadStore {
                 cancel(trackID)
                 deleteFile(of: trackID)
             }
+            if !dropped.isEmpty { sweepCovers() }
         } else {
             collections.insert(DownloadedCollection(kind: kind, itemID: id, name: name, cover: cover, trackIDs: ids, addedAt: Date()), at: 0)
         }
@@ -317,6 +325,12 @@ final class DownloadStore {
             AppLog.error(.downloads, "\(track.displayTitle) didn't download: \(error.localizedDescription)")
             active[track.id] = .failed(error.localizedDescription)
             failedTracks[track.id] = track
+            // Tidal won't send this track in a form Musa can save, so it
+            // isn't tried again at every launch. Try again still works.
+            if case let DownloadError.message(text) = error, text.contains("DRM") || text.contains("preview") {
+                pending.removeAll { $0.track.id == track.id }
+                save()
+            }
         }
     }
 
@@ -387,7 +401,7 @@ final class DownloadStore {
             do {
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
                 request.httpMethod = "GET"
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await URLSession.uncached.loggedData(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard (200..<300).contains(status) else { throw DownloadError.message("The server answered \(status).") }
                 return data
@@ -409,6 +423,7 @@ final class DownloadStore {
         }
         collections.removeAll { $0.trackIDs.isEmpty }
         save()
+        sweepCovers()
     }
 
     /// Removes an album or playlist. Its tracks stay when they were also
@@ -422,6 +437,29 @@ final class DownloadStore {
             deleteFile(of: id)
         }
         save()
+        sweepCovers()
+    }
+
+    /// Deletes saved covers that no download uses anymore.
+    private func sweepCovers() {
+        var wanted = Set<String>()
+        // Downloads still under way have saved their covers already.
+        for track in tracks.values.map(\.track) + pending.map(\.track) {
+            for width in [160, 640, 1080] {
+                if let url = track.coverURL(width: width) { wanted.insert(ImageStore.localFile(for: url).lastPathComponent) }
+            }
+        }
+        for collection in collections {
+            for width in [160, 320, 1080] {
+                if let url = collection.cover?.url(width: width) { wanted.insert(ImageStore.localFile(for: url).lastPathComponent) }
+            }
+        }
+        Task.detached(priority: .utility) {
+            let files = (try? FileManager.default.contentsOfDirectory(at: ImageStore.coversFolder, includingPropertiesForKeys: nil)) ?? []
+            for file in files where !wanted.contains(file.lastPathComponent) {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     func removeAll() {
@@ -466,6 +504,9 @@ final class DownloadStore {
     private func deleteFile(of trackID: String) {
         if let downloaded = tracks.removeValue(forKey: trackID) {
             try? FileManager.default.removeItem(at: Self.folder.appending(path: downloaded.fileName))
+            // Saved lyrics would otherwise outlive the track, and a track
+            // saved without lyrics would never be asked about again.
+            LyricsDisk.remove(trackID)
         }
     }
 

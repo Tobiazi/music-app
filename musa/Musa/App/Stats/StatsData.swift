@@ -105,7 +105,15 @@ struct StatsPeriod: Hashable, Identifiable, Codable {
 
     /// The query for musa-stats. It names 7d, 30d, 90d, 365d and all itself;
     /// other spans go as a from and to date, both inclusive.
-    func queryItems(today: Date = .now, calendar: Calendar = .current) -> [URLQueryItem] {
+    /// Days end where musa-stats counts them, in Helsinki, so a span such
+    /// as 2 weeks ends on the same day as 7d does.
+    static let serverCalendar: Calendar = {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Helsinki") ?? .current
+        return calendar
+    }()
+
+    func queryItems(today: Date = .now, calendar: Calendar = StatsPeriod.serverCalendar) -> [URLQueryItem] {
         if self == .all || (unit == .day && [7, 30, 90, 365].contains(count)) {
             return [URLQueryItem(name: "period", value: rawValue)]
         }
@@ -152,6 +160,9 @@ struct StatEntry: Identifiable, Hashable {
     /// Listens per bucket over the period, for a sparkline.
     var spark: [Double] = []
     var link: StatLink?
+    /// The server's share of all listening, for lists that show only the
+    /// top items, so a chart's percentages match the list's.
+    var share: Double?
 }
 
 struct StatPoint: Identifiable, Hashable {
@@ -492,7 +503,7 @@ struct StatsLoader {
             let share = row.double("share") ?? 0
             return StatEntry(id: label, label: label, subtitle: "\(StatsFormat.number(row.double("weighted_listens") ?? 0)) listens",
                              value: row.double("weighted_listens") ?? 0, valueText: StatsFormat.percent(share),
-                             spark: row.list("series").map { $0.double("listens") ?? 0 })
+                             spark: row.list("series").map { $0.double("listens") ?? 0 }, share: row.double("share"))
         }
         let what = field == "genre" ? "Genres" : "Moods"
         return StatResult(content: .entries(entries, ordered: false), detail: coverageDetail(json, what: what),
@@ -577,7 +588,8 @@ struct StatsLoader {
         rows.map { row in
             let text = label(row)
             return StatEntry(id: text, label: text, subtitle: "\(row.int("listens") ?? 0) listens",
-                             value: row.double("listens") ?? 0, valueText: StatsFormat.percent(row.double("share") ?? 0))
+                             value: row.double("listens") ?? 0, valueText: StatsFormat.percent(row.double("share") ?? 0),
+                             share: row.double("share"))
         }
     }
 
@@ -716,7 +728,9 @@ enum StatsDate {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "Europe/Helsinki")
+        // A calendar date, at midnight where the phone is, so labels and the
+        // charts' day, week and month buckets keep it on its own day.
+        formatter.timeZone = .autoupdatingCurrent
         return formatter
     }()
 
@@ -779,6 +793,8 @@ enum StatsFormat {
         case ("context_type", "favorites"): "Liked tracks"
         case ("network", "wifi"): "Wi-Fi"
         case ("network", "cellular"): "Mobile data"
+        // Names such as "iPhone14,6" and "iPad" keep their case.
+        case ("device", _), ("output_route", _): value
         default: value.prefix(1).uppercased() + value.dropFirst()
         }
     }

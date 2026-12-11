@@ -26,9 +26,12 @@ final class TrackDetailsStore {
     init(catalog: TidalCatalog, downloads: DownloadStore) {
         self.catalog = catalog
         self.downloads = downloads
-        if let data = try? Data(contentsOf: Self.fileURL),
-           let stored = try? JSONDecoder().decode([String: TrackDetails].self, from: data) {
-            details = stored
+        if let data = try? Data(contentsOf: Self.fileURL) {
+            if let stored = try? JSONDecoder().decode([String: TrackDetails].self, from: data) {
+                details = stored
+            } else {
+                PlayRecorder.setAside(Self.fileURL)
+            }
         }
     }
 

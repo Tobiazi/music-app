@@ -6,10 +6,15 @@ name: Musa tests
 
 on:
   workflow_dispatch:
+  # The release build runs these first.
+  workflow_call:
   push:
+    # Everything compiled into the test host, not only the code tested.
     paths:
-      - "musa/Musa/Player/**"
-      - "musa/MusaTests/**"
+      - "musa/**"
+      - "!musa/**/*.md"
+      - "!musa/uitest/**"
+      - "musa/uitest/simulator.py"
       - ".github/workflows/musa-tests.yml"
 
 permissions:
@@ -24,7 +29,7 @@ jobs:
 
       - name: Select newest stable Xcode
         run: |
-          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 

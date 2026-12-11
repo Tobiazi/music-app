@@ -475,7 +475,8 @@ private struct StatsServerSettingsView: View {
 
             Section {
                 Button(isResetting ? "Resetting" : "Reset stats", role: .destructive) { confirmsReset = true }
-                    .disabled(isResetting || connection.token.isEmpty)
+                    // Plays being sent now could land after the reset.
+                    .disabled(isResetting || connection.token.isEmpty || recorder.isUploading)
                 if let resetResult {
                     Text(resetResult).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -516,6 +517,7 @@ private struct AccountSettingsView: View {
     @Environment(TidalAuth.self) private var auth
     @Environment(LibraryState.self) private var library
     @Environment(MusaPlayer.self) private var player
+    @State private var confirmsLogout = false
 
     var body: some View {
         let account = library.account
@@ -555,10 +557,13 @@ private struct AccountSettingsView: View {
                 }
             }
             Section {
-                Button("Log out", role: .destructive) {
-                    player.stop()
-                    auth.logout()
-                }
+                Button("Log out", role: .destructive) { confirmsLogout = true }
+                    .confirmationDialog("Log out of Tidal?", isPresented: $confirmsLogout, titleVisibility: .visible) {
+                        Button("Log out", role: .destructive) {
+                            player.stop()
+                            auth.logout()
+                        }
+                    }
             } footer: {
                 Text("Logging out removes the Tidal login from this phone. Your settings stay.")
             }

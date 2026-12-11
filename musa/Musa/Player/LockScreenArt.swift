@@ -30,6 +30,9 @@ actor LockArtStore {
     static let shared = LockArtStore()
 
     private var running: [String: Task<URL?, Never>] = [:]
+    /// Which making `running` holds for an id, so an old one ending can't
+    /// take a newer one's place out.
+    private var runningTokens: [String: UUID] = [:]
     private var lastRequest = Date.distantPast
     private let directory: URL
     /// Clips are written here and moved into `directory` once complete, so
@@ -98,34 +101,89 @@ actor LockArtStore {
         let name = Self.fileName(id)
         for ext in ["mp4", "mov"] {
             let file = directory.appendingPathComponent(name).appendingPathExtension(ext)
+            // A cover or video made as Motion JPEG, which stands still, is
+            // made again once H.264 works.
+            if ext == "mov", id.hasPrefix("cover-") || id.hasPrefix("mv-"), !ClipWriter.h264Refused,
+               FileManager.default.fileExists(atPath: file.path) {
+                try? FileManager.default.removeItem(at: file)
+                continue
+            }
             if FileManager.default.fileExists(atPath: file.path) {
                 try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
                 return file
             }
         }
-        if let task = running[id] { return await task.value }
+        if let task = running[id] { return await wait(for: task, id: id) }
         let target = partial.appendingPathComponent(name)
         let finished = directory.appendingPathComponent(name)
         // Clips made ahead give way to the app's own work, so it stays smooth.
+        // The task runs on this actor, and only `make` leaves it.
+        let token = UUID()
         let task = Task<URL?, Never>(priority: requested ? .userInitiated : priority) {
             let started = Date()
+            let url: URL?
             do {
-                let made = try await make(target)
-                let url = finished.appendingPathExtension(made.pathExtension)
-                try? FileManager.default.removeItem(at: url)
-                try FileManager.default.moveItem(at: made, to: url)
-                LockArtLog.note("Made \(id) in \(String(format: "%.1f", Date().timeIntervalSince(started))) s as \(url.pathExtension)")
-                return url
+                let output = try await make(target)
+                let final = finished.appendingPathExtension(output.pathExtension)
+                try? FileManager.default.removeItem(at: final)
+                try FileManager.default.moveItem(at: output, to: final)
+                LockArtLog.note("Made \(id) in \(String(format: "%.1f", Date().timeIntervalSince(started))) s as \(final.pathExtension)")
+                url = final
+            } catch is CancellationError {
+                url = nil
             } catch {
                 LockArtLog.note("Couldn't make \(id): \(error)")
-                return nil
+                url = nil
             }
+            if self.runningTokens[id] == token {
+                self.running[id] = nil
+                self.runningTokens[id] = nil
+            }
+            self.scheduleTrim()
+            return url
         }
         running[id] = task
-        let url = await task.value
-        running[id] = nil
-        trim()
+        runningTokens[id] = token
+        return await wait(for: task, id: id)
+    }
+
+    /// Who waits for each clip being made. When the last one stops
+    /// waiting, such as after a track change, its making stops too, rather
+    /// than running on beside the parts that are wanted now.
+    private var waiters: [String: Set<UUID>] = [:]
+
+    private func wait(for task: Task<URL?, Never>, id: String) async -> URL? {
+        let me = UUID()
+        waiters[id, default: []].insert(me)
+        let url = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { await self.leave(id, me, task) }
+        }
+        waiters[id]?.remove(me)
+        if waiters[id]?.isEmpty == true { waiters[id] = nil }
         return url
+    }
+
+    private func leave(_ id: String, _ me: UUID, _ task: Task<URL?, Never>) {
+        guard waiters[id]?.remove(me) != nil else { return }
+        if waiters[id]?.isEmpty ?? true {
+            waiters[id] = nil
+            task.cancel()
+        }
+    }
+
+    private var trimTask: Task<Void, Never>?
+
+    /// Trims a moment after the last clip was made, not in the way of the
+    /// lock screen's request, which waited for it before.
+    private func scheduleTrim() {
+        trimTask?.cancel()
+        trimTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            self.trim()
+        }
     }
 
     /// How much made clips may take, set in Settings.
@@ -173,6 +231,7 @@ actor LockArtStore {
     }
 
     private func trim() {
+        trimTask = nil
         for name in Self.toRemove(files(), limit: Self.limit, pinned: pinned + kept, shown: shown) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(name))
         }
@@ -186,9 +245,12 @@ actor LockArtStore {
     }
 
     /// Removes every made clip, for Settings.
+    /// The playing and next songs' parts stay: the timeline counts them as
+    /// made and wouldn't make them again.
     func removeAll() {
         for file in files() where !running.keys.contains(where: { Self.fileName($0) == (file.name as NSString).deletingPathExtension })
-            && !shown.contains((file.name as NSString).deletingPathExtension) {
+            && !shown.contains((file.name as NSString).deletingPathExtension)
+            && !pinned.contains(where: { file.name.hasPrefix($0) }) {
             try? FileManager.default.removeItem(at: directory.appendingPathComponent(file.name))
         }
     }
@@ -230,6 +292,13 @@ final class LockScreenArt {
     private var readyChunks: Set<String> = []
     private var aheadTask: Task<Void, Never>?
     private var catchUpTask: Task<Void, Never>?
+    /// After a failed or late catch-up, the next waits this long, doubling
+    /// up to 30 s, rather than trying again five times a second.
+    private var catchUpRetryAt: Date?
+    private var catchUpBackoff = 3.0
+    /// True once the playing song's parts are all made, so a new next
+    /// song can start being made at once.
+    private var currentDone = false
     /// Seconds ahead that a catch-up copy starts, enough to cut it and
     /// draw its still. Grows when a copy comes too late.
     private var catchUpLead = 1.2
@@ -240,6 +309,7 @@ final class LockScreenArt {
     private var lookups: Set<String> = []
     private var loop: Task<Void, Never>?
     private var notifyTokens: [Int32] = []
+    private var lockToken: Int32?
     /// Whether the screen is off, and whether the phone is locked. The lock
     /// screen shows only when it's locked with the screen on.
     private var screenDark = false
@@ -276,12 +346,20 @@ final class LockScreenArt {
         // stills, which are right whenever it shows, also in Notification
         // Center, and a clip is handed over once it shows.
         watch("com.apple.springboard.hasBlankedScreen") { [weak self] dark in
-            self?.screenDark = dark
-            // The screen goes dark as the phone locks.
-            if dark { self?.locked = true }
-            self?.visibilityChanged()
+            guard let self else { return }
+            self.screenDark = dark
+            if dark {
+                // The screen goes dark as the phone locks.
+                self.locked = true
+            } else if let token = self.lockToken {
+                // Not every blank locks, such as a call held to the ear.
+                var value: UInt64 = 0
+                notify_get_state(token, &value)
+                self.locked = value != 0
+            }
+            self.visibilityChanged()
         }
-        watch("com.apple.springboard.lockstate") { [weak self] locked in
+        lockToken = watch("com.apple.springboard.lockstate") { [weak self] locked in
             self?.locked = locked
             self?.visibilityChanged()
         }
@@ -294,7 +372,8 @@ final class LockScreenArt {
     }
 
     /// Calls `changed` with a system state now and each time it changes.
-    private func watch(_ name: String, _ changed: @escaping @MainActor (Bool) -> Void) {
+    @discardableResult
+    private func watch(_ name: String, _ changed: @escaping @MainActor (Bool) -> Void) -> Int32 {
         var token: Int32 = 0
         let state = { (token: Int32) -> Bool in
             var value: UInt64 = 0
@@ -306,6 +385,7 @@ final class LockScreenArt {
         }
         notifyTokens.append(token)
         changed(state(token))
+        return token
     }
 
     private var shownVisibility: Bool?
@@ -414,7 +494,9 @@ final class LockScreenArt {
         let options = clipOptions
         // Mostly the same as last time, which is quick to tell.
         let changed = timeline != self.timeline || options != timelineOptions || lookFromCover != timelineHasLook
-        if changed, timeline.key != self.timeline?.key || options != timelineOptions || lookFromCover != timelineHasLook {
+        // A new length can add a part, which must be made too.
+        let partsChanged = timeline.chunkCount != self.timeline?.chunkCount
+        if changed, timeline.key != self.timeline?.key || partsChanged || options != timelineOptions || lookFromCover != timelineHasLook {
             stopTimeline()
             self.timeline = timeline
             timelineOptions = options
@@ -448,7 +530,12 @@ final class LockScreenArt {
             let lost = drifted && Date().timeIntervalSince(driftSince ?? Date()) >= 1
             if !isPlaying || lost || ended {
                 driftSince = nil
-                if lost { LockArtLog.note("Timeline clip out of step: song at \(String(format: "%.1f", elapsed)) s, clip at \(String(format: "%.1f", expected)) s") }
+                if lost {
+                    LockArtLog.note("Timeline clip out of step: song at \(String(format: "%.1f", elapsed)) s, clip at \(String(format: "%.1f", expected)) s")
+                    // One cut for before the seek would be out of step too.
+                    catchUpTask?.cancel()
+                    catchUpTask = nil
+                }
                 let why = !isPlaying ? "paused" : ended ? "ended" : "seek"
                 LockArtLog.note("Timeline clip out of step (\(why)), lines show alone")
                 clipClock = nil
@@ -485,6 +572,7 @@ final class LockScreenArt {
     /// Joins the made parts from a moment from now into one clip, waits for
     /// that moment and hands it over.
     private func catchUp(_ timeline: LyricTimeline) {
+        if let catchUpRetryAt, Date() < catchUpRetryAt { return }
         let load = loadLead
         let start = player.livePosition + catchUpLead + load
         let first = Int(max(start, 0) / LyricTimeline.chunkSeconds)
@@ -517,7 +605,16 @@ final class LockScreenArt {
                 urls.append(url)
             }
             let parts = Array(wanted.prefix(urls.count))
-            guard let last = parts.last else { return }
+            guard let last = parts.last else {
+                // The first part is gone, such as removed in Settings: made again.
+                if let self, !Task.isCancelled, self.timeline?.key == timeline.key, let gone = wantedIDs.first {
+                    self.readyChunks.remove(gone)
+                    self.status.partsMade = self.readyChunks.count
+                    self.aheadTask?.cancel()
+                    self.renderAhead()
+                }
+                return
+            }
             let end = timeline.span(of: last).upperBound
             guard end - start > 3 else { return }
             let sources: [(url: URL, from: Double, to: Double)] = parts.enumerated().map { index, part in
@@ -532,21 +629,36 @@ final class LockScreenArt {
             }.value
             let made = await LockArtStore.shared.clip(id: id, requested: false, make: make)
             let preview = await still
-            guard let self, !Task.isCancelled, self.timeline?.key == timeline.key, made != nil, self.player.isPlaying else { return }
+            guard let self, !Task.isCancelled, self.timeline?.key == timeline.key, self.player.isPlaying else { return }
+            guard made != nil else {
+                self.backOffCatchUp()
+                return
+            }
             // Hands it over `load` seconds before the song reaches its start.
             let wait = start - load - self.player.livePosition
             guard wait > -0.3 else {
                 // Gives itself more time on the next try.
                 self.catchUpLead = min(self.catchUpLead + 0.6, 4)
+                self.backOffCatchUp()
                 LockArtLog.note("Timeline clip from \(String(format: "%.1f", start)) s was ready \(String(format: "%.2f", -wait)) s late, trying again")
                 return
             }
+            // Far ahead means the song went back meanwhile: a new cut fits better.
+            guard wait < self.catchUpLead + 1.5 else { return }
             // Time to spare: the next one can start sooner.
             if wait > 1 { self.catchUpLead = max(self.catchUpLead - 0.2, 1.2) }
             if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
             guard !Task.isCancelled, self.timeline?.key == timeline.key, self.player.isPlaying, self.lockScreenShows,
                   let current = self.player.current?.track, current.id == timeline.trackID else { return }
             let late = self.player.livePosition + load - start
+            // A seek during the wait, or a sleep that ran long, would put the
+            // clip out of step for its whole length, and nothing would notice.
+            guard abs(late) < 0.4 else {
+                LockArtLog.note("Timeline clip from \(String(format: "%.1f", start)) s is \(String(format: "%.1f", late)) s off after the wait, cut again")
+                return
+            }
+            self.catchUpRetryAt = nil
+            self.catchUpBackoff = 3
             self.lyricTask?.cancel()
             self.lyric = nil
             self.lineEngine = nil
@@ -565,9 +677,17 @@ final class LockScreenArt {
         if status.showing != text { status.showing = text }
     }
 
+    private func backOffCatchUp() {
+        catchUpRetryAt = Date().addingTimeInterval(catchUpBackoff)
+        catchUpBackoff = min(catchUpBackoff * 2, 30)
+    }
+
     private func stopTimeline() {
         timeline = nil
         clipClock = nil
+        catchUpRetryAt = nil
+        catchUpBackoff = 3
+        currentDone = false
         aheadTask?.cancel()
         aheadTask = nil
         catchUpTask?.cancel()
@@ -593,6 +713,7 @@ final class LockScreenArt {
     /// song's are made.
     private func renderAhead() {
         guard let timeline, let track = player.current?.track else { return }
+        currentDone = false
         let look = self.look ?? .fallback
         let title = track.displayTitle, artist = track.artistNames
         let options = timelineOptions
@@ -669,6 +790,7 @@ final class LockScreenArt {
             }
             self?.status.making = nil
             LockArtLog.note("Timeline of \(title): \(count) clips ready in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
+            self?.currentDone = true
             self?.renderUpcoming()
         }
     }
@@ -690,7 +812,7 @@ final class LockScreenArt {
         return true
     }
 
-    /// The next song's timeline, to make its clips while Musa is open.
+    /// The next song's timeline, to make its clips once the playing song's are done.
     private var upcoming: (timeline: LyricTimeline, track: Track)?
 
     /// Set by the lyrics with the next song in the queue and its lyrics.
@@ -703,6 +825,12 @@ final class LockScreenArt {
         upcoming = (timeline, track)
         if let current = self.timeline {
             Task { await LockArtStore.shared.pin([Self.timelinePrefix(current), Self.timelinePrefix(timeline)]) }
+        }
+        // The playing song's parts are done, so nothing else would start
+        // the new next song's, as after a queue change or a quick replay.
+        if currentDone, track.id != trackID {
+            aheadTask?.cancel()
+            renderUpcoming()
         }
     }
 
@@ -876,7 +1004,11 @@ final class LockScreenArt {
         guard let albumID = track.album?.id else { return }
         if let cover = albumCovers[albumID] {
             guard let cover else {
-                if shownID != nil, shownID?.hasPrefix("mv-") == false {
+                // A music video stays only while its lookup is still going:
+                // without Wi-Fi it would loop out of step.
+                let videoPending = motion == .musicVideos && network.kind == .wifi && !network.isExpensive
+                    && musicVideos[track.id] == nil
+                if shownID != nil, !(videoPending && shownID?.hasPrefix("mv-") == true) {
                     shownID = nil
                     player.setTallArtwork(nil, trackID: nil)
                 }
@@ -886,6 +1018,8 @@ final class LockScreenArt {
             setShowing("The album's moving cover")
             guard shownID != id else { return }
             shownID = id
+            // Kept by trimming while it's on the lock screen.
+            Task { await LockArtStore.shared.noteShown(id) }
             let preview = look?.cover.map(Self.tallPreview)
             let artwork = Self.makeArtwork(id: id, preview: preview) {
                 await LockArtStore.shared.clip(id: id) { target in
@@ -911,6 +1045,7 @@ final class LockScreenArt {
         setShowing("The music video")
         guard shownID != id else { return }
         shownID = id
+        Task { await LockArtStore.shared.noteShown(id) }
         let preview = look?.cover.map(Self.tallPreview)
         let artwork = Self.makeArtwork(id: id, preview: preview) {
             await Self.musicVideoChunk(video, chunk, playlist: playlist, requested: true)

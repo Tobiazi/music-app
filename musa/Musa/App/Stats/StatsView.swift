@@ -25,6 +25,8 @@ final class StatsResults {
     func fail(_ message: String, key: String, for id: UUID) {
         var entry = entries[id] ?? Entry(result: nil, error: nil, key: key, version: 0)
         entry.error = message
+        // Numbers for another period or setting would show under this one.
+        if entry.key != key { entry.result = nil }
         entry.key = key
         entries[id] = entry
     }
@@ -60,7 +62,8 @@ struct StatsView: View {
 
     private var period: StatsPeriod { StatsPeriod(rawValue: periodRaw) ?? .month }
 
-    /// The page's period for pickers, nil when it isn't one of their choices.
+    /// The page's period for pickers. Never nil: a period that isn't one of
+    /// their choices shows no checkmark.
     private var pageChoice: Binding<StatsPeriod?> {
         Binding(get: { period }, set: { if let new = $0 { periodRaw = new.rawValue } })
     }
@@ -185,7 +188,8 @@ struct StatsView: View {
         .task(id: failures) {
             guard failures > 0 else { return }
             try? await Task.sleep(for: .seconds(min(5 * failures, 30)))
-            guard !Task.isCancelled else { return }
+            // Only while Stats shows. Coming back to it, or to Musa, tries again.
+            guard !Task.isCancelled, navigation.tab == .stats, scenePhase == .active else { return }
             await refreshDetached()
         }
         .sheet(isPresented: $showsEditor) {

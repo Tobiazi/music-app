@@ -22,8 +22,13 @@ final class BrowseStore {
         await refresh(catalog)
     }
 
+    /// Set for the whole refresh, also when modules already show.
+    @ObservationIgnored private var isRefreshing = false
+
     func refresh(_ catalog: TidalCatalog) async {
-        guard !isLoading else { return }
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         isLoading = modules.isEmpty
         error = nil
         async let forYou = try? catalog.browse(.forYou)

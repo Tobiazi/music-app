@@ -73,3 +73,41 @@ struct CachedPlaylist: Codable {
     /// False when only the first pages were loaded.
     let isComplete: Bool
 }
+
+extension URLSession {
+    /// For API answers, stream segments, video and stats. Nothing it loads
+    /// goes into URLCache.shared, which is kept for covers: a request's
+    /// cache policy only stops reading the cache, and answers were still
+    /// stored there. NetworkTap still sees its requests.
+    static let uncached: URLSession = {
+        let config = URLSessionConfiguration.default
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.protocolClasses = [NetworkTap.self] + (config.protocolClasses ?? [])
+        return URLSession(configuration: config)
+    }()
+
+    /// `data(for:)` that notes failed requests and error answers in the app
+    /// log, under Network. Only the host and the start of the path are
+    /// written: the rest can hold search text, and the query tokens.
+    func loggedData(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let started = Date()
+        func what() -> String {
+            let url = request.url
+            let path = url?.pathComponents.filter { $0 != "/" }.prefix(2).joined(separator: "/") ?? ""
+            let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
+            return "\(request.httpMethod ?? "GET") \(url?.host() ?? "")/\(path) after \(seconds) s"
+        }
+        do {
+            let (data, response) = try await data(for: request)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status >= 400 { AppLog.error(.network, "\(what()) answered \(status)") }
+            return (data, response)
+        } catch {
+            if (error as? URLError)?.code != .cancelled, !(error is CancellationError) {
+                AppLog.error(.network, "\(what()) failed: \(error.localizedDescription)")
+            }
+            throw error
+        }
+    }
+}

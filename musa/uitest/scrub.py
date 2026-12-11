@@ -1,12 +1,17 @@
 """Removes what a replay doesn't need and GitHub shouldn't get from a session:
-the account's email address, names, username and subscription details, and
-Tidal's signed stream URLs.
+the account's email address, names, username and subscription details,
+Tidal's signed stream and video URLs, signed cover URLs and the session id.
 
-The real values are read from the session's users/me answer and replaced
-wherever they occur, such as a playlist's owner name or Musa's settings. The
-scrub fails if any of them is still in the output.
+The real values are read from the session's users/me answer, and from a file
+of names, one per line, given with --names. They are replaced wherever they
+occur, in any case, such as a playlist's owner name or Musa's settings. The
+scrub fails if any of them is still in the output, and when it has no names
+to look for at all.
 
-Usage: python3 scrub.py IN.jsonl.gz OUT.jsonl.gz
+Search text, library and listening data stay: the replay needs them. That is
+why replay.sh encrypts the scrubbed session before it leaves the PC.
+
+Usage: python3 scrub.py IN.jsonl.gz OUT.jsonl.gz [--names FILE]
 """
 import base64
 import gzip
@@ -64,15 +69,21 @@ def account_values(entries):
 
 
 def pattern(original):
-    """How a real value is found inside longer text. Emails and values of 5 or
-    more letters anywhere; names of 3 or 4 letters as whole words, so "Eva"
-    is found in "Mix for Eva" but not in "Evanescence"; shorter ones only as
-    a whole string."""
+    """How a real value is found inside longer text, in any case. Emails and
+    values of 5 or more letters anywhere; names of 3 or 4 letters as whole
+    words, so "Eva" is found in "Mix for Eva" but not in "Evanescence";
+    shorter ones only as a whole string."""
     if "@" in original or len(original) >= 5:
-        return re.compile(re.escape(original))
+        return re.compile(re.escape(original), re.IGNORECASE)
     if len(original) >= 3:
-        return re.compile(r"(?<!\w)" + re.escape(original) + r"(?!\w)")
+        return re.compile(r"(?<!\w)" + re.escape(original) + r"(?!\w)", re.IGNORECASE)
     return None
+
+
+# A query string that signs a URL: Tidal's video and cover links, S3 links.
+SIGNED_QUERY = re.compile(r"(https?://[^\s\"'?]+)\?[^\s\"']*(?:Signature|X-Amz-|[Tt]oken=|Policy=|Key-Pair-Id=)[^\s\"']*")
+# Answers a replay doesn't need that hold signed links or Tidal's session id.
+BLANKED = ("/trackManifests/", "/videoManifests/", "/v1/sessions")
 
 
 def replace(value, real):
@@ -91,7 +102,12 @@ def replace(value, real):
     if isinstance(value, str):
         if value in real:
             return real[value]
-        for original, stand_in in real.items():
+        lowered = {k.lower(): v for k, v in real.items()}
+        if value.lower() in lowered:
+            return lowered[value.lower()]
+        value = SIGNED_QUERY.sub(lambda m: m.group(1), value)
+        # Longest first, so a name inside an email doesn't break the email up.
+        for original, stand_in in sorted(real.items(), key=lambda item: -len(item[0])):
             # In URLs and form bodies, such as real%40mail.fi.
             encoded = quote(original, safe="")
             if encoded != original:
@@ -106,7 +122,7 @@ def replace(value, real):
 def scrub(entry, real=None):
     real = real or {}
     if entry.get("kind") == "http" and "body" in entry:
-        if "/trackManifests/" in entry.get("url", ""):
+        if any(part in entry.get("url", "") for part in BLANKED):
             entry["body"] = "{}"
         else:
             try:
@@ -202,7 +218,7 @@ def found_in(texts, real):
     for original in real:
         found = pattern(original)
         for text in texts:
-            if text == original or (found and found.search(text)):
+            if text.lower() == original.lower() or (found and found.search(text)):
                 left.add(original)
                 break
     return left
@@ -212,10 +228,32 @@ def emails_in(texts, email=EMAIL):
     return {m for text in texts for m in email.findall(text) if m != "user@example.com"}
 
 
+def names_from(path):
+    """Names from a file, one per line, to replace with the stand-in name."""
+    if not path:
+        return {}
+    lines = Path(path).expanduser().read_text().splitlines()
+    return {line.strip(): "Test" for line in lines if len(line.strip()) >= 2}
+
+
 def main():
-    entries = sessionfile.read(sys.argv[1])
-    real = account_values(entries)
+    args = sys.argv[1:]
+    names = None
+    if "--names" in args:
+        at = args.index("--names")
+        names = args[at + 1]
+        del args[at:at + 2]
+    entries = sessionfile.read(args[0])
+    if not any(e.get("kind") == "start" for e in entries):
+        sys.exit("Scrub failed: this is no recorded session, as it has no start entry. An app log?")
+    real = names_from(names) | account_values(entries)
+    if not real:
+        sys.exit("Scrub failed: the session has no users/me answer, so its names are unknown. "
+                 "Give them with --names FILE.")
     scrubbed = [scrub(e, real) for e in entries]
+    leftover = [e for e in scrubbed if SIGNED_QUERY.search(json.dumps(e, ensure_ascii=False))]
+    if leftover:
+        sys.exit(f"Scrub failed: {len(leftover)} entries still hold signed URLs.")
     left, emails = set(), set()
     for e in scrubbed:
         texts = texts_of(e)
@@ -226,7 +264,7 @@ def main():
     emails |= emails_in([text])
     if left or emails:
         sys.exit(f"Scrub failed: {len(left)} account values and {len(emails)} email addresses are still in the session.")
-    Path(sys.argv[2]).write_bytes(gzip.compress(text.encode()))
+    Path(args[1]).write_bytes(gzip.compress(text.encode()))
     print(f"Scrubbed {len(entries)} entries, replaced {len(real)} account values", file=sys.stderr)
 
 

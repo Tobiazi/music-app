@@ -53,10 +53,15 @@ final class TidalPlayReporter {
            let stored = try? JSONDecoder().decode([LogEntry].self, from: data) {
             log = stored
         }
-        if let data = defaults.data(forKey: Self.pendingKey),
-           let stored = try? JSONDecoder().decode([PendingReport].self, from: data) {
-            pending = stored
-            pendingCount = stored.count
+        if let data = defaults.data(forKey: Self.pendingKey) {
+            if let stored = try? JSONDecoder().decode([PendingReport].self, from: data) {
+                pending = stored
+                pendingCount = stored.count
+            } else {
+                // Kept aside rather than overwritten by the next save.
+                defaults.set(data, forKey: Self.pendingKey + ".unreadable")
+                AppLog.error(.tidal, "The waiting play reports couldn't be read and were set aside")
+            }
         }
         let stream = events.stream()
         listenTask = Task { [weak self] in
@@ -91,6 +96,8 @@ final class TidalPlayReporter {
         case let .ended(end):
             guard let builder = builders.removeValue(forKey: end.playID) else { return }
             finish(builder, end: end)
+        case .checkpoint:
+            break
         }
     }
 
@@ -131,7 +138,8 @@ final class TidalPlayReporter {
             createdAt: Date(),
             trackTitle: track.displayTitle,
             artistName: artistName,
-            payload: payload
+            payload: payload,
+            userID: auth.session?.userId
         )
         pending.append(report)
         if pending.count > 500 { pending.removeFirst(pending.count - 500) }
@@ -155,6 +163,20 @@ final class TidalPlayReporter {
 
     /// Sends the next 50 reports. True when they left the queue and more wait.
     private func sendBatch() async -> Bool {
+        // Plays from before logging in to another account can't be sent
+        // with this account's login.
+        if let user = auth.session?.userId {
+            let other = pending.filter { $0.userID != nil && $0.userID != user }
+            if !other.isEmpty {
+                let ids = Set(other.map(\.id))
+                pending.removeAll { ids.contains($0.id) }
+                savePending()
+                for report in other {
+                    updateLog(report.id, save: false) { $0.outcome = "Not sent: played on another Tidal account" }
+                }
+                saveLog()
+            }
+        }
         guard !pending.isEmpty else { return false }
         let batch = Array(pending.prefix(50))
         let endpoint = settings.reportEndpoint
@@ -163,21 +185,24 @@ final class TidalPlayReporter {
             guard let userID = auth.session?.userId else { throw TidalError.notLoggedIn }
             let request = try makeRequest(batch, endpoint: endpoint, token: token, userID: userID)
             let preview = try previewPayload(batch, endpoint: endpoint, userID: userID, token: token)
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await URLSession.uncached.loggedData(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 { TidalAPI.tokenRefused?(token) }
             let body = String(decoding: data.prefix(2000), as: UTF8.self)
             let sent = (200..<300).contains(status)
             // Retrying can't fix a rejected request, except an expired token or rate limiting.
             let rejected = (400..<500).contains(status) && status != 401 && status != 429
-            for report in batch {
-                updateLog(report.id) { entry in
+            for (index, report) in batch.enumerated() {
+                updateLog(report.id, save: false) { entry in
                     entry.outcome = sent ? "Sent, Tidal accepted it" : (rejected ? "Sent, Tidal rejected it" : "Sending failed, will retry")
                     entry.endpoint = endpoint.title
                     entry.httpStatus = status
                     entry.response = body.isEmpty ? "(empty response)" : body
-                    entry.payload = preview
+                    // The batch's body once, not a copy in every entry.
+                    entry.payload = index == 0 ? preview : "(sent in the batch of \(batch.first?.trackTitle ?? "the first play"))"
                 }
             }
+            saveLog()
             guard sent || rejected else { return false }
             let ids = Set(batch.map(\.id))
             pending.removeAll { ids.contains($0.id) }
@@ -185,11 +210,12 @@ final class TidalPlayReporter {
             return !pending.isEmpty
         } catch {
             for report in batch {
-                updateLog(report.id) { entry in
+                updateLog(report.id, save: false) { entry in
                     entry.outcome = "Sending failed, will retry: \(error.localizedDescription)"
                     entry.endpoint = endpoint.title
                 }
             }
+            saveLog()
             return false
         }
     }
@@ -327,14 +353,14 @@ final class TidalPlayReporter {
         saveLog()
     }
 
-    private func updateLog(_ id: UUID, _ change: (inout LogEntry) -> Void) {
+    private func updateLog(_ id: UUID, save: Bool = true, _ change: (inout LogEntry) -> Void) {
         guard let index = log.firstIndex(where: { $0.id == id }) else { return }
         change(&log[index])
         let entry = log[index]
         let text = "\(entry.trackTitle) by \(entry.artistName): \(entry.outcome)\(entry.httpStatus.map { " (HTTP \($0))" } ?? "")"
         let failed = entry.outcome.localizedCaseInsensitiveContains("fail") || (entry.httpStatus.map { !(200..<300).contains($0) } ?? false)
         failed ? AppLog.error(.tidal, text) : AppLog.note(.tidal, text)
-        saveLog()
+        if save { saveLog() }
     }
 
     private func saveLog() {
@@ -411,6 +437,8 @@ private struct PendingReport: Codable {
     let trackTitle: String
     let artistName: String
     let payload: PlayLogPayload
+    /// The Tidal account the play was made on. Nil for older reports.
+    var userID: Int?
 }
 
 private struct UserInfo: Encodable {

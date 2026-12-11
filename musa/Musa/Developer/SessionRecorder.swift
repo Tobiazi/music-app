@@ -21,12 +21,18 @@ final class SessionRecorder {
     @ObservationIgnored private let connection: StatsConnection
     @ObservationIgnored private let auth: TidalAuth
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored private var sizeObserver: NSObjectProtocol?
     @ObservationIgnored private var lastTextAt: [ObjectIdentifier: String] = [:]
 
     init(connection: StatsConnection, auth: TidalAuth) {
         self.connection = connection
         self.auth = auth
         isRecording = SessionLog.shared.isRecording
+        sizeObserver = NotificationCenter.default.addObserver(
+            forName: SessionLog.stoppedBySizeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshStatus() }
+        }
         if isRecording {
             observeText()
             // After launch, once the window and its size exist.
@@ -75,16 +81,21 @@ final class SessionRecorder {
     func send() async {
         guard !isSending else { return }
         let status = SessionLog.shared.status
-        guard let id = status.id, let data = SessionLog.shared.contents(), !data.isEmpty else {
+        isSending = true
+        defer { isSending = false }
+        // Read and packed off the main thread: a session can be 150 MB.
+        let read = await Task.detached(priority: .userInitiated) { () -> (size: Int, packed: Data?)? in
+            guard let data = SessionLog.shared.contents(), !data.isEmpty else { return nil }
+            return (data.count, try? (data as NSData).compressed(using: .zlib) as Data)
+        }.value
+        guard let id = status.id, let read else {
             lastResult = "There is no recording to send."
             return
         }
-        isSending = true
-        defer { isSending = false }
         do {
             // A short request first, so the long upload goes to the address that answers.
             _ = try await connection.data("health")
-            let packed = try (data as NSData).compressed(using: .zlib) as Data
+            guard let packed = read.packed else { throw StatsError.notConfigured }
             _ = try await connection.data(
                 "api/debug/sessions/\(id)",
                 method: "POST",
@@ -93,7 +104,7 @@ final class SessionRecorder {
                 headers: ["X-Musa-Compression": "deflate"],
                 timeout: 300
             )
-            let size = ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)
+            let size = ByteCountFormatter.string(fromByteCount: Int64(read.size), countStyle: .file)
             lastResult = "Sent \(id), \(size), \(status.lines) entries."
         } catch {
             lastResult = "Not sent: \(error.localizedDescription)"

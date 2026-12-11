@@ -383,7 +383,18 @@ private struct ShareDonut: View {
     let hole: Bool
     let shown: Bool
 
+    /// True when every entry has the server's share of all listening.
+    /// Then "Other" is the rest of the listening, not just the items cut.
+    private var usesShares: Bool { !entries.isEmpty && entries.allSatisfy { $0.share != nil } }
+
     private var slices: [StatEntry] {
+        if usesShares {
+            var positive = entries.filter { ($0.share ?? 0) > 0 }
+            for index in positive.indices { positive[index].value = positive[index].share ?? 0 }
+            let shown = positive.count > 7 ? Array(positive.prefix(6)) : positive
+            let rest = 1 - shown.reduce(0) { $0 + $1.value }
+            return rest > 0.005 ? shown + [StatEntry(id: "Other", label: "Other", value: rest, valueText: "")] : shown
+        }
         let positive = entries.filter { $0.value > 0 }
         guard positive.count > 7 else { return positive }
         let rest = positive.dropFirst(6).reduce(0) { $0 + $1.value }
@@ -392,7 +403,7 @@ private struct ShareDonut: View {
 
     var body: some View {
         let parts = slices
-        let total = max(parts.reduce(0) { $0 + $1.value }, 0.0001)
+        let total = usesShares ? 1 : max(parts.reduce(0) { $0 + $1.value }, 0.0001)
         let names = parts.map(\.label)
         HStack(spacing: 16) {
             Chart(parts) { part in
@@ -437,7 +448,9 @@ private struct SeriesChart: View {
     let style: ChartStyle
     let shown: Bool
 
-    private var stacks: Bool { style != .line && series.count > 1 }
+    /// Shares aren't stacked: two percentages on top of each other mean
+    /// nothing, and went past the top of a 0 to 100 % chart.
+    private var stacks: Bool { !percent && style != .line && series.count > 1 }
 
     var body: some View {
         let names = series.map(\.name)
@@ -502,13 +515,21 @@ private struct SeriesChart: View {
                 .interpolationMethod(.catmullRom)
         case .area:
             AreaMark(x: .value("Date", point.date, unit: bucket), y: .value("Value", value),
-                     stacking: series.count > 1 ? .standard : .unstacked)
+                     stacking: stacks ? .standard : .unstacked)
                 .foregroundStyle(by: .value("Series", name))
                 .interpolationMethod(.catmullRom)
         default:
-            BarMark(x: .value("Date", point.date, unit: bucket), y: .value("Value", value))
-                .foregroundStyle(by: .value("Series", name))
-                .cornerRadius(2)
+            if stacks || series.count < 2 {
+                BarMark(x: .value("Date", point.date, unit: bucket), y: .value("Value", value))
+                    .foregroundStyle(by: .value("Series", name))
+                    .cornerRadius(2)
+            } else {
+                // Side by side rather than stacked.
+                BarMark(x: .value("Date", point.date, unit: bucket), y: .value("Value", value))
+                    .foregroundStyle(by: .value("Series", name))
+                    .position(by: .value("Series", name))
+                    .cornerRadius(2)
+            }
         }
     }
 }

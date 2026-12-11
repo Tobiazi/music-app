@@ -51,6 +51,9 @@ enum PlaybackEvent {
     case bufferingStarted(playID: UUID, position: Double, at: Date)
     case bufferingEnded(playID: UUID, position: Double, at: Date)
     case ended(PlaybackEnd)
+    /// Where an open play stands now, as if it ended here, so it can be
+    /// kept in case Musa is closed before the play ends.
+    case checkpoint(PlaybackEnd)
 
     var playID: UUID {
         switch self {
@@ -58,7 +61,7 @@ enum PlaybackEvent {
         case let .paused(id, _, _), let .resumed(id, _, _): id
         case let .seeked(id, _, _, _, _): id
         case let .bufferingStarted(id, _, _), let .bufferingEnded(id, _, _): id
-        case let .ended(end): end.playID
+        case let .ended(end), let .checkpoint(end): end.playID
         }
     }
 }

@@ -100,7 +100,12 @@ final class LyricsController {
         }
 
         guard let index else {
-            if !(settings.lockScreenLyrics == .artwork && LockScreenArt.isSupported) {
+            if settings.lockScreenLyrics == .artwork, !LockScreenArt.isSupported,
+               let shown = lyrics.lineIndex(at: now + offset + artworkLead) {
+                // The first line comes in early too, like every other line.
+                player.setLockScreenLine(nil)
+                lockArt.showLyrics(artworkContent(lyrics, shown), upcoming: artworkContent(lyrics, shown + 1))
+            } else if !(settings.lockScreenLyrics == .artwork && LockScreenArt.isSupported) {
                 clearLockScreen()
             }
             updateLiveActivity(line: nil, next: lyrics.lines.first.map { Self.shown($0.text) }, until: lyrics.lines.first.map(position(of:)))
@@ -122,10 +127,7 @@ final class LyricsController {
             break
         case .artwork:
             player.setLockScreenLine(nil)
-            // With a transition, the artwork changes a little early, so the
-            // new line is halfway in as it's sung.
-            let lead = settings.lyricTransition == .cut ? 0 : settings.lyricTransitionSeconds / 2
-            let shown = lyrics.lineIndex(at: now + offset + lead) ?? index
+            let shown = lyrics.lineIndex(at: now + offset + artworkLead) ?? index
             lockArt.showLyrics(artworkContent(lyrics, shown), upcoming: artworkContent(lyrics, shown + 1))
         }
     }
@@ -174,7 +176,9 @@ final class LyricsController {
             next: next,
             isPlaying: player.isPlaying,
             transition: settings.lyricTransition,
-            timing: LyricsLiveActivity.Timing(
+            // While the stream loads or stalls the song stands still, so
+            // bars moved on by iOS would run ahead of it.
+            timing: player.isLoading || player.isBuffering ? nil : LyricsLiveActivity.Timing(
                 elapsed: player.livePosition, duration: player.duration, lineStart: start, lineEnd: end,
                 karaoke: settings.liveActivityKaraoke, showsProgress: settings.liveActivityProgress
             )
@@ -203,13 +207,19 @@ final class LyricsController {
         )
     }
 
+    /// With a transition, the artwork changes a little early, so the new
+    /// line is halfway in as it's sung.
+    private var artworkLead: Double {
+        settings.lyricTransition == .cut ? 0 : settings.lyricTransitionSeconds / 2
+    }
+
     /// The offset set for a track, in seconds.
     static func savedOffset(for trackID: String) -> Double {
         (UserDefaults.standard.dictionary(forKey: offsetsKey) as? [String: Double])?[trackID] ?? 0
     }
 
     /// Lookups of the playing track's lyrics that failed in a row, and
-    /// when to try again: after 10 s, then 20, 40, and every 2 minutes.
+    /// when to try again: after 10 s, then 20, 40, 80 and every 2 minutes.
     @ObservationIgnored private var failedLookups = 0
     @ObservationIgnored private var retryAt: Date?
 
@@ -231,6 +241,11 @@ final class LyricsController {
             return
         }
         guard !missing.contains(next.id), upcomingLookup != next.id else { return }
+        // A downloaded track's lyrics are on the phone, also offline.
+        if let saved = LyricsDisk.load(next.id), saved.isSynced || saved.text?.isEmpty == false {
+            cache[next.id] = saved
+            return
+        }
         upcomingLookup = next.id
         Task { [weak self] in
             guard let self else { return }
@@ -283,21 +298,24 @@ final class LyricsController {
             LockArtStatus.shared.lyrics = "No lyrics"
             return
         }
-        // Downloaded tracks' lyrics are on the phone.
-        if let saved = LyricsDisk.load(id) {
-            if saved.isSynced || saved.text?.isEmpty == false {
-                cache[id] = saved
-                lyrics = saved
-                state = .loaded
-                LockArtStatus.shared.lyrics = Self.describe(saved)
-            } else {
-                missing.insert(id)
-                state = .none
-                LockArtStatus.shared.lyrics = "No lyrics"
-            }
+        // Downloaded tracks' lyrics are on the phone. A track saved without
+        // synced lyrics is asked about again, as Tidal may have them now.
+        let saved = LyricsDisk.load(id)
+        if let saved, saved.isSynced {
+            cache[id] = saved
+            lyrics = saved
+            state = .loaded
+            LockArtStatus.shared.lyrics = Self.describe(saved)
             return
         }
         state = .loading
+        if let saved, saved.text?.isEmpty == false {
+            // Shown until the lookup answers, and kept if it fails.
+            cache[id] = saved
+            lyrics = saved
+            state = .loaded
+            LockArtStatus.shared.lyrics = Self.describe(saved)
+        }
         loadTask = Task { [weak self] in
             guard let self else { return }
             let found: Lyrics?
@@ -307,6 +325,15 @@ final class LyricsController {
                 // Offline or a failed request: tried again in a moment, instead
                 // of remembering it as a track without lyrics.
                 guard !Task.isCancelled, self.trackID == id else { return }
+                // Offline with lyrics saved on the phone: those are enough.
+                if saved != nil {
+                    if self.lyrics == nil {
+                        self.missing.insert(id)
+                        self.state = .none
+                        LockArtStatus.shared.lyrics = "No lyrics"
+                    }
+                    return
+                }
                 self.state = .none
                 self.failedLookups += 1
                 self.retryAt = Date().addingTimeInterval(min(10 * pow(2, Double(self.failedLookups - 1)), 120))
@@ -320,7 +347,7 @@ final class LyricsController {
                 self.lyrics = found
                 self.state = .loaded
                 LockArtStatus.shared.lyrics = Self.describe(found)
-            } else {
+            } else if self.lyrics == nil {
                 self.missing.insert(id)
                 self.state = .none
                 LockArtStatus.shared.lyrics = "No lyrics"

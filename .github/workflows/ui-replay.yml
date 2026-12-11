@@ -2,7 +2,10 @@ name: Musa UI replay
 
 # Plays back a session recorded with Musa's developer options in the iOS
 # Simulator and keeps a screenshot of every step. Start it with
-# musa/uitest/replay.sh, which uploads the session to the ui-sessions release.
+# musa/uitest/replay.sh, which uploads the session to the ui-sessions release,
+# encrypted with the MUSA_REPLAY_KEY secret. The results are encrypted with the
+# same key, since this repo and its artifacts are public, and the session is
+# deleted from the release at the end.
 # macOS minutes count 10x on the free plan; a replay takes about 10 to 15.
 on:
   workflow_dispatch:
@@ -15,7 +18,12 @@ on:
         default: "0"
 
 permissions:
-  contents: read
+  # To delete the session from the release afterwards.
+  contents: write
+
+concurrency:
+  group: ui-replay
+  cancel-in-progress: false
 
 jobs:
   replay:
@@ -32,7 +40,7 @@ jobs:
 
       - name: Select newest stable Xcode
         run: |
-          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc' | sort -V | tail -1)
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)
           sudo xcode-select -s "$XCODE"
           xcodebuild -version
 
@@ -42,9 +50,16 @@ jobs:
       - name: Download the session
         env:
           GH_TOKEN: ${{ github.token }}
+          MUSA_REPLAY_KEY: ${{ secrets.MUSA_REPLAY_KEY }}
         run: |
+          if [ -z "$MUSA_REPLAY_KEY" ]; then
+            echo "::error::The MUSA_REPLAY_KEY secret is missing. musa/uitest/replay.sh sets it."
+            exit 1
+          fi
           mkdir -p "$RUNNER_TEMP/session" "$OUT"
-          gh release download ui-sessions --pattern "$SESSION" --dir "$RUNNER_TEMP/session"
+          gh release download ui-sessions --pattern "$SESSION.enc" --dir "$RUNNER_TEMP/session"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:MUSA_REPLAY_KEY \
+            -in "$RUNNER_TEMP/session/$SESSION.enc" -out "$RUNNER_TEMP/session/$SESSION"
 
       - name: Prepare the steps
         run: python3 musa/uitest/prepare.py "$RUNNER_TEMP/session/$SESSION" --out "$OUT" --limit "$LIMIT" >> "$GITHUB_ENV"
@@ -97,7 +112,9 @@ jobs:
             -destination "id=$SIM_UDID" -derivedDataPath build/derived \
             -only-testing:MusaUITests/ReplayTests/testReplay \
             -resultBundlePath "$RUNNER_TEMP/Replay.xcresult" \
-            | tee "$OUT/xcodebuild.log" | grep -E "error|failed|passed|Test Case" || true
+            2>&1 | tee "$OUT/xcodebuild.log" | { grep -E "error|failed|passed|Test Case" || true; }
+          # The run fails at the end, after the results are saved.
+          echo "REPLAY_STATUS=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
 
       - name: Export screenshots and logs
         if: always()
@@ -108,9 +125,32 @@ jobs:
           ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i musa && \
             cp ~/Library/Logs/DiagnosticReports/*Musa* "$OUT/" || true
 
+      - name: Encrypt the results
+        if: always()
+        env:
+          MUSA_REPLAY_KEY: ${{ secrets.MUSA_REPLAY_KEY }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/sealed"
+          tar -czf - -C "$OUT" . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt \
+            -pass env:MUSA_REPLAY_KEY -out "$RUNNER_TEMP/sealed/replay.tar.gz.enc"
+
       - uses: actions/upload-artifact@v5
         if: always()
         with:
           name: replay-${{ inputs.session }}
-          path: ${{ runner.temp }}/replay
+          path: ${{ runner.temp }}/sealed/replay.tar.gz.enc
           retention-days: 7
+
+      - name: Delete the session from the release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release delete-asset ui-sessions "$SESSION.enc" --yes || true
+
+      - name: Fail if the replay failed
+        if: always()
+        run: |
+          if [ "${REPLAY_STATUS:-1}" != "0" ]; then
+            echo "::error::The replay test failed (xcodebuild exit ${REPLAY_STATUS:-unknown})."
+            exit 1
+          fi
