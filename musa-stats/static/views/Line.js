@@ -10,8 +10,10 @@ Musa.views.Line = function (el, data, view, ctx) {
   const height = view.height || 200;
   const left = 36, right = 10, top = 12, bottom = 24;
   const plotW = width - left - right, plotH = height - top - bottom;
-  const values = rows.map((r) => r[view.y] || 0);
-  const { max, step } = M.niceMax(Math.max(...values));
+  // A missing value, such as taste similarity with nothing to compare,
+  // leaves a gap rather than reading as 0.
+  const values = rows.map((r) => (r[view.y] == null ? null : r[view.y]));
+  const { max, step } = M.niceMax(Math.max(0, ...values.filter((v) => v != null)));
   const x = (i) => left + (i * plotW) / (rows.length - 1);
   const y = (v) => top + plotH - (v / max) * plotH;
   const svg = M.chart(width, height);
@@ -28,15 +30,30 @@ Musa.views.Line = function (el, data, view, ctx) {
       svg.append(M.s("text", { x: x(i), y: height - 6, "text-anchor": i === 0 ? "start" : "middle" }, s));
     }
   });
-  const d = values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
+  // One line and one area for each run of known values.
+  const runs = [];
+  values.forEach((v, i) => {
+    if (v == null) return;
+    if (i === 0 || values[i - 1] == null) runs.push([]);
+    runs[runs.length - 1].push(i);
+  });
+  let d = "", area = "";
+  for (const run of runs) {
+    const pts = run.map((i) => `${x(i).toFixed(1)},${y(values[i]).toFixed(1)}`);
+    d += `M${pts.join("L")}`;
+    area += `M${x(run[0]).toFixed(1)},${y(0)}L${pts.join("L")}L${x(run[run.length - 1]).toFixed(1)},${y(0)}Z`;
+  }
   svg.append(
-    M.s("path", { d: `${d}L${x(rows.length - 1)},${y(0)}L${x(0)},${y(0)}Z`, style: { fill: "var(--accent-wash)" } }),
+    M.s("path", { d: area, style: { fill: "var(--accent-wash)" } }),
     M.s("path", { d, style: { fill: "none", stroke: "var(--accent)", strokeWidth: 2, strokeLinejoin: "round", strokeLinecap: "round" } }),
   );
   const last = rows.length - 1;
-  svg.append(
-    M.s("circle", { cx: x(last), cy: y(values[last]), r: 4, style: { fill: "var(--accent)", stroke: "var(--surface)", strokeWidth: 2 } }),
-  );
+  const lastKnown = values.findLastIndex((v) => v != null);
+  if (lastKnown >= 0) {
+    svg.append(
+      M.s("circle", { cx: x(lastKnown), cy: y(values[lastKnown]), r: 4, style: { fill: "var(--accent)", stroke: "var(--surface)", strokeWidth: 2 } }),
+    );
+  }
   const cross = M.s("line", { y1: top, y2: top + plotH, style: { stroke: "var(--axis)", strokeWidth: 1, display: "none" } });
   const dot = M.s("circle", { r: 4, style: { fill: "var(--accent)", stroke: "var(--surface)", strokeWidth: 2, display: "none" } });
   svg.append(cross, dot);
@@ -49,8 +66,9 @@ Musa.views.Line = function (el, data, view, ctx) {
     cross.setAttribute("x1", x(i));
     cross.setAttribute("x2", x(i));
     dot.setAttribute("cx", x(i));
-    dot.setAttribute("cy", y(values[i]));
-    cross.style.display = dot.style.display = "";
+    dot.setAttribute("cy", y(values[i] ?? 0));
+    cross.style.display = "";
+    dot.style.display = values[i] == null ? "none" : "";
     const r = rows[i];
     let html = `<b>${M.esc(when(r[view.x]))}</b><br>${M.label(view.y)}: ${M.esc(M.fmt(r[view.y], ySpec))}`;
     if (view.y !== "minutes" && r.minutes != null) html += `<br>Minutes: ${M.esc(M.minutes(r.minutes))}`;

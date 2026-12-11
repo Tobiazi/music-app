@@ -48,8 +48,11 @@
     periods.append(M.h("button", { type: "button", "data-period": value, onclick: () => {
       state.period = value;
       if (value === "custom" && !state.from) {
-        state.from = M.addDays(new Date().toISOString().slice(0, 10), -29);
-        state.to = new Date().toISOString().slice(0, 10);
+        // The local date: toISOString is UTC, a day behind after midnight here.
+        const now = new Date();
+        const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+        state.from = M.addDays(today, -29);
+        state.to = today;
       }
       syncControls();
       if (value !== "custom" || state.from) refresh();
@@ -185,9 +188,11 @@
     return plays.el;
   }
   async function loadPlays(reset) {
-    if (reset) plays.before = null;
+    if (reset) plays.before = plays.afterId = null;
     const qs = new URLSearchParams({ limit: 25 });
     if (plays.before) qs.set("before", plays.before);
+    // Plays that started at the same moment as the last one shown come next.
+    if (plays.afterId) qs.set("after_id", plays.afterId);
     try {
       const data = await M.getJSON(`/api/plays?${qs}`);
       if (reset) plays.list.replaceChildren();
@@ -207,6 +212,7 @@
         plays.list.append(li);
       }
       plays.before = data.next_before;
+      plays.afterId = data.next_after_id;
       plays.more.style.display = data.next_before ? "" : "none";
     } catch (err) {
       plays.list.replaceChildren(M.h("li", { class: "msg error" }, err.message));

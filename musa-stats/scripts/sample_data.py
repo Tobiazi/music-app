@@ -220,7 +220,12 @@ def main():
     parser.add_argument("--seed", type=int, default=7)
     args = parser.parse_args()
 
+    if args.days < 1:
+        sys.exit("--days must be at least 1.")
     path = Path(args.db)
+    # The server's own database, even right after a reset, when it's empty.
+    if path.resolve() == (Path(__file__).resolve().parent.parent / "musa-stats.db").resolve():
+        sys.exit(f"{path} is the server's own database. Refusing to add sample plays to it.")
     if path.exists():
         conn = sqlite3.connect(path)
         try:

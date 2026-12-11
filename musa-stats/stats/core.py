@@ -82,6 +82,11 @@ def parse_date(value, what):
         raise ParamError(f"{what} must be a date in the form YYYY-MM-DD")
 
 
+EARLIEST_DATE = date(2000, 1, 1)
+# Larger counts are no use, and SQLite's integers end at 2**63.
+MAX_INT_PARAM = 10**6
+
+
 def resolve_period(args, today, earliest, default="30d"):
     """Turn period, from and to into a concrete date range.
 
@@ -109,6 +114,12 @@ def resolve_period(args, today, earliest, default="30d"):
             raise ParamError(f"period must be one of {', '.join(PERIOD_NAMES)}")
     if start > end:
         raise ParamError("from must not be after to")
+    # Far-off dates overflow the date maths, and a range of millenia in day
+    # buckets would take all the memory.
+    if start < EARLIEST_DATE:
+        raise ParamError(f"from must not be before {EARLIEST_DATE.isoformat()}")
+    if end > today + timedelta(days=366):
+        raise ParamError("to must not be more than a year from today")
     previous = None
     if name != "all":
         length = (end - start).days + 1
@@ -343,6 +354,8 @@ def parse_params(st, args):
                 raise ParamError(f"{key} must be an integer")
             if out[key] < 0:
                 raise ParamError(f"{key} must not be negative")
+            if out[key] > MAX_INT_PARAM:
+                raise ParamError(f"{key} must be at most {MAX_INT_PARAM}")
         elif spec is bool:
             out[key] = raw.lower() in ("1", "true", "yes")
         else:

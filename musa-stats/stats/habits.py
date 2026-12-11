@@ -55,7 +55,7 @@ def weekdays(q: Query):
     view=[Bar(x="t", y="sessions"), Line(x="t", y="average_minutes")],
 )
 def sessions(q: Query, bucket="auto"):
-    """Listening sessions per bucket. A session is a run of plays with less than
+    """Listening sessions per bucket. A session is a run of plays with at most
     20 minutes between one play's end and the next one's start.
 
     The response also has `total`, `average_minutes`, `longest_minutes` and

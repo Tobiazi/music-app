@@ -6,12 +6,15 @@ harmless. The API format is in API.md.
 
 Env:
   MUSA_DB     SQLite path (default: ./musa-stats.db)
-  MUSA_TOKEN  API token for POST /api/plays. If unset, read from ./token.txt,
-              which the server creates with mode 0600 on first run.
+  MUSA_TOKEN  API token for every POST: plays, tracks, sessions and reset. If
+              unset, read from ./token.txt, which the server creates with mode
+              0600 on first run.
   MUSA_PORT   default 5007
   MUSA_ALLOW  comma-separated networks that may read stats, default
               192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128
   MUSA_SESSIONS  folder for recorded app sessions (default: ./debug-sessions)
+  MUSA_HOSTS  comma-separated host names the stats may be read under, besides
+              IP addresses, localhost and *.ts.net (default: macbook,macbook.local)
 """
 import gzip
 import ipaddress
@@ -19,6 +22,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import zlib
 from datetime import datetime
 from pathlib import Path
@@ -62,6 +66,29 @@ def address_allowed(addr, networks):
     return any(ip.version == n.version and ip in n for n in networks)
 
 
+def host_allowed(host, names):
+    """Whether a read may be answered under this Host header. A web page can
+    point its own domain at this server (DNS rebinding) and read the stats as
+    its own, so only IP addresses and known names are answered."""
+    host = (host or "").lower()
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        pass
+    return host in names or host == "localhost" or host.endswith(".ts.net")
+
+
+# The largest JSON body: thousands of plays fit in a few megabytes.
+MAX_JSON_BYTES = 20 * 1024 * 1024
+# All recorded sessions together, so uploads can't fill the disk.
+MAX_SESSIONS_TOTAL = 2 * 1024 * 1024 * 1024
+
+
 def view_scripts():
     """Every view type in static/views/, so a new file there is loaded by the pages."""
     return sorted(p.name for p in (HERE / "static" / "views").glob("*.js"))
@@ -75,6 +102,7 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
     db_path = str(db_path or os.environ.get("MUSA_DB") or HERE / "musa-stats.db")
     token = token or load_token()
     networks = parse_networks(allow or os.environ.get("MUSA_ALLOW") or DEFAULT_ALLOW)
+    host_names = {h.strip().lower() for h in (os.environ.get("MUSA_HOSTS") or "macbook,macbook.local").split(",") if h.strip()}
     today = today or db.local_today
     sessions_dir = Path(sessions_dir or os.environ.get("MUSA_SESSIONS") or HERE / "debug-sessions")
     db.init_db(db_path)
@@ -102,6 +130,8 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
                 return
         if not address_allowed(request.remote_addr, networks):
             abort(403, description="only the home network and the tailnet can read stats")
+        if not host_allowed(request.host, host_names):
+            abort(403, description="unknown host name; add it to MUSA_HOSTS")
 
     @app.errorhandler(HTTPException)
     def http_error(error):
@@ -111,9 +141,21 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
     def health():
         return jsonify(ok=True)
 
+    def json_body():
+        if (request.content_length or 0) > MAX_JSON_BYTES:
+            abort(413, description="the body is larger than 20 MB")
+        # A chunked body has no length, so the read itself stops at the limit.
+        data = request.stream.read(MAX_JSON_BYTES + 1)
+        if len(data) > MAX_JSON_BYTES:
+            abort(413, description="the body is larger than 20 MB")
+        try:
+            return json.loads(data)
+        except (ValueError, UnicodeDecodeError):
+            return None
+
     @app.route("/api/plays", methods=["POST"])
     def submit_plays():
-        body = request.get_json(silent=True)
+        body = json_body()
         plays = body.get("plays") if isinstance(body, dict) else None
         try:
             stored = db.ingest(conn(), plays)
@@ -126,7 +168,7 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
     def submit_tracks():
         """Track details that the client looked up on Tidal after the plays:
         genres, moods, bpm, key, popularity and the album's release date."""
-        body = request.get_json(silent=True)
+        body = json_body()
         tracks = body.get("tracks") if isinstance(body, dict) else None
         try:
             stored = db.store_details(conn(), tracks)
@@ -179,10 +221,20 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
                 abort(400, description="the body isn't raw deflate data")
         sessions_dir.mkdir(parents=True, exist_ok=True)
         path = sessions_dir / f"{session_id}.jsonl.gz"
-        partial = path.with_suffix(".part")
-        with gzip.open(partial, "wb") as out:
-            out.write(body)
-        partial.replace(path)
+        others = sum(p.stat().st_size for p in sessions_dir.glob("*.jsonl.gz") if p != path)
+        if others + len(body) // 4 > MAX_SESSIONS_TOTAL:
+            abort(507, description="the stored sessions take 2 GB; delete some on the server")
+        # A file of its own for each upload, so two uploads of one id at
+        # once can't mix: the last to finish wins.
+        with tempfile.NamedTemporaryFile(dir=sessions_dir, prefix=f".{session_id}-", suffix=".part", delete=False) as raw:
+            partial = Path(raw.name)
+            try:
+                with gzip.GzipFile(fileobj=raw, mode="wb") as out:
+                    out.write(body)
+            except BaseException:
+                partial.unlink(missing_ok=True)
+                raise
+        os.replace(partial, path)
         lines = body.count(b"\n") + (1 if body and not body.endswith(b"\n") else 0)
         return jsonify(stored=session_id, bytes=len(body), lines=lines)
 

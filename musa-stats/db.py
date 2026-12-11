@@ -5,6 +5,7 @@ computes each play's date, hour and weekday in Europe/Helsinki time once, at
 ingest, so stats queries never need time zone math.
 """
 import json
+import math
 import re
 import sqlite3
 import time
@@ -265,6 +266,8 @@ def cast(value, kind, what):
         raise ValueError(f"{what} must be a string")
     if kind in (int, float) and (isinstance(value, bool) or not isinstance(value, (int, float))):
         raise ValueError(f"{what} must be a number")
+    if kind in (int, float) and not math.isfinite(value):
+        raise ValueError(f"{what} must be a finite number")
     return kind(value)
 
 
@@ -279,6 +282,19 @@ def entity_id(obj, what):
 
 def columns(obj, fields, what):
     return {col: cast(obj.get(key), kind, f"{what}.{key}") for key, (col, kind) in fields.items()}
+
+
+def parse_play_named(play, received_at):
+    """parse_play, with every error naming the play: the client drops only
+    the play a 400 names and keeps sending the rest."""
+    play_id = play.get("id") if isinstance(play, dict) else None
+    try:
+        return parse_play(play, received_at)
+    except (ValueError, TypeError, AttributeError, OverflowError) as e:
+        message = str(e) or type(e).__name__
+        if isinstance(play_id, str) and play_id and play_id not in message:
+            message = f"play {play_id}: {message}"
+        raise ValueError(message) from e
 
 
 def parse_play(play, received_at):
@@ -418,6 +434,14 @@ def upsert(conn, table, row, now):
 
 def store_snapshot(conn, snapshot, now):
     track = snapshot["track"]
+    if track.get("details_status") == "not_found":
+        # Tidal sometimes leaves a track out of one answer. Details found
+        # before stay, or every past listen would drop out of the genre stats.
+        known = conn.execute("SELECT details_status FROM tracks WHERE id = ? AND details_at IS NOT NULL",
+                             (track["id"],)).fetchone()
+        if known and known[0] in ("complete", "no_genres"):
+            track = {**track, "details_status": None}
+            snapshot = {**snapshot, "track": track, "genres": None, "moods": None}
     if snapshot["album"]:
         album = snapshot["album"]
         upsert(conn, "albums", album, now)
@@ -454,7 +478,7 @@ def ingest(conn, plays, now=None):
     if len(plays) > MAX_BATCH:
         raise ValueError(f"at most {MAX_BATCH} plays per request")
     now = time.time() if now is None else now
-    parsed = [parse_play(p, now) for p in plays]
+    parsed = [parse_play_named(p, now) for p in plays]
     with conn:
         for row, snapshot in parsed:
             conn.execute(UPSERT_PLAY, row)
@@ -529,6 +553,12 @@ def backup(conn, folder):
     folder.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     path = folder / f"musa-stats-{stamp}.db"
+    # Two resets in one second would otherwise write the emptied database
+    # over the first backup.
+    n = 1
+    while path.exists():
+        n += 1
+        path = folder / f"musa-stats-{stamp}-{n}.db"
     target = sqlite3.connect(path)
     try:
         conn.backup(target)

@@ -167,7 +167,7 @@ When the lookup fails, the play goes without. To catch up on those tracks and on
 
 `GET /api/tracks/details-status` counts the played tracks by `detailsStatus`, plus `missing` for tracks not looked up yet and `unknown` for tracks sent without a status: `{"complete": 940, "no_genres": 31, "not_found": 2, "missing": 20, "unknown": 0}`.
 
-The answer lists the stored ids: `{"stored": ["20115564"]}`. Sent genres and moods replace the stored ones. A play's own snapshot has no genres, so it leaves them alone. A track Tidal no longer has can be sent as just `{"id": "..."}`, which marks it done with no genres.
+The answer lists the stored ids: `{"stored": ["20115564"]}`. Sent genres and moods replace the stored ones. A play's snapshot without genres leaves them alone. A snapshot marked `not_found` doesn't replace details found before, since Tidal sometimes leaves a track out of one answer. A track Tidal no longer has can be sent as just `{"id": "..."}`, which marks it done with no genres.
 
 ## Resetting
 

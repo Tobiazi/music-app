@@ -48,7 +48,7 @@ def skip_positions(q: Query):
         f"""SELECT MIN(9, MAX(0, CAST(10.0 * (COALESCE(p.start_position_ms, 0) + p.ms_played)
                                       / p.duration_ms AS INTEGER))) AS b, COUNT(*)
             FROM all_plays p
-            WHERE {q.where} AND p.is_skip AND p.duration_ms > 0
+            WHERE {q.where} AND p.is_skip AND p.duration_ms > 0 AND p.ms_played IS NOT NULL
             GROUP BY 1"""
     ).fetchall())
     total = sum(found.values())
