@@ -133,14 +133,22 @@ struct SearchView: View {
             Section {
                 ForEach(history.entries.prefix(browse.modules.isEmpty ? 30 : 8)) { entry in
                     HStack(spacing: 12) {
-                        Button {
-                            openEntry(entry)
-                        } label: {
-                            entryLabel(entry)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
+                        if case let .track(track) = entry {
+                            // The full track row, so a swipe right queues the
+                            // track and a long press opens its menu.
+                            TrackRow(track: track, context: context) {
+                                openEntry(entry)
+                            }
+                        } else {
+                            Button {
+                                openEntry(entry)
+                            } label: {
+                                entryLabel(entry)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                         Button {
                             withAnimation { history.remove(entry) }
                         } label: {
