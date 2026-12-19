@@ -582,9 +582,21 @@ struct LoginView: View {
     }
 }
 
+extension View {
+    /// Closes the keyboard when Search is pressed in this page's search bar.
+    func closesKeyboardOnSearch() -> some View {
+        onSubmit(of: .search) {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        }
+    }
+}
+
 /// Closes the keyboard when anything other than a text field or search bar is
 /// tapped. The tap still reaches what was tapped, so a button works on the
 /// same tap that closes the keyboard.
+///
+/// Return also closes the keyboard in every one-line text field and search
+/// bar, even an empty one. Multi-line fields keep Return for a new line.
 private struct KeyboardDismissal: UIViewRepresentable {
     func makeUIView(context: Context) -> InstallerView { InstallerView() }
     func updateUIView(_ uiView: InstallerView, context: Context) {}
@@ -598,14 +610,41 @@ private struct KeyboardDismissal: UIViewRepresentable {
             tap.delegate = self
             return tap
         }()
+        private var observesFields = false
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             tap.view?.removeGestureRecognizer(tap)
             window?.addGestureRecognizer(tap)
+            if window != nil, !observesFields {
+                observesFields = true
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(fieldBeganEditing(_:)),
+                    name: UITextField.textDidBeginEditingNotification,
+                    object: nil
+                )
+            }
         }
 
         @objc private func tapped() {
+            window?.endEditing(true)
+        }
+
+        /// Makes Return work and close the keyboard in the field being edited.
+        @objc private func fieldBeganEditing(_ note: Notification) {
+            guard let field = note.object as? UITextField, field.window === window else { return }
+            // A search bar greys out its Search key while it's empty, so
+            // Return did nothing there.
+            if field.enablesReturnKeyAutomatically {
+                field.enablesReturnKeyAutomatically = false
+                field.reloadInputViews()
+            }
+            // UIKit ignores a target and action it already has.
+            field.addTarget(self, action: #selector(returnPressed), for: .editingDidEndOnExit)
+        }
+
+        @objc private func returnPressed() {
             window?.endEditing(true)
         }
 

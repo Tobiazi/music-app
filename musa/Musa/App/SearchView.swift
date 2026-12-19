@@ -99,6 +99,7 @@ struct SearchView: View {
             searchFieldIsFocused = true
         }
         .onSubmit(of: .search) {
+            searchFieldIsFocused = false
             if let link = TidalLink(text: trimmedQuery) {
                 Task { await navigation.open(link, catalog: catalog, player: player) }
             } else {

@@ -166,6 +166,7 @@ struct FavoriteAlbumsView: View {
         }
         .navigationTitle("Albums")
         .searchable(text: $query, prompt: "Find in albums")
+        .closesKeyboardOnSearch()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -257,6 +258,7 @@ struct FavoriteArtistsView: View {
         }
         .navigationTitle("Artists")
         .searchable(text: $query, prompt: "Find in artists")
+        .closesKeyboardOnSearch()
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -363,6 +365,7 @@ struct PlaylistsView: View {
         }
         .navigationTitle("Playlists")
         .searchable(text: $query, prompt: "Find in playlists")
+        .closesKeyboardOnSearch()
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Menu {
