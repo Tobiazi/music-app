@@ -54,7 +54,7 @@ def top_tags(q: Query, kind, limit):
     table, column = TAGS[kind]
     q.info["coverage"] = coverage(q, table)
     rows = q.rows(
-        f"""SELECT tag AS {column}, ROUND(SUM(w), 1) AS weighted_listens,
+        f"""SELECT tag AS {column}, ROUND(SUM(w), 1) AS weighted_listens, SUM(w) AS exact,
                    ROUND(SUM(w * ms_played) / 60000.0, 1) AS minutes
             FROM ({tagged(q, table, column)})
             GROUP BY tag ORDER BY SUM(w) DESC, tag LIMIT ?""",
@@ -70,7 +70,7 @@ def top_tags(q: Query, kind, limit):
     ):
         found[r["tag"]].append({"t": r["t"], "listens": r["listens"]})
     for r in rows:
-        r["share"] = round(r["weighted_listens"] / total, 3) if total else 0.0
+        r["share"] = round(r.pop("exact") / total, 3)
         r["series"] = q.fill(found[r[column]], bucket, {"listens": 0})
     return rows
 

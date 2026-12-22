@@ -125,7 +125,9 @@ def streaks(q: Query):
     """
     all_days = [date.fromisoformat(r["d"]) for r in q.rows(
         f"SELECT DISTINCT p.local_date AS d FROM {q.plays} p ORDER BY 1")]
-    current = next((r for r in runs(all_days) if r[1] >= q.today - timedelta(days=1)), None)
+    # Plays dated after today come from a phone clock set ahead.
+    past = [d for d in all_days if d <= q.today]
+    current = next((r for r in runs(past) if r[1] >= q.today - timedelta(days=1)), None)
     in_period = [d for d in all_days if q.period.start <= d <= q.period.end]
     longest = max(runs(in_period), key=lambda r: ((r[1] - r[0]).days, r[1]), default=None)
     return {

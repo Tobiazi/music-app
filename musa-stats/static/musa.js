@@ -57,8 +57,10 @@
     v == null || Number.isNaN(v)
       ? "–"
       : Number(v).toLocaleString("en-US", { maximumFractionDigits: digits });
-  M.compact = (v) => {
+  M.compact = (v, step) => {
     const a = Math.abs(v);
+    // An axis label needs the decimals of its step: 0.25, not 0.3.
+    if (step && step < 1) return M.num(v, 3 - Math.floor(Math.log10(step)));
     if (a >= 1e6) return M.num(v / 1e6, 1) + "M";
     if (a >= 1e4) return M.num(v / 1e3, 0) + "K";
     return M.num(v, a < 10 && v % 1 ? 1 : 0);
@@ -158,7 +160,10 @@
   let tipEl = null;
   M.tip = {
     show(evt, html) {
-      if (!tipEl) tipEl = document.body.appendChild(M.h("div", { class: "tip", role: "tooltip" }));
+      if (!tipEl) tipEl = M.h("div", { class: "tip", role: "tooltip" });
+      // An open dialog covers everything outside it.
+      const parent = document.querySelector("dialog[open]") || document.body;
+      if (tipEl.parentNode !== parent) parent.append(tipEl);
       tipEl.innerHTML = html;
       tipEl.classList.add("show");
       const pad = 14, r = tipEl.getBoundingClientRect();
@@ -234,7 +239,7 @@
     for (let v = 0; v <= max + 1e-9; v += step) {
       svg.append(
         M.s("line", { class: v === 0 ? "axis" : "grid", x1: left, x2: width - right, y1: y(v), y2: y(v) }),
-        M.s("text", { x: left - 6, y: y(v) + 4, "text-anchor": "end" }, M.compact(v)),
+        M.s("text", { x: left - 6, y: y(v) + 4, "text-anchor": "end" }, M.compact(v, step)),
       );
     }
     const n = points.length || 1;

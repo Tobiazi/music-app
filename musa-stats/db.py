@@ -255,6 +255,20 @@ def parse_duration_ms(value):
     return round(seconds * 1000)
 
 
+# Far below 2**63, so SUM over many plays can't overflow in SQLite.
+MAX_INT = 10**12
+MAX_JSON_DEPTH = 100  # SQLite refuses JSON deeper than 1000
+
+
+def check_depth(value, what):
+    level, depth = [value], 0
+    while level:
+        depth += 1
+        if depth > MAX_JSON_DEPTH:
+            raise ValueError(f"{what} is nested too deeply")
+        level = [x for v in level if isinstance(v, (list, dict)) for x in (v.values() if isinstance(v, dict) else v)]
+
+
 def cast(value, kind, what):
     if value is None:
         return None
@@ -268,6 +282,10 @@ def cast(value, kind, what):
         raise ValueError(f"{what} must be a number")
     if kind in (int, float) and not math.isfinite(value):
         raise ValueError(f"{what} must be a finite number")
+    if kind is int and abs(value) > MAX_INT:
+        raise ValueError(f"{what} is too large")
+    if kind is str:
+        str(value).encode()  # a lone surrogate can't be stored
     return kind(value)
 
 
@@ -290,7 +308,7 @@ def parse_play_named(play, received_at):
     play_id = play.get("id") if isinstance(play, dict) else None
     try:
         return parse_play(play, received_at)
-    except (ValueError, TypeError, AttributeError, OverflowError) as e:
+    except (ValueError, TypeError, AttributeError, OverflowError, OSError) as e:
         message = str(e) or type(e).__name__
         if isinstance(play_id, str) and play_id and play_id not in message:
             message = f"play {play_id}: {message}"
@@ -324,7 +342,8 @@ def parse_play(play, received_at):
         values[name] = cast(play.pop(name, None), kind, f"play {play_id}: {name}")
     for name in PLAY_JSON_FIELDS:
         value = play.pop(name, None)
-        values[name] = None if value is None else json.dumps(value, ensure_ascii=False)
+        check_depth(value, f"play {play_id}: {name}")
+        values[name] = None if value is None else json.dumps(value, ensure_ascii=False, allow_nan=False)
     snapshot = parse_track(track, f"play {play_id}: track") if track is not None else None
     if values["duration_ms"] is None and snapshot and snapshot["track"]["duration_ms"]:
         values["duration_ms"] = snapshot["track"]["duration_ms"]
@@ -339,8 +358,8 @@ def parse_play(play, received_at):
 
 
 def parse_track(track, what):
-    track = dict(track)
     track_id = entity_id(track, what)
+    track = dict(track)
     album = track.pop("album", None)
     artists = track.pop("artists", None)
     genres = tag_list(track.pop("genres", None), f"{what}.genres")
@@ -357,6 +376,7 @@ def parse_track(track, what):
 
     album_row = None
     if album is not None:
+        entity_id(album, f"{what}.album")
         album = dict(album)
         album_artists = album.pop("artists", None)
         album_row = columns(album, ALBUM_FIELDS, f"{what}.album")
@@ -403,8 +423,8 @@ def parse_artists(artists, what):
         raise ValueError(f"{what} must be a list")
     rows = []
     for i, artist in enumerate(artists):
-        row = columns(artist, ARTIST_FIELDS, f"{what}[{i}]")
-        row["id"] = entity_id(artist, f"{what}[{i}]")
+        artist_id = entity_id(artist, f"{what}[{i}]")
+        row = {**columns(artist, ARTIST_FIELDS, f"{what}[{i}]"), "id": artist_id}
         row["raw"] = json.dumps(artist, ensure_ascii=False)
         rows.append(row)
     return rows
@@ -427,7 +447,7 @@ def upsert(conn, table, row, now):
 
     conn.execute(
         f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))}) "
-        f"ON CONFLICT(id) DO UPDATE SET " + ", ".join(update(c) for c in cols[1:]),
+        f"ON CONFLICT(id) DO UPDATE SET " + ", ".join(update(c) for c in cols if c != "id"),
         [row[c] for c in cols],
     )
 

@@ -149,6 +149,8 @@
       render(card);
     } catch (err) {
       if (card.token !== token) return;
+      card.data = null;
+      if (card.body._musaObserver) card.body._musaObserver.disconnect();
       card.body.replaceChildren(M.h("p", { class: "msg error" }, err.message));
     } finally {
       if (card.token === token) card.body.classList.remove("loading");
@@ -188,6 +190,8 @@
     return plays.el;
   }
   async function loadPlays(reset) {
+    if (!reset && plays.token) return; // a load is under way
+    const token = (plays.token = {});
     if (reset) plays.before = plays.afterId = null;
     const qs = new URLSearchParams({ limit: 25 });
     if (plays.before) qs.set("before", plays.before);
@@ -195,6 +199,7 @@
     if (plays.afterId) qs.set("after_id", plays.afterId);
     try {
       const data = await M.getJSON(`/api/plays?${qs}`);
+      if (plays.token !== token) return;
       if (reset) plays.list.replaceChildren();
       if (!data.items.length && reset) plays.list.append(M.h("li", { class: "msg" }, "No plays yet"));
       for (const p of data.items) {
@@ -215,7 +220,11 @@
       plays.afterId = data.next_after_id;
       plays.more.style.display = data.next_before ? "" : "none";
     } catch (err) {
-      plays.list.replaceChildren(M.h("li", { class: "msg error" }, err.message));
+      if (plays.token !== token) return;
+      if (reset) plays.list.replaceChildren();
+      plays.list.append(M.h("li", { class: "msg error" }, err.message));
+    } finally {
+      if (plays.token === token) plays.token = null;
     }
   }
 

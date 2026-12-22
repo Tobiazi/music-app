@@ -99,7 +99,7 @@ def resolve_period(args, today, earliest, default="30d"):
         if name:
             raise ParamError("use either period or from and to, not both")
         end = parse_date(end, "to") if end else today
-        start = parse_date(start, "from") if start else min(earliest or end, end)
+        start = parse_date(start, "from") if start else max(min(earliest or end, end), EARLIEST_DATE)
         name = "custom"
     else:
         name = name or default
@@ -109,7 +109,8 @@ def resolve_period(args, today, earliest, default="30d"):
         elif name == "year":
             start = date(today.year, 1, 1)
         elif name == "all":
-            start = min(earliest or today, today)
+            # A play from a wrong phone clock can be dated 1970.
+            start = max(min(earliest or today, today), EARLIEST_DATE)
         else:
             raise ParamError(f"period must be one of {', '.join(PERIOD_NAMES)}")
     if start > end:

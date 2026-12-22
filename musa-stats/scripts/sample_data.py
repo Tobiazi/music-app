@@ -244,7 +244,7 @@ def main():
     for i in range(0, len(tracks), db.MAX_BATCH):
         db.store_details(conn, tracks[i:i + db.MAX_BATCH])
     conn.close()
-    print(f"Wrote {len(plays)} sample plays from {plays[0]['id']} to {plays[-1]['id']} into {path}")
+    print(f"Wrote {len(plays)} sample plays into {path}")
 
 
 if __name__ == "__main__":

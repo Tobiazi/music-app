@@ -49,7 +49,10 @@ def load_token():
         with os.fdopen(fd, "w") as f:
             f.write(secrets.token_urlsafe(32) + "\n")
         print(f"Created API token in {path}")
-    return path.read_text().strip()
+    token = path.read_text().strip()
+    if not token:
+        raise RuntimeError(f"{path} is empty. Delete it to get a new token.")
+    return token
 
 
 def parse_networks(spec):
@@ -150,7 +153,7 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
             abort(413, description="the body is larger than 20 MB")
         try:
             return json.loads(data)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, RecursionError):
             return None
 
     @app.route("/api/plays", methods=["POST"])
@@ -223,7 +226,7 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
         path = sessions_dir / f"{session_id}.jsonl.gz"
         others = sum(p.stat().st_size for p in sessions_dir.glob("*.jsonl.gz") if p != path)
         if others + len(body) // 4 > MAX_SESSIONS_TOTAL:
-            abort(507, description="the stored sessions take 2 GB; delete some on the server")
+            return jsonify(error="the stored sessions take 2 GB; delete some on the server"), 507
         # A file of its own for each upload, so two uploads of one id at
         # once can't mix: the last to finish wins.
         with tempfile.NamedTemporaryFile(dir=sessions_dir, prefix=f".{session_id}-", suffix=".part", delete=False) as raw:
@@ -242,7 +245,15 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
     def reset_stats():
         """Deletes every play and its track metadata. Needs the token and a home
         or tailnet address. A copy of the database is saved in backups/ first."""
-        backup = db.backup(conn(), Path(db_path).parent / "backups")
+        # The write lock is held from before the copy until the rows are gone,
+        # so a play that arrives meanwhile is stored after the reset. SQLite
+        # can't copy from the connection that holds the lock, so a second one does.
+        conn().execute("BEGIN IMMEDIATE")
+        source = db.connect(db_path)
+        try:
+            backup = db.backup(source, Path(db_path).parent / "backups")
+        finally:
+            source.close()
         deleted = db.reset(conn())
         return jsonify(deleted=deleted, backup=backup.name)
 

@@ -1,8 +1,8 @@
 # musa-stats API
 
-musa-stats stores every play Musa logs and answers statistics about them. It runs on the macbook at `http://192.168.1.72:5007` on the home Wi-Fi and at `http://100.77.136.80:5007` on the tailnet.
+musa-stats stores every play Musa logs and answers statistics about them. It listens on port 5007, on the home Wi-Fi and on the tailnet.
 
-All responses are JSON. Errors have the form `{"error": "message"}` with status 400, 401, 403 or 404.
+All responses are JSON. Errors have the form `{"error": "message"}` with status 400, 401, 403, 404, 405, 413, 500 or 507.
 
 ## Access
 
@@ -10,9 +10,10 @@ All responses are JSON. Errors have the form `{"error": "message"}` with status 
 |---|---|
 | `POST /api/plays` | Any address, with `Authorization: Bearer <token>` |
 | `POST /api/tracks` | Any address, with `Authorization: Bearer <token>` |
-| `POST /api/reset` | 192.168.1.0/24, 100.64.0.0/10 and localhost, with `Authorization: Bearer <token>` |
+| `POST /api/debug/sessions/<id>` | Any address, with `Authorization: Bearer <token>` |
+| `POST /api/reset` | The networks in `MUSA_ALLOW`, with `Authorization: Bearer <token>` |
 | `GET /health` | Any address |
-| Every other request, including the stats page | 192.168.1.0/24, 100.64.0.0/10 and localhost, without a token |
+| Every other request, including the stats page | The networks in `MUSA_ALLOW`, without a token |
 
 The token is in `token.txt` next to `server.py`. The server creates it with mode 0600 on its first run. `MUSA_TOKEN` overrides it.
 
@@ -171,7 +172,7 @@ The answer lists the stored ids: `{"stored": ["20115564"]}`. Sent genres and moo
 
 ## Resetting
 
-`POST /api/reset` deletes every play and the track, album, artist, genre and mood rows. It needs the token and a home network or tailnet address. Before deleting, the server copies the database to `backups/musa-stats-<UTC time>.db` next to it. To undo a reset, stop the service and copy that file over `musa-stats.db`.
+`POST /api/reset` deletes every play and the track, album, artist, genre and mood rows. It needs the token and a home network or tailnet address. Before deleting, the server copies the database to `backups/musa-stats-<UTC time>.db` next to it. To undo a reset, stop the service, delete `musa-stats.db-wal` and `musa-stats.db-shm` if they exist, and copy that file over `musa-stats.db`.
 
 The answer is `{"deleted": <plays deleted>, "backup": "<file name>"}`.
 
@@ -186,7 +187,7 @@ The SQL views `listens` and `all_plays` apply these rules. Every stat reads one 
 
 ## Recent plays
 
-`GET /api/plays?limit=50&before=<unix seconds>&after_id=<play id>` returns plays newest first, with metadata. `limit` is 1 to 500. For the next page, pass the response's `next_before` as `before` and `next_after_id` as `after_id`. Plays that started at the same moment are ordered by id, and `after_id` keeps the next page from skipping them. Both are null on the last page.
+`GET /api/plays?limit=50&before=<unix seconds>&after_id=<play id>` returns plays newest first, with metadata. `limit` is 1 to 500. For the next page, pass the response's `next_before` as `before` and `next_after_id` as `after_id`. Plays that started at the same moment are ordered by id, and `after_id` keeps the next page from skipping them. Both are null when no more plays follow. When the last page is exactly full, one empty page comes after it.
 
 ```json
 {
@@ -287,7 +288,7 @@ Field types are `string`, `string[]`, `integer`, `number`, `date`, `url`, `objec
 | `popularity` | `bucket` | Per bucket: `popularity`, the average Tidal popularity from 0 to 1, and `listens`. `average` covers the period |
 | `variety` | | `item`: `listens`, `tracks`, `artists`, `genre_count`, `top_artist_share`, `top5_artist_share`, `repeat_rate` (listens per track) and `diversity` |
 | `hours`, `weekdays` | | 24 or 7 items: `hour` or `weekday`, `listens`, `minutes`, `share` |
-| `sessions` | `bucket` | Per bucket: `sessions`, `minutes`, `average_minutes`. A session is a run of plays with less than 20 minutes between them. `total`, `average_minutes`, `longest_minutes` and `longest_date` cover the period |
+| `sessions` | `bucket` | Per bucket: `sessions`, `minutes`, `average_minutes`. A session is a run of plays with at most 20 minutes between them. `total`, `average_minutes`, `longest_minutes` and `longest_date` cover the period |
 | `familiarity` | `bucket` | Per bucket: `new_listens` to tracks first heard in the bucket, `familiar_listens` and `new_share` |
 | `on-repeat` | `limit` (10) | Tracks with the most listens in one day, each on its busiest day: track fields, `date`, `listens` |
 | `track/<id>`, `album/<id>`, `artist/<id>` | | `item`: metadata, `listens`, `minutes`, `plays`, `skips`, `skip_rate`, `first_played`, `last_played`, `active_days`, a zero-filled `timeline` of `t`, `listens`, `minutes`, `skips`, and for albums and artists `top_tracks`. 404 for an unknown id |
@@ -358,7 +359,9 @@ MUSA_DB=sample.db uv run python server.py              # http://localhost:5007
 | `MUSA_DB` | `musa-stats.db` next to `server.py` |
 | `MUSA_TOKEN` | the contents of `token.txt` |
 | `MUSA_PORT` | 5007 |
-| `MUSA_ALLOW` | `192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128` |
+| `MUSA_ALLOW` | `192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128`. Set it when the home network is another one |
+| `MUSA_HOSTS` | host names the server answers to, besides IP addresses, localhost and `*.ts.net`, separated by commas. `macbook,macbook.local` when unset |
+| `MUSA_SESSIONS` | the folder for recorded sessions, `debug-sessions` next to `server.py` |
 
 The sample script refuses a database that holds real plays.
 

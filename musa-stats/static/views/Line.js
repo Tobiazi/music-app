@@ -20,7 +20,7 @@ Musa.views.Line = function (el, data, view, ctx) {
   for (let v = 0; v <= max + 1e-9; v += step) {
     svg.append(
       M.s("line", { class: v === 0 ? "axis" : "grid", x1: left, x2: width - right, y1: y(v), y2: y(v) }),
-      M.s("text", { x: left - 6, y: y(v) + 4, "text-anchor": "end" }, M.compact(v)),
+      M.s("text", { x: left - 6, y: y(v) + 4, "text-anchor": "end" }, M.compact(v, step)),
     );
   }
   const labelEvery = Math.max(1, Math.ceil(rows.length / Math.max(2, Math.floor(plotW / 64))));
@@ -47,6 +47,10 @@ Musa.views.Line = function (el, data, view, ctx) {
     M.s("path", { d: area, style: { fill: "var(--accent-wash)" } }),
     M.s("path", { d, style: { fill: "none", stroke: "var(--accent)", strokeWidth: 2, strokeLinejoin: "round", strokeLinecap: "round" } }),
   );
+  // A value between two gaps has no line, so it gets a dot.
+  for (const run of runs) {
+    if (run.length === 1) svg.append(M.s("circle", { cx: x(run[0]), cy: y(values[run[0]]), r: 2.5, style: { fill: "var(--accent)" } }));
+  }
   const last = rows.length - 1;
   const lastKnown = values.findLastIndex((v) => v != null);
   if (lastKnown >= 0) {
