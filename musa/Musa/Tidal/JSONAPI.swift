@@ -155,7 +155,8 @@ struct JSONAPIDocument {
             artists: artistRefs(of: resource),
             cover: artwork(of: resource, "coverArt"),
             releaseDate: attributes["releaseDate"] as? String,
-            numberOfItems: (attributes["numberOfItems"] as? Int) ?? 0,
+            // `numberOfItems` counts videos too.
+            numberOfItems: (attributes["numberOfTrackItems"] as? Int) ?? (attributes["numberOfItems"] as? Int) ?? 0,
             duration: TidalAPI.parseISODuration(attributes["duration"] as? String),
             albumType: (attributes["albumType"] as? String) ?? (attributes["type"] as? String),
             mediaTags: (attributes["mediaTags"] as? [String]) ?? [],
@@ -184,7 +185,8 @@ struct JSONAPIDocument {
             name: name,
             description: description,
             cover: artwork(of: resource, "coverArt"),
-            numberOfItems: (attributes["numberOfItems"] as? Int) ?? 0,
+            // `numberOfItems` counts videos too.
+            numberOfItems: (attributes["numberOfTrackItems"] as? Int) ?? (attributes["numberOfItems"] as? Int) ?? 0,
             duration: TidalAPI.parseISODuration(attributes["duration"] as? String),
             playlistType: attributes["playlistType"] as? String,
             lastModifiedAt: attributes["lastModifiedAt"] as? String,

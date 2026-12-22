@@ -25,6 +25,9 @@ final class LyricsLiveActivity {
     /// When the card was started. iOS ends a card 8 hours after its start,
     /// paused or not, so Musa starts a new one before that while it's open.
     private var startedAt: Date?
+    private static let startedKey = "liveActivity.startedAt"
+    /// After a failed start, the next try with an unchanged state waits.
+    private var retryStartAt = Date.distantPast
     /// The line start the karaoke dates were last made for.
     private var sentLineStart: Double?
 
@@ -34,14 +37,19 @@ final class LyricsLiveActivity {
         // in the background, as when iOS opens it for a play command.
         var kept = false
         for old in Activity<LyricsActivityAttributes>.activities {
-            if !kept, old.activityState == .active {
+            if !kept, Self.isLive(old) {
                 kept = true
                 activity = old
-                startedAt = Date()
+                startedAt = UserDefaults.standard.object(forKey: Self.startedKey) as? Date ?? Date()
             } else {
                 Task { await old.end(nil, dismissalPolicy: .immediate) }
             }
         }
+    }
+
+    /// A stale card is past its stale date, but it still shows and takes updates.
+    nonisolated private static func isLive(_ activity: Activity<LyricsActivityAttributes>) -> Bool {
+        activity.activityState == .active || activity.activityState == .stale
     }
 
     /// Where playback is, for the parts of the activity that iOS moves on
@@ -90,7 +98,13 @@ final class LyricsLiveActivity {
             }
         }
         newState = Self.fitted(newState, covers: Array(covers.dropFirst(smallestFirst)))
-        guard newState != state else { return }
+        let isOpen = UIApplication.shared.applicationState == .active
+        let isOld = startedAt.map { Date().timeIntervalSince($0) > 7 * 3600 } ?? false
+        let isShowing = activity.map(Self.isLive) ?? false
+        // A card that ended, was swiped away or is close to 8 hours old is
+        // replaced while Musa is open, also when nothing else changed.
+        let needsCard = isOpen && Date() >= retryStartAt && (!isShowing || isOld)
+        guard newState != state || needsCard else { return }
         state = newState
         if loggedSizeFor != track.id, !covers.isEmpty {
             loggedSizeFor = track.id
@@ -105,9 +119,7 @@ final class LyricsLiveActivity {
             staleDate = Date().addingTimeInterval(timing.duration - timing.elapsed + 30)
         }
         let content = ActivityContent(state: newState, staleDate: staleDate)
-        let isOpen = UIApplication.shared.applicationState == .active
-        if let activity, activity.activityState == .active,
-           !(isOpen && startedAt.map { Date().timeIntervalSince($0) > 7 * 3600 } ?? false) {
+        if let activity, isShowing, !(isOpen && isOld) {
             send(content, to: activity)
         } else if isPlaying || isOpen, !starting {
             // iOS only lets Musa start a card while it's open, so one is
@@ -123,9 +135,11 @@ final class LyricsLiveActivity {
                 waiting = nil
                 activity = try Activity.request(attributes: LyricsActivityAttributes(), content: content, pushType: nil)
                 startedAt = Date()
+                UserDefaults.standard.set(startedAt, forKey: Self.startedKey)
                 lastStartError = nil
                 LockArtLog.note("Live Activity started")
             } catch {
+                retryStartAt = Date().addingTimeInterval(5)
                 let text = "\(error)"
                 if text != lastStartError {
                     lastStartError = text
@@ -210,7 +224,12 @@ final class LyricsLiveActivity {
         guard let url = track.coverURL(width: 160) else { return }
         let id = track.id
         Task { [weak self] in
-            guard let image = await ImageStore.shared.image(for: url) else { return }
+            guard let image = await ImageStore.shared.image(for: url) else {
+                // Tried again in a while, such as after a moment offline.
+                try? await Task.sleep(for: .seconds(20))
+                if let self, self.coverTrackID == id { self.coverTrackID = nil }
+                return
+            }
             let covers = await Task.detached(priority: .utility) { Self.covers(of: image) }.value
             guard let self, self.coverTrackID == id else { return }
             self.covers = covers

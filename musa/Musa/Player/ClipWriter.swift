@@ -75,7 +75,12 @@ enum ClipWriter {
             }
         }
         let file = url.deletingPathExtension().appendingPathExtension("mov")
-        try await writeJPEG(to: file, size: size, time: time, draw: draw)
+        do {
+            try await writeJPEG(to: file, size: size, time: time, draw: draw)
+        } catch {
+            try? FileManager.default.removeItem(at: file)
+            throw error
+        }
         return (file, .jpeg)
     }
 
@@ -111,9 +116,16 @@ enum ClipWriter {
         guard writer.startWriting() else { throw Failure.cannotStart(writer.error?.localizedDescription ?? "startWriting") }
         writer.startSession(atSourceTime: .zero)
 
+        // Frames are drawn as urgently as the task asked for them.
+        let qos: DispatchQoS = switch Task.currentPriority {
+        case .high, .userInitiated: .userInitiated
+        case .medium: .default
+        default: .utility
+        }
+        let queue = DispatchQueue(label: "Musa clip frames", qos: qos)
         let frames: Int
         do {
-            frames = try await feed(input, of: writer) { frame in
+            frames = try await feed(input, of: writer, on: queue) { frame in
                 // A failed writer has dropped its pool: report why it failed.
                 guard writer.status == .writing else { throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped") }
                 guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
@@ -128,7 +140,8 @@ enum ClipWriter {
             }
         } catch {
             // Off this thread: with the encoder held it waits until the phone wakes.
-            DispatchQueue.global(qos: .utility).async { if writer.status == .writing { writer.cancelWriting() } }
+            // On the frames' queue: a writer mustn't be cancelled during an append.
+            queue.async { if writer.status == .writing { writer.cancelWriting() } }
             throw error
         }
         // Calls on a writer that failed meanwhile, such as when the phone
@@ -162,25 +175,22 @@ enum ClipWriter {
     /// Gives up when the encoder takes no frame for 10 s: with the screen
     /// off iOS holds it, until the phone wakes or for minutes.
     private static func feed(
-        _ input: AVAssetWriterInput, of writer: AVAssetWriter, _ next: @escaping (Int) throws -> Bool
+        _ input: AVAssetWriterInput, of writer: AVAssetWriter, on queue: DispatchQueue, _ next: @escaping (Int) throws -> Bool
     ) async throws -> Int {
         let feeding = Feeding()
-        // Frames are drawn as urgently as the task asked for them.
-        let qos: DispatchQoS = switch Task.currentPriority {
-        case .high, .userInitiated: .userInitiated
-        case .medium: .default
-        default: .utility
-        }
         let frames: Int = try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 feeding.start(continuation)
-                input.requestMediaDataWhenReady(on: DispatchQueue(label: "Musa clip frames", qos: qos)) {
+                input.requestMediaDataWhenReady(on: queue) {
                     while input.isReadyForMoreMediaData {
                         guard let frame = feeding.frame else { return }
                         do {
                             if try next(frame) {
                                 feeding.advance()
                             } else {
+                                guard writer.status == .writing else {
+                                    throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped")
+                                }
                                 input.markAsFinished()
                                 feeding.end(.success(frame))
                                 return
@@ -306,6 +316,10 @@ enum ClipWriter {
 
         var frame = 0
         while true {
+            if Task.isCancelled {
+                writer.cancelWriting()
+                throw CancellationError()
+            }
             UIGraphicsPushContext(context)
             let more = draw(frame, context)
             UIGraphicsPopContext()

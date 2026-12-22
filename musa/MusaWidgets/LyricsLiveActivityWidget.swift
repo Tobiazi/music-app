@@ -122,7 +122,8 @@ private struct SongProgress: View {
             HStack {
                 Text(timerInterval: range, countsDown: false)
                 Spacer()
-                Text(timerInterval: range, countsDown: true)
+                // A timer text takes all the width it gets.
+                Text(timerInterval: range, countsDown: true).multilineTextAlignment(.trailing)
             }
             .font(.caption2.monospacedDigit())
             .foregroundStyle(.white.opacity(0.6))

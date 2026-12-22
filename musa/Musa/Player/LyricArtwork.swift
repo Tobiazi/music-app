@@ -180,7 +180,8 @@ enum LyricArtwork {
         let size = CGSize(width: max(size.width.rounded(), 1), height: max(size.height.rounded(), 1))
         let prepared = prepare(scene, canvas: CGRect(origin: .zero, size: size), tall: false)
         return image(size: size) { context in
-            drawFrame(prepared, time: scene.content.lineStart, context.cgContext)
+            // A still stands for the whole line, so not in a flicker.
+            drawFrame(prepared, time: scene.content.lineStart, context.cgContext, flickers: false)
         }
     }
 
@@ -189,7 +190,8 @@ enum LyricArtwork {
     static func preview(_ scene: Scene) -> UIImage {
         let prepared = prepare(scene, canvas: CGRect(origin: .zero, size: clipSize), tall: true)
         return image(size: clipSize) { context in
-            drawFrame(prepared, time: scene.content.lineStart, context.cgContext)
+            // A still stands for the whole line, so not in a flicker.
+            drawFrame(prepared, time: scene.content.lineStart, context.cgContext, flickers: false)
         }
     }
 
@@ -348,7 +350,7 @@ enum LyricArtwork {
 
     /// Draws one frame at `time` seconds into the track. With `lines`
     /// false, styles that keep their lines in `front` leave them out.
-    static func drawFrame(_ prepared: Prepared, time: Double, _ cg: CGContext, lines: Bool = true) {
+    static func drawFrame(_ prepared: Prepared, time: Double, _ cg: CGContext, lines: Bool = true, flickers: Bool = true) {
         let scene = prepared.scene
         let look = scene.look
         let canvas = prepared.canvas
@@ -400,7 +402,7 @@ enum LyricArtwork {
             // Steady, with a hum, and short flickers twice in five seconds.
             let p = phase(time, 5)
             let flicker = (0.30..<0.32).contains(p) || (0.34..<0.355).contains(p) || (0.78..<0.795).contains(p)
-            if flicker {
+            if flicker, flickers {
                 prepared.frontAlternate?.draw(in: prepared.frontRect)
             } else {
                 prepared.front?.draw(in: prepared.frontRect, blendMode: .normal, alpha: CGFloat(neonHum(time)))
@@ -630,7 +632,16 @@ enum LyricArtwork {
         let scale = CGFloat(min(max(scale, 0.5), 2))
         let largest = largest * scale
         let smallest = smallest * min(scale, 1)
-        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        // Thai, Japanese and Chinese have no spaces, and lines can break inside the text.
+        let words = text.split(whereSeparator: \.isWhitespace).flatMap { word -> [String] in
+            let breaksAnywhere = word.unicodeScalars.contains {
+                switch $0.value {
+                case 0x0E00...0x0E7F, 0x3040...0x30FF, 0x3400...0x9FFF, 0xF900...0xFAFF, 0x20000...0x3FFFF: true
+                default: false
+                }
+            }
+            return breaksAnywhere ? word.map(String.init) : [String(word)]
+        }
         let floor = max(min(smallest, largest), 1)
         var size = max(largest, floor)
         while true {

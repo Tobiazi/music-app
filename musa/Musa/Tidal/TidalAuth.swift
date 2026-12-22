@@ -105,13 +105,22 @@ final class TidalAuth {
         var interval = max(auth.interval, 1)
         while Date() < deadline {
             try await Task.sleep(for: .seconds(interval))
-            let (data, status) = try await Self.postForm(Self.tokenURL, [
-                "client_id": TidalClient.id,
-                "client_secret": TidalClient.secret,
-                "device_code": auth.deviceCode,
-                "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                "scope": TidalClient.scope,
-            ])
+            let answer: (Data, Int)
+            do {
+                answer = try await Self.postForm(Self.tokenURL, [
+                    "client_id": TidalClient.id,
+                    "client_secret": TidalClient.secret,
+                    "device_code": auth.deviceCode,
+                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                    "scope": TidalClient.scope,
+                ])
+            } catch let error as URLError where error.code != .cancelled {
+                // Musa is in the background while the code is approved in
+                // Safari, and a request open then may fail.
+                pollMessage = error.localizedDescription
+                continue
+            }
+            let (data, status) = answer
             if status == 200 {
                 let token = try JSONDecoder().decode(TokenResponse.self, from: data)
                 try await store(token, previousRefreshToken: nil)

@@ -247,7 +247,9 @@ struct Lyrics {
             var times: [Double] = []
             while rest.hasPrefix("["), let close = rest.firstIndex(of: "]") {
                 let parts = rest[rest.index(after: rest.startIndex)..<close].split(separator: ":")
-                guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]) else { break }
+                // Also leaves out "nan" and "inf", which Double reads.
+                guard parts.count == 2, let minutes = Double(parts[0]), let seconds = Double(parts[1]),
+                      abs(minutes) < 100_000, abs(seconds) < 100_000 else { break }
                 times.append(minutes * 60 + seconds)
                 rest = rest[rest.index(after: close)...]
             }
@@ -261,6 +263,9 @@ struct Lyrics {
 
     /// The index of the line that is current at the given time.
     func lineIndex(at time: Double) -> Int? {
+        // The player's clock counts in 600ths of a second, so a seek to a
+        // line can land just before it.
+        let time = time + 0.002
         guard let first = lines.first, time >= first.time else { return nil }
         var low = 0, high = lines.count - 1
         while low < high {
@@ -369,13 +374,13 @@ struct TrackDetails: Codable, Hashable {
 
     /// "F♯ minor" from Tidal's "FSharp" and "MINOR", or nil without a key.
     var keyName: String? {
-        guard var name = key, !name.isEmpty else { return nil }
+        guard var name = key, !name.isEmpty, name != "UNKNOWN" else { return nil }
         name = name.replacingOccurrences(of: "Sharp", with: "♯").replacingOccurrences(of: "Flat", with: "♭")
         if name.count == 2, let last = name.last, last == "b" || last == "#" {
             name = String(name.prefix(1)) + (last == "b" ? "♭" : "♯")
         }
-        guard let scale = keyScale, !scale.isEmpty else { return name }
-        return "\(name) \(scale.lowercased())"
+        guard let scale = keyScale, !scale.isEmpty, scale != "UNKNOWN" else { return name }
+        return "\(name) \(scale.lowercased().replacingOccurrences(of: "_", with: " "))"
     }
 }
 
@@ -388,7 +393,7 @@ struct MusicVideo: Hashable, Codable, Sendable {
     /// The title without "(feat. ...)" and punctuation, for matching a track.
     static func normalized(_ title: String) -> String {
         var text = title.lowercased()
-        for opener in ["(feat", "[feat", "(with", "(ft.", " feat.", " ft."] {
+        for opener in ["(feat", "[feat", "(with ", "(ft.", " feat.", " ft."] {
             if let range = text.range(of: opener) { text = String(text[..<range.lowerBound]) }
         }
         return text.filter { $0.isLetter || $0.isNumber }

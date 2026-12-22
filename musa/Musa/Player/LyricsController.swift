@@ -242,7 +242,9 @@ final class LyricsController {
         }
         guard !missing.contains(next.id), upcomingLookup != next.id else { return }
         // A downloaded track's lyrics are on the phone, also offline.
-        if let saved = LyricsDisk.load(next.id), saved.isSynced || saved.text?.isEmpty == false {
+        // One without synced lyrics is asked about again.
+        let saved = LyricsDisk.load(next.id)
+        if let saved, saved.isSynced {
             cache[next.id] = saved
             return
         }
@@ -253,11 +255,13 @@ final class LyricsController {
                 let found = try await self.catalog.lyrics(trackID: next.id)
                 if let found, found.isSynced || found.text?.isEmpty == false {
                     self.cache[next.id] = found
-                } else {
+                } else if saved?.text?.isEmpty != false {
                     self.missing.insert(next.id)
                 }
             } catch {
-                self.upcomingLookup = nil
+                // Tried again in a while. The playing song's own lookup is separate.
+                try? await Task.sleep(for: .seconds(60))
+                if self.upcomingLookup == next.id { self.upcomingLookup = nil }
             }
         }
     }
@@ -285,6 +289,7 @@ final class LyricsController {
         loadTask?.cancel()
         guard let id else {
             state = .idle
+            LockArtStatus.shared.lyrics = "No track"
             return
         }
         if let cached = cache[id] {
@@ -309,9 +314,9 @@ final class LyricsController {
             return
         }
         state = .loading
+        LockArtStatus.shared.lyrics = "Looking for lyrics"
         if let saved, saved.text?.isEmpty == false {
             // Shown until the lookup answers, and kept if it fails.
-            cache[id] = saved
             lyrics = saved
             state = .loaded
             LockArtStatus.shared.lyrics = Self.describe(saved)
@@ -328,7 +333,6 @@ final class LyricsController {
                 // Offline with lyrics saved on the phone: those are enough.
                 if saved != nil {
                     if self.lyrics == nil {
-                        self.missing.insert(id)
                         self.state = .none
                         LockArtStatus.shared.lyrics = "No lyrics"
                     }
@@ -344,6 +348,8 @@ final class LyricsController {
             guard !Task.isCancelled, self.trackID == id else { return }
             if let found, found.isSynced || found.text?.isEmpty == false {
                 self.cache[id] = found
+                // Only downloaded tracks have a file.
+                if saved != nil { LyricsDisk.save(found, for: id) }
                 self.lyrics = found
                 self.state = .loaded
                 LockArtStatus.shared.lyrics = Self.describe(found)

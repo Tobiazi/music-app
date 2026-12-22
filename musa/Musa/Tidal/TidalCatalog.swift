@@ -661,7 +661,13 @@ final class TidalCatalog {
         guard let country = auth.session?.countryCode else { throw TidalError.notLoggedIn }
         var fullQuery = [("countryCode", country)] + query
         if let cursor { fullQuery.append(("page[cursor]", cursor)) }
-        let json = try await TidalAPI.get(path, token: token, query: fullQuery)
-        return JSONAPIDocument(json)
+        do {
+            return JSONAPIDocument(try await TidalAPI.get(path, token: token, query: fullQuery))
+        } catch TidalError.http(401, _) {
+            // Tidal refused the token before it expired: once more with a new one.
+            auth.invalidate(token: token)
+            let fresh = try await auth.validAccessToken()
+            return JSONAPIDocument(try await TidalAPI.get(path, token: fresh, query: fullQuery))
+        }
     }
 }

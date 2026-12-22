@@ -57,6 +57,7 @@ final class TidalPlayReporter {
             if let stored = try? JSONDecoder().decode([PendingReport].self, from: data) {
                 pending = stored
                 pendingCount = stored.count
+                foundSaved = true
             } else {
                 // Kept aside rather than overwritten by the next save.
                 defaults.set(data, forKey: Self.pendingKey + ".unreadable")
@@ -81,7 +82,7 @@ final class TidalPlayReporter {
     private func handle(_ event: PlaybackEvent) {
         switch event {
         case let .started(start):
-            builders[start.playID] = PlayLogBuilder(start: start)
+            builders[start.playID] = PlayLogBuilder(start: start, userID: auth.session?.userId)
         case let .paused(id, position, date):
             builders[id]?.add(.stop, position: position, at: date)
         case let .resumed(id, position, date):
@@ -139,7 +140,7 @@ final class TidalPlayReporter {
             trackTitle: track.displayTitle,
             artistName: artistName,
             payload: payload,
-            userID: auth.session?.userId
+            userID: builder.userID ?? auth.session?.userId
         )
         pending.append(report)
         if pending.count > 500 { pending.removeFirst(pending.count - 500) }
@@ -150,7 +151,7 @@ final class TidalPlayReporter {
 
     // MARK: - Sending
 
-    /// Sends the waiting reports, 50 at a time, until all are sent or one
+    /// Sends the waiting reports in batches, until all are sent or one
     /// batch fails. Called after each play and when the app becomes active.
     func flush() {
         guard !isSending, !pending.isEmpty else { return }
@@ -161,7 +162,7 @@ final class TidalPlayReporter {
         }
     }
 
-    /// Sends the next 50 reports. True when they left the queue and more wait.
+    /// Sends the next reports. True when they left the queue and more wait.
     private func sendBatch() async -> Bool {
         // Plays from before logging in to another account can't be sent
         // with this account's login.
@@ -178,8 +179,9 @@ final class TidalPlayReporter {
             }
         }
         guard !pending.isEmpty else { return false }
-        let batch = Array(pending.prefix(50))
         let endpoint = settings.reportEndpoint
+        // The event-batch endpoint takes Amazon SQS batches, at most 10 each.
+        let batch = Array(pending.prefix(endpoint == .eventProducer ? 10 : 50))
         do {
             let token = try await auth.validAccessToken()
             guard let userID = auth.session?.userId else { throw TidalError.notLoggedIn }
@@ -212,6 +214,8 @@ final class TidalPlayReporter {
             for report in batch {
                 updateLog(report.id, save: false) { entry in
                     entry.outcome = "Sending failed, will retry: \(error.localizedDescription)"
+                    entry.httpStatus = nil
+                    entry.response = nil
                     entry.endpoint = endpoint.title
                 }
             }
@@ -369,7 +373,18 @@ final class TidalPlayReporter {
         }
     }
 
+    /// False while the saved reports haven't been read.
+    @ObservationIgnored private var foundSaved = false
+
     private func savePending() {
+        // When Musa started before the phone's first unlock, the saved
+        // reports couldn't be read. They are now, before they're overwritten.
+        if !foundSaved, let data = UserDefaults.standard.data(forKey: Self.pendingKey),
+           let stored = try? JSONDecoder().decode([PendingReport].self, from: data) {
+            let known = Set(pending.map(\.id))
+            pending = stored.filter { !known.contains($0.id) } + pending
+        }
+        foundSaved = true
         if let data = try? JSONEncoder().encode(pending) {
             UserDefaults.standard.set(data, forKey: Self.pendingKey)
         }
@@ -383,8 +398,12 @@ private struct PlayLogBuilder {
     let start: PlaybackStart
     private(set) var actions: [PlayLogAction] = []
 
-    init(start: PlaybackStart) {
+    /// The account the play started on. Logging out can end the play.
+    let userID: Int?
+
+    init(start: PlaybackStart, userID: Int?) {
         self.start = start
+        self.userID = userID
     }
 
     /// Adds an action unless it repeats the last one. Playback starts

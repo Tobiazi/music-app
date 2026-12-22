@@ -70,9 +70,12 @@ final class DownloadLyricClips {
         // timelines in each style, so their clips are kept before any is made.
         var jobs: [Job] = []
         var withoutLyrics = 0
+        lookupsFail = false
         for (index, track) in tracks.enumerated() {
             // Settings changed: the next round uses them.
             if runAgain { return }
+            // Saved lyrics are read without a pause: let the interface go first.
+            await Task.yield()
             status.downloadsMaking = "Getting lyrics, \(index + 1) of \(tracks.count)"
             guard let lyrics = await lyrics(of: track) else {
                 withoutLyrics += 1
@@ -149,16 +152,23 @@ final class DownloadLyricClips {
         return !Task.isCancelled
     }
 
+    /// Set once a lookup finds no connection, until the next round.
+    private var lookupsFail = false
+
     /// Synced lyrics, saved on the phone the first time.
     private func lyrics(of track: Track) async -> Lyrics? {
         if let saved = LyricsDisk.load(track.id) { return saved.isSynced ? saved : nil }
+        // One failed for lack of a connection: the others would too.
+        if lookupsFail { return nil }
         do {
             let found = try await catalog.lyrics(trackID: track.id)
             let usable = found.flatMap { $0.isSynced || $0.text?.isEmpty == false ? $0 : nil }
-            LyricsDisk.save(usable, for: track.id)
+            // The download may have been removed meanwhile.
+            if downloads.tracks[track.id] != nil { LyricsDisk.save(usable, for: track.id) }
             return usable?.isSynced == true ? usable : nil
         } catch {
             // Offline: tried again next time.
+            lookupsFail = error is URLError
             AppLog.error(.lyrics, "Lyrics of downloaded \(track.displayTitle) couldn't be fetched: \(error.localizedDescription)")
             return nil
         }

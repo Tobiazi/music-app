@@ -10,7 +10,8 @@ final class LockArtStatus {
     static let shared = LockArtStatus()
 
     var trackTitle: String?
-    /// Whether the playing track has synced lyrics.
+    /// Whether the playing track has synced lyrics. `LyricsController` sets
+    /// it, also when the track changes.
     var lyrics = "No track"
     /// What the lock screen shows.
     var showing = "Nothing yet"
@@ -29,7 +30,6 @@ final class LockArtStatus {
 
     func trackChanged(_ title: String?) {
         trackTitle = title
-        lyrics = title == nil ? "No track" : "Looking for lyrics"
         showing = title == nil ? "Nothing" : "The cover"
         partsMade = 0
         partsTotal = 0

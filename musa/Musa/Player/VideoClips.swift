@@ -24,7 +24,16 @@ enum VideoClips {
             do {
                 return try await cropToTall(source, to: destination, from: start, maxSeconds: maxSeconds, maxHeight: maxHeight, codec: .h264)
             } catch {
+                if error is CancellationError || Task.isCancelled { throw error }
                 LockArtLog.note("Cropping with H.264 failed (\(error)), trying Motion JPEG")
+                ClipWriter.setH264Refused(true)
+                do {
+                    return try await cropToTall(source, to: destination, from: start, maxSeconds: maxSeconds, maxHeight: maxHeight, codec: .jpeg)
+                } catch {
+                    // The source was at fault, not the encoder.
+                    ClipWriter.setH264Refused(false)
+                    throw error
+                }
             }
         }
         return try await cropToTall(source, to: destination, from: start, maxSeconds: maxSeconds, maxHeight: maxHeight, codec: .jpeg)
@@ -105,7 +114,9 @@ enum VideoClips {
         }
         if picked.isEmpty, let last = segments.last {
             picked = [last.url]
-            firstTime = time - last.duration
+            // Tidal's length can be a little longer than the segments: the
+            // last one shows from its beginning.
+            firstTime = start
         }
         var data = Data()
         for url in picked {
@@ -115,8 +126,8 @@ enum VideoClips {
         }
         let remuxed = destination.deletingLastPathComponent()
             .appendingPathComponent(destination.deletingPathExtension().lastPathComponent + "-source.mp4")
-        try await TransportStream.remuxVideo(data, to: remuxed)
         defer { try? FileManager.default.removeItem(at: remuxed) }
+        try await TransportStream.remuxVideo(data, to: remuxed)
         // The remuxed file starts at the first picked segment.
         return try await cropToTall(remuxed, to: destination, from: start - (firstTime ?? 0), maxSeconds: seconds, maxHeight: 1080)
     }
@@ -243,7 +254,13 @@ enum TransportStream {
         var units: [AccessUnit] = []
         for packet in packets {
             guard let parsed = parsePES(packet) else { continue }
-            let (pts, dts, payload) = parsed
+            // The clock has 33 bits: times are taken near the frame before.
+            func near(_ value: Int64, _ other: Int64) -> Int64 {
+                value + ((other - value + (1 << 32)) >> 33) * (1 << 33)
+            }
+            let payload = parsed.2
+            let dts = units.last.map { near(parsed.1, $0.dts) } ?? parsed.1
+            let pts = near(parsed.0, dts)
             var sample = Data()
             var isKey = false
             for nal in nalUnits(payload) {

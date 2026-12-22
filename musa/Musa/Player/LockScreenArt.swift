@@ -99,13 +99,14 @@ actor LockArtStore {
               make: @escaping @Sendable (URL) async throws -> URL) async -> URL? {
         if requested { lastRequest = Date() }
         let name = Self.fileName(id)
+        var still: URL?
         for ext in ["mp4", "mov"] {
             let file = directory.appendingPathComponent(name).appendingPathExtension(ext)
             // A cover or video made as Motion JPEG, which stands still, is
-            // made again once H.264 works.
+            // made again once H.264 works. It's used until then.
             if ext == "mov", id.hasPrefix("cover-") || id.hasPrefix("mv-"), !ClipWriter.h264Refused,
                FileManager.default.fileExists(atPath: file.path) {
-                try? FileManager.default.removeItem(at: file)
+                still = file
                 continue
             }
             if FileManager.default.fileExists(atPath: file.path) {
@@ -113,12 +114,13 @@ actor LockArtStore {
                 return file
             }
         }
-        if let task = running[id] { return await wait(for: task, id: id) }
-        let target = partial.appendingPathComponent(name)
+        if let task = running[id] { return await wait(for: task, id: id) ?? still }
+        // Its own name each time: an old try that is cancelled late deletes its file.
+        let token = UUID()
+        let target = partial.appendingPathComponent("\(name)-\(token.uuidString)")
         let finished = directory.appendingPathComponent(name)
         // Clips made ahead give way to the app's own work, so it stays smooth.
         // The task runs on this actor, and only `make` leaves it.
-        let token = UUID()
         let task = Task<URL?, Never>(priority: requested ? .userInitiated : priority) {
             let started = Date()
             let url: URL?
@@ -144,7 +146,7 @@ actor LockArtStore {
         }
         running[id] = task
         runningTokens[id] = token
-        return await wait(for: task, id: id)
+        return await wait(for: task, id: id) ?? still
     }
 
     /// Who waits for each clip being made. When the last one stops
@@ -169,6 +171,11 @@ actor LockArtStore {
         guard waiters[id]?.remove(me) != nil else { return }
         if waiters[id]?.isEmpty ?? true {
             waiters[id] = nil
+            // A request that comes while it stops starts a new one.
+            if running[id] == task {
+                running[id] = nil
+                runningTokens[id] = nil
+            }
             task.cancel()
         }
     }
@@ -306,6 +313,8 @@ final class LockScreenArt {
     private var diagnosticsTrackID: String?
     private var albumCovers: [String: URL?] = [:]
     private var musicVideos: [String: (video: MusicVideo, playlist: URL)?] = [:]
+    /// When each music video was found. Its address may last only an hour.
+    private var videoFoundAt: [String: Date] = [:]
     private var lookups: Set<String> = []
     private var loop: Task<Void, Never>?
     private var notifyTokens: [Int32] = []
@@ -464,7 +473,9 @@ final class LockScreenArt {
     /// Hands the lock screen a clip with this id, made by `make` when asked.
     private func hand(id: String, preview: UIImage?, trackID: String, make: @escaping @Sendable (URL) async throws -> URL) {
         Task { await LockArtStore.shared.noteShown(id) }
-        let artwork = Self.makeArtwork(id: id, preview: preview) {
+        // With the lock screen hidden, iOS asks only once someone looks,
+        // which says nothing about how long loading takes.
+        let artwork = Self.makeArtwork(id: id, preview: preview, timed: lockScreenShows) {
             await LockArtStore.shared.clip(id: id, make: make)
         }
         shownID = id
@@ -841,7 +852,10 @@ final class LockScreenArt {
         let options = timelineOptions
         let (timeline, track) = upcoming
         aheadTask = Task { [weak self] in
-            guard let cover = await ImageStore.shared.image(for: url) else { return }
+            guard let cover = await ImageStore.shared.image(for: url) else {
+                if !Task.isCancelled { self?.status.making = nil }
+                return
+            }
             let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
             let started = Date()
             var made = 0
@@ -855,7 +869,10 @@ final class LockScreenArt {
                     guard !Task.isCancelled else { return }
                 }
                 // The queue may have changed while it waited.
-                guard !Task.isCancelled, self.upcoming?.timeline == timeline else { return }
+                guard !Task.isCancelled, self.upcoming?.timeline == timeline else {
+                    if !Task.isCancelled { self.status.making = nil }
+                    return
+                }
                 let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
                 self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
                 let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
@@ -978,11 +995,16 @@ final class LockScreenArt {
 
     /// Shows the moving cover or music video when no lyric clip shows.
     private func refresh() {
-        guard Self.isSupported, lyric == nil, timeline == nil, let track = player.current?.track else { return }
+        // Until `syncTrack` has seen the track, `look` is the last one's.
+        guard Self.isSupported, lyric == nil, timeline == nil, let track = player.current?.track, track.id == trackID else { return }
+        // No lyrics now, so their clip goes at once, whatever the cover's lookup says.
+        if let id = shownID, id.hasPrefix("tl-") || id.hasPrefix("lyric-") {
+            shownID = nil
+            player.setTallArtwork(nil, trackID: nil)
+        }
         let motion = settings.lockScreenMotion
-        // Each second, so set only when it changes.
-        setShowing("The cover")
         guard motion != .off else {
+            setShowing("The cover")
             if shownID != nil {
                 shownID = nil
                 player.setTallArtwork(nil, trackID: nil)
@@ -991,8 +1013,10 @@ final class LockScreenArt {
         }
 
         if motion == .musicVideos, network.kind == .wifi, !network.isExpensive {
-            if let found = musicVideos[track.id] {
-                if let found {
+            if let found = musicVideos[track.id],
+               found == nil || Date().timeIntervalSince(videoFoundAt[track.id] ?? .distantPast) < 3000 {
+                // After a video shorter than the song, the album's cover shows.
+                if let found, player.livePosition < found.video.duration {
                     showMusicVideo(found.video, playlist: found.playlist, track: track)
                     return
                 }
@@ -1001,9 +1025,10 @@ final class LockScreenArt {
             }
         }
 
-        guard let albumID = track.album?.id else { return }
+        guard let albumID = track.album?.id else { return setShowing("The cover") }
         if let cover = albumCovers[albumID] {
             guard let cover else {
+                setShowing("The cover")
                 // A music video stays only while its lookup is still going:
                 // without Wi-Fi it would loop out of step.
                 let videoPending = motion == .musicVideos && network.kind == .wifi && !network.isExpensive
@@ -1032,6 +1057,7 @@ final class LockScreenArt {
             }
             player.setTallArtwork(artwork, trackID: track.id)
         } else {
+            setShowing("The cover")
             lookUpAlbumCover(albumID)
         }
     }
@@ -1119,6 +1145,7 @@ final class LockScreenArt {
             self.lookups.remove(key)
             self.failedLookups[key] = nil
             self.musicVideos.updateValue(found, forKey: track.id)
+            self.videoFoundAt[track.id] = Date()
             self.refresh()
         }
     }
@@ -1138,7 +1165,7 @@ final class LockScreenArt {
     /// on its own queues, and a closure made on the main actor would stop
     /// the app there.
     nonisolated private static func makeArtwork(
-        id: String, preview: UIImage?, video: @escaping @Sendable () async -> URL?
+        id: String, preview: UIImage?, timed: Bool = false, video: @escaping @Sendable () async -> URL?
     ) -> MPMediaItemAnimatedArtwork {
         let still = UncheckedImage(image: preview)
         let handed = Date()
@@ -1154,7 +1181,7 @@ final class LockScreenArt {
                 let asked = Date()
                 let url = await video()
                 // Only clips that were ready count, not ones made when asked.
-                if url != nil, Date().timeIntervalSince(asked) < 0.3 { Self.loadTimes.add(Date().timeIntervalSince(handed)) }
+                if timed, url != nil, Date().timeIntervalSince(asked) < 0.3 { Self.loadTimes.add(Date().timeIntervalSince(handed)) }
                 LockArtLog.note("Clip of \(short) asked \(Self.seconds(since: handed)) after hand-over, answered in \(Self.seconds(since: asked)): \(url.map { $0.pathExtension } ?? "none")")
                 return url
             }
@@ -1170,7 +1197,7 @@ final class LockScreenArt {
         private var recent: [Double] = []
 
         func add(_ seconds: Double) {
-            guard seconds.isFinite, seconds >= 0, seconds < 30 else { return }
+            guard seconds.isFinite, seconds >= 0, seconds < 5 else { return }
             lock.lock()
             recent.append(seconds)
             if recent.count > 9 { recent.removeFirst() }
@@ -1184,7 +1211,7 @@ final class LockScreenArt {
             defer { lock.unlock() }
             guard !recent.isEmpty else { return 1.8 }
             let sorted = recent.sorted()
-            return min(sorted[sorted.count / 2] + 0.3, 5)
+            return min(sorted[(sorted.count - 1) / 2] + 0.3, 5)
         }
     }
 

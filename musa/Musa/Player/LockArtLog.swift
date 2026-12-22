@@ -14,7 +14,9 @@ enum LockArtLog {
         if entries.count > 400 { entries.removeFirst(entries.count - 400) }
         lock.unlock()
         SessionLog.shared.write("lockart", ["text": text])
-        let failed = ["fail", "couldn't", "error", "late", "refused"].contains { text.localizedCaseInsensitiveContains($0) }
+        // Musa's own words for failures. Single words also match song titles.
+        let failed = ["Couldn't make", " failed (", " s late, trying again", "No music video for", "didn't start", "H.264 refused"]
+            .contains { text.contains($0) }
         failed ? AppLog.error(.lockScreen, text) : AppLog.note(.lockScreen, text)
     }
 

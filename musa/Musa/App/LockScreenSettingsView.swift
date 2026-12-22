@@ -77,11 +77,12 @@ struct LockScreenSettingsView: View {
                         }
                     }
                 }
-                if settings.lockScreenLyrics != .off {
+                // The Live Activity's lines change this way too.
+                if settings.lockScreenLyrics == .artwork || settings.lyricsLiveActivity {
                     Picker("Next line comes in", selection: $settings.lyricTransition) {
                         ForEach(LyricTransition.allCases) { Text($0.title).tag($0) }
                     }
-                    if settings.lyricTransition != .cut {
+                    if settings.lockScreenLyrics == .artwork, settings.lyricTransition != .cut {
                         Picker("Speed", selection: $settings.lyricTransitionSeconds) {
                             ForEach(AppSettings.lyricTransitionSpeeds, id: \.seconds) { Text($0.title).tag($0.seconds) }
                         }
@@ -262,6 +263,7 @@ private struct LyricStylePicker: View {
                     full.draw(in: CGRect(x: -visible.minX * scale, y: 0, width: full.size.width * scale, height: full.size.height * scale))
                 }
             }.value
+            guard !Task.isCancelled else { return }
             previews[style] = image
         }
     }
@@ -371,7 +373,7 @@ private struct MadeClipsRow: View {
     var body: some View {
         HStack {
             if let usage {
-                Text("\(ByteCountFormatter.string(fromByteCount: Int64(usage.bytes), countStyle: .file)), \(usage.songs) \(usage.songs == 1 ? "song" : "songs")")
+                Text("\(ByteCountFormatter.string(fromByteCount: Int64(usage.bytes), countStyle: .file)), \(usage.songs) \(usage.songs == 1 ? "set of lyrics" : "sets of lyrics")")
                     .foregroundStyle(.secondary)
             }
             Spacer()
