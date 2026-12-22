@@ -24,6 +24,8 @@ permissions:
 concurrency:
   group: ui-replay
   cancel-in-progress: false
+  # By default a third run cancels the waiting one, whose session stays in the release.
+  queue: max
 
 jobs:
   replay:
@@ -62,7 +64,11 @@ jobs:
             -in "$RUNNER_TEMP/session/$SESSION.enc" -out "$RUNNER_TEMP/session/$SESSION"
 
       - name: Prepare the steps
-        run: python3 musa/uitest/prepare.py "$RUNNER_TEMP/session/$SESSION" --out "$OUT" --limit "$LIMIT" >> "$GITHUB_ENV"
+        run: |
+          python3 musa/uitest/prepare.py "$RUNNER_TEMP/session/$SESSION" --out "$OUT" --limit "$LIMIT" > "$RUNNER_TEMP/steps.env"
+          # The log shows every step's environment, and it's public.
+          echo "::add-mask::$(sed -n 's/^MUSA_USER_ID=//p' "$RUNNER_TEMP/steps.env")"
+          cat "$RUNNER_TEMP/steps.env" >> "$GITHUB_ENV"
 
       - name: Start the fake Tidal server and musa-stats with sample data
         run: |

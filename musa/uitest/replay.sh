@@ -16,7 +16,6 @@
 #        Names that Tidal's users/me answer may not hold, one per line, go in
 #        ~/.config/musa/replay-names.
 set -euo pipefail
-cd "$(dirname "$0")"
 
 KEY_FILE=~/.config/musa/replay-key
 NAMES_FILE=~/.config/musa/replay-names
@@ -28,11 +27,14 @@ if [[ "${1:-}" == "--open" ]]; then
   echo "Results in $OUT"
   exit 0
 fi
+cd "$(dirname "$0")"
 
 if [[ ! -s "$KEY_FILE" ]]; then
   mkdir -p "$(dirname "$KEY_FILE")"
-  (umask 077 && openssl rand -base64 48 > "$KEY_FILE")
-  gh secret set MUSA_REPLAY_KEY < "$KEY_FILE"
+  # Moved into place last: a key file without the secret would never be sent.
+  (umask 077 && openssl rand -base64 48 > "$KEY_FILE.new")
+  gh secret set MUSA_REPLAY_KEY < "$KEY_FILE.new"
+  mv "$KEY_FILE.new" "$KEY_FILE"
   echo "Made a new replay key and set the MUSA_REPLAY_KEY secret."
 fi
 

@@ -4,6 +4,8 @@ name: Replay tools tests
 # replay. The scrub decides what reaches GitHub, so it's checked on every change.
 on:
   push:
+    # Not on tags: GitHub ignores the path filter for them.
+    branches: ["**"]
     paths:
       - "musa/uitest/**"
       - ".github/workflows/replay-tools-tests.yml"

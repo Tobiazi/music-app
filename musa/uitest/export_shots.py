@@ -25,7 +25,7 @@ def main():
                 source = Path(raw) / attachment["exportedFileName"]
                 name = attachment.get("suggestedHumanReadableName") or source.stem
                 # XCTest adds "_0_<uuid>" to the names; drop it and unsafe characters.
-                name = re.sub(r"_\d+_[0-9A-F-]{36}$", "", Path(name).stem)
+                name = re.sub(r"_\d+_[0-9A-F-]{36}$", "", re.sub(r"\.[A-Za-z]+$", "", name))
                 # Only the replay's own screenshots, which start with the step number.
                 if not re.match(r"\d{4} ", name):
                     continue

@@ -28,7 +28,7 @@ Musa records:
 
 On the PC: `musa/uitest/replay.sh [SESSION_ID] [LIMIT]`. It copies the newest
 session (or SESSION_ID) from the macbook, removes the email address and the
-signed stream URLs (`scrub.py`), uploads it to the `ui-sessions` release of
+signed stream URLs (`scrub.py`), encrypts it, uploads it to the `ui-sessions` release of
 this repo and starts `.github/workflows/ui-replay.yml`. LIMIT replays only the
 first steps, which saves Mac minutes.
 
@@ -52,7 +52,11 @@ screen, `requests.jsonl` with how each Tidal request was answered (`missing`
 means the replay asked for something the recording doesn't have), the server
 logs and Musa's system log.
 
-Get it with `gh run download <run-id> -D <folder>`.
+The repo is public, so the artifact is one file, encrypted with the key in
+`~/.config/musa/replay-key`. Get it with `gh run download <run-id> -D <folder>`
+and open it with `musa/uitest/replay.sh --open <folder>/replay-<session>/replay.tar.gz.enc`.
+Names that the scrub can't find itself go in `~/.config/musa/replay-names`, one
+per line.
 
 ## Session format
 

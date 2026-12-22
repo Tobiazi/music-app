@@ -9,6 +9,8 @@ on:
   # The release build runs these first.
   workflow_call:
   push:
+    # Not on tags: GitHub ignores the path filter for them.
+    branches: ["**"]
     # Everything compiled into the test host, not only the code tested.
     paths:
       - "musa/**"

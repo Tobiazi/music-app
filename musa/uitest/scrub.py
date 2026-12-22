@@ -19,7 +19,7 @@ import json
 import plistlib
 import re
 import sys
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote_plus
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -81,7 +81,7 @@ def pattern(original):
 
 
 # A query string that signs a URL: Tidal's video and cover links, S3 links.
-SIGNED_QUERY = re.compile(r"(https?://[^\s\"'?]+)\?[^\s\"']*(?:Signature|X-Amz-|[Tt]oken=|Policy=|Key-Pair-Id=)[^\s\"']*")
+SIGNED_QUERY = re.compile(r"(https?://[^\s\"'?]+)\?[^\s\"']*(?i:signature|x-amz-|token=|policy=|key-pair-id=|hdnt[sl]?=|\bsig=)[^\s\"']*")
 # Answers a replay doesn't need that hold signed links or Tidal's session id.
 BLANKED = ("/trackManifests/", "/videoManifests/", "/v1/sessions")
 
@@ -193,7 +193,8 @@ def texts_of(entry):
                 pass
         elif isinstance(value, str):
             texts.append(value)
-            texts.append(unquote(value))
+            texts.append(unquote_plus(value))
+            texts.append(unquote_plus(unquote_plus(value)))
             if value[:1] in "{[":
                 try:
                     walk(json.loads(value))
@@ -236,6 +237,23 @@ def names_from(path):
     return {line.strip(): "Test" for line in lines if len(line.strip()) >= 2}
 
 
+def final_texts(entries):
+    """The entries with only the last of each run of text changes, the one
+    prepare.py replays. The ones before it hold a typed name letter by
+    letter, which no check here finds."""
+    kept, replaced = [], False
+    for entry in reversed(entries):
+        kind = entry.get("kind")
+        if kind == "text":
+            if replaced:
+                continue
+            replaced = True
+        elif kind in ("tap", "longPress", "drag", "textEnd", "launch") or entry.get("phase") == "background":
+            replaced = False
+        kept.append(entry)
+    return kept[::-1]
+
+
 def main():
     args = sys.argv[1:]
     names = None
@@ -250,7 +268,7 @@ def main():
     if not real:
         sys.exit("Scrub failed: the session has no users/me answer, so its names are unknown. "
                  "Give them with --names FILE.")
-    scrubbed = [scrub(e, real) for e in entries]
+    scrubbed = [scrub(e, real) for e in final_texts(entries)]
     leftover = [e for e in scrubbed if SIGNED_QUERY.search(json.dumps(e, ensure_ascii=False))]
     if leftover:
         sys.exit(f"Scrub failed: {len(leftover)} entries still hold signed URLs.")

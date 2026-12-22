@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import plistlib
+import re
 import sys
 import zipfile
 from datetime import datetime, timezone
@@ -82,6 +83,15 @@ def main():
     if builds and int(args.build) < max(builds):
         sys.exit(f"Build {args.build} is older than build {max(builds)}, which is already published.")
 
+    # SideStore offers the first entry, and only when its version is higher
+    # than the installed one; a new build of the same version isn't enough.
+    if not re.fullmatch(r"\d+(\.\d+){1,2}", args.version):
+        sys.exit(f"Version {args.version!r} isn't like 0.9.1.")
+    for v in app["versions"]:
+        same = v["version"] == args.version and str(v.get("buildVersion")) == str(args.build)
+        if not same and version_key(v["version"]) >= version_key(args.version):
+            sys.exit(f"Version {args.version} isn't higher than {v['version']}, which is already published.")
+
     now = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
     entry = {
         "version": args.version,
@@ -107,6 +117,11 @@ def main():
     args.source.write_text(json.dumps(source, indent=2, ensure_ascii=False) + "\n")
     for v in app["versions"]:
         print(v["downloadURL"].rsplit("/", 1)[-1])
+
+
+def version_key(text):
+    parts = [int(part) for part in re.findall(r"\d+", text)[:3]]
+    return parts + [0] * (3 - len(parts))
 
 
 def ipa_info(ipa):

@@ -15,7 +15,7 @@ Status, 2026-12-02: phases 1 to 5 are built. musa-stats runs on the macbook on p
 - The API returns data only. Prebuilt views are optional and sit on top of the data, so any client can draw it however it wants.
 - Every play keeps its date, so trends for each track, album and artist can be shown over time.
 - Reporting plays to Tidal can be switched on or off, both overall and per artist.
-- The code lives in a private GitHub monorepo. GitHub Actions builds an unsigned IPA and publishes it with a SideStore source file to a public repo, `musa-releases`. SideStore shows new versions and installs them with one tap.
+- The code lives in a public GitHub monorepo. GitHub Actions builds an unsigned IPA and publishes it with a SideStore source file to a public repo, `musa-releases`. SideStore shows new versions and installs them with one tap.
 
 ## Test results this plan relies on
 
@@ -30,7 +30,7 @@ Confirmed on the iPhone 13 with Musa 0.1.0: device login with `tidalapi`'s clien
 ## Repository layout
 
 ```
-music-app/                      private GitHub repo
+music-app/                      public GitHub repo
   PLAN.md
   musa/                         iOS app
     project.yml                 XcodeGen spec, so no .xcodeproj is committed
@@ -239,7 +239,7 @@ Since 0.3.0, Musa follows the look of spoti.pw (github.com/skopevoj/spoti.pw), r
 2. The workflow installs XcodeGen, generates the project and runs `xcodebuild archive` with code signing turned off.
 3. It zips `Payload/Musa.app` into `Musa-<version>.ipa`. The build number is the workflow run number.
 4. It creates a release in `musa-releases` with the IPA attached. It then adds the new version at the top of `source.json`, with version, build number, date, download URL, size and minimum iOS version, and pushes the file.
-5. The workflow pushes to `musa-releases` with a fine-grained GitHub token that can write only to that repo. The token is stored as a secret in the private repo.
+5. The workflow pushes to `musa-releases` with a fine-grained GitHub token that can write only to that repo. The token is stored as a secret in the repo.
 
 You add `https://raw.githubusercontent.com/<you>/musa-releases/main/source.json` to SideStore once. After that, each new tag shows up as an update in SideStore. SideStore needs LocalDevVPN on while it installs, so Tailscale is off for that moment.
 

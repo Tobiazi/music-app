@@ -41,6 +41,7 @@ def build_events(entries):
     text. A field that stopped editing without a tap just before it was left
     with the keyboard's return key, which becomes a submit step."""
     events = []
+    screens = []
     screen = ""
     last_t = 0.0
     pending_text = None
@@ -54,17 +55,23 @@ def build_events(entries):
                        "screen": screen, "t": t, **fields})
         last_t = t
 
+    def screen_at(t):
+        """The screen showing at `t`. A drag or long press is recorded when it
+        ends, and may have changed the screen before that."""
+        return next((name for at, name in reversed(screens) if at <= t), screens[0][1] if screens else "")
+
     def flush_text():
         nonlocal pending_text
         if pending_text is not None:
             entry, text = pending_text
-            add("text", entry, text=text)
+            add("text", entry, text=text, screen=screen_at(entry.get("t", last_t)))
             pending_text = None
 
     for entry in entries:
         kind = entry.get("kind")
         if kind == "screen":
             screen = entry.get("screen", screen)
+            screens.append((entry.get("t", last_t), screen))
         elif kind in ACTIONS:
             flush_text()
             fields = {k: entry[k] for k in ("x", "y", "duration", "points", "label") if k in entry}
@@ -74,7 +81,7 @@ def build_events(entries):
             if kind == "tap" and entry.get("cancelled") and entry.get("duration", 0) < 0.05:
                 kind = "longPress"
                 fields["duration"] = 0.8
-            add(kind, entry, **fields)
+            add(kind, entry, screen=screen_at(entry.get("t", last_t) - entry.get("duration", 0)), **fields)
         elif kind == "text":
             pending_text = (entry, entry.get("text", ""))
         elif kind == "textEnd":

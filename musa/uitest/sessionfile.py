@@ -17,6 +17,6 @@ def read(path):
             continue
         try:
             entries.append(json.loads(line))
-        except json.JSONDecodeError:
+        except ValueError:  # Also a line cut off inside a letter.
             continue
     return entries

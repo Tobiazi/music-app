@@ -51,6 +51,13 @@ def split(url):
     return host, parts.path, tuple(sorted(parse_qsl(parts.query, keep_blank_values=True)))
 
 
+def same_thing(recorded, wanted):
+    """Whether a recorded query asked for the same page, search or ids. Another
+    page isn't a near answer: its cursor would lead back to pages already read."""
+    names = {name for name, _ in recorded | wanted if name == "page[cursor]" or name.startswith("filter[")}
+    return names <= {name for name, _ in recorded & wanted}
+
+
 class Recording:
     def __init__(self, entries):
         self.header = next((e for e in entries if e.get("kind") == "start"), {})
@@ -59,7 +66,8 @@ class Recording:
         self.served = defaultdict(int)
         self.lock = threading.Lock()
         for entry in entries:
-            if entry.get("kind") != "http" or "status" not in entry:
+            # Musa answers a 401 by refreshing its login, which can't work here.
+            if entry.get("kind") != "http" or entry.get("status", 401) == 401:
                 continue
             host, path, query = split(entry["url"])
             method = entry.get("method", "GET")
@@ -74,9 +82,9 @@ class Recording:
                 index = min(self.served[key], len(answers) - 1)
                 self.served[key] += 1
                 return answers[index], "exact"
-        near = self.by_path.get((method, host, path))
+        wanted = set(query)
+        near = [item for item in self.by_path.get((method, host, path), []) if same_thing(item[0], wanted)]
         if near:
-            wanted = set(query)
             _, entry = max(near, key=lambda item: len(item[0] & wanted))
             return entry, "near"
         return None, "missing"

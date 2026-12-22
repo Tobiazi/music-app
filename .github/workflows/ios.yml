@@ -1,7 +1,7 @@
 name: Musa iOS
 
-# Builds only on version tags and manual runs. macOS minutes on a private
-# repo count 10x against the free plan, so pushes to main don't build.
+# Builds only on version tags and manual runs: every build publishes or takes
+# a Mac runner, so pushes to main don't build.
 on:
   push:
     tags: ["musa-v*"]
@@ -22,6 +22,8 @@ permissions:
 concurrency:
   group: musa-publish
   cancel-in-progress: false
+  # By default a newer run cancels the one that waits, even a build-only check.
+  queue: max
 
 jobs:
   test:
