@@ -15,7 +15,7 @@ struct LockScreenSettingsView: View {
         @Bindable var settings = settings
         let textScale = draggedTextScale ?? settings.lyricTextScale
         let textScaleBinding = Binding(get: { textScale }, set: { draggedTextScale = $0 })
-        Form {
+        MusaForm {
             Section {
                 if let title = status.trackTitle {
                     LabeledContent("Track", value: title)

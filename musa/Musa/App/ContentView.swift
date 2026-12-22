@@ -211,8 +211,7 @@ private struct MusaTabBar: View {
         let highlighted = pressed ?? navigation.tab
         HStack(spacing: 0) {
             ForEach(AppTab.allCases) { tab in
-                Image(systemName: tab.systemImage)
-                    .font(.system(size: 19, weight: .semibold))
+                tabLabel(tab)
                     .foregroundStyle(highlighted == tab ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
                     .frame(maxWidth: .infinity)
                     .frame(height: 50)
@@ -258,6 +257,21 @@ private struct MusaTabBar: View {
         // Only for "Twice": a tap when the finger reaches another tab.
         .sensoryFeedback(.selection, trigger: pressed) { _, new in
             settings.tabHaptics == .twice && new != nil && new != navigation.tab
+        }
+    }
+
+    private func tabLabel(_ tab: AppTab) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: tab.systemImage)
+                .font(.system(size: settings.showsTabNames ? 17 : 19, weight: .semibold))
+                // The same height for every icon, so the names line up.
+                .frame(height: 22)
+            if settings.showsTabNames {
+                Text(tab.title)
+                    .font(.system(size: 10, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
         }
     }
 

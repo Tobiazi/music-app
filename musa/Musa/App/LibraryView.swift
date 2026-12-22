@@ -149,7 +149,7 @@ struct FavoriteAlbumsView: View {
         let shown = loader.items.enumerated().filter { entry in
             entry.element.matches(query) && (!library.knowsSavedItems || library.isSaved(albumID: entry.element.id))
         }
-        List {
+        MusaList {
             ForEach(shown, id: \.element.id) { index, album in
                 NavigationLink(value: Route.album(album.ref)) { AlbumRow(album: album) }
                     .onAppear { if query.isEmpty { loader.loadMoreIfNeeded(at: index, catalog) } }
@@ -241,7 +241,7 @@ struct FavoriteArtistsView: View {
             (trimmed.isEmpty || entry.element.name.localizedCaseInsensitiveContains(trimmed))
                 && (!library.knowsFollowedArtists || library.isFollowing(entry.element.id))
         }
-        List {
+        MusaList {
             ForEach(shown, id: \.element.id) { index, artist in
                 NavigationLink(value: Route.artist(artist.ref)) { ArtistRow(artist: artist) }
                     .onAppear { if trimmed.isEmpty { loader.loadMoreIfNeeded(at: index, catalog) } }
@@ -339,7 +339,7 @@ struct PlaylistsView: View {
         }
         let own = visible.filter { isOwn($0.id) }
         let saved = visible.filter { !isOwn($0.id) }
-        List {
+        MusaList {
             if !own.isEmpty {
                 Section("Your playlists") {
                     ForEach(own) { playlist in
@@ -434,7 +434,7 @@ struct NewPlaylistView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            MusaForm {
                 Section {
                     TextField("Name", text: $name)
                         .focused($nameIsFocused)

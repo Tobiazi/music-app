@@ -12,7 +12,7 @@ struct StorageView: View {
     @State private var confirmsClear = false
 
     var body: some View {
-        List {
+        MusaList {
             Section {
                 StorageBar(parts: [
                     .init(name: "Downloads", bytes: downloads.totalBytes, color: .pink),

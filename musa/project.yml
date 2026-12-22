@@ -46,6 +46,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.tobiazi.musa
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        # The alternate icons of Settings, Appearance, App icon.
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGNING_ALLOWED: "NO"
     scheme:

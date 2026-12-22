@@ -30,6 +30,8 @@ struct ArtworkView: View {
     var size: CGFloat?
     var circle = false
 
+    @Environment(\.coverCorners) private var corners
+
     var body: some View {
         let image = RemoteImage(url: url) {
             Rectangle()
@@ -48,7 +50,7 @@ struct ArtworkView: View {
                     .overlay { image }
             }
         }
-        .clipShape(circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: (size ?? 200) > 100 ? 12 : 6)))
+        .clipShape(circle ? AnyShape(Circle()) : AnyShape(RoundedRectangle(cornerRadius: corners.radius(size: size))))
     }
 }
 
@@ -70,6 +72,7 @@ struct TrackRow: View {
     @Environment(NetworkMonitor.self) private var network
     @Environment(DownloadStore.self) private var downloads
     @Environment(TrackSelection.self) private var selection: TrackSelection?
+    @Environment(\.trackRowSize) private var rowSize
     @State private var swipeOffset: CGFloat = 0
     @State private var queuedCount = 0
     /// When the last swipe ended. A tap right after it is the end of the swipe, not a tap.
@@ -113,7 +116,7 @@ struct TrackRow: View {
                             .transition(.move(edge: .leading).combined(with: .opacity))
                     }
                     if showsArtwork {
-                        ArtworkView(url: track.coverURL(width: 160), size: 48)
+                        ArtworkView(url: track.coverURL(width: 160), size: rowSize.coverSize)
                     }
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -157,7 +160,7 @@ struct TrackRow: View {
                 .accessibilityLabel("More for \(track.title)")
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, rowSize.verticalPadding)
         .animation(.snappy, value: isPicking)
         .offset(x: swipeOffset)
         .background(alignment: .leading) {
@@ -202,6 +205,9 @@ struct TrackRow: View {
 private struct TrackPreview: View {
     let track: Track
 
+    @Environment(\.musaPalette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
     var body: some View {
         HStack(spacing: 14) {
             ArtworkView(url: track.coverURL(width: 320), size: 72)
@@ -224,7 +230,7 @@ private struct TrackPreview: View {
         }
         .padding(16)
         .frame(width: 320)
-        .background(Color(.secondarySystemBackground))
+        .background(palette?.card(scheme) ?? Color(.secondarySystemBackground))
     }
 }
 
@@ -582,6 +588,7 @@ struct HomeTile: View {
     @Environment(ArtworkColors.self) private var colors
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.coverCorners) private var corners
 
     var body: some View {
         HStack(spacing: 10) {
@@ -601,9 +608,9 @@ struct HomeTile: View {
         }
         .padding(.trailing, 8)
         .frame(height: 56)
-        .background(background, in: RoundedRectangle(cornerRadius: 8))
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-        .contentShape(RoundedRectangle(cornerRadius: 8))
+        .background(background, in: RoundedRectangle(cornerRadius: corners.tileRadius))
+        .clipShape(RoundedRectangle(cornerRadius: corners.tileRadius))
+        .contentShape(RoundedRectangle(cornerRadius: corners.tileRadius))
         .task(id: imageURL) {
             if settings.tintsFromArtwork { await colors.load(imageURL) }
         }

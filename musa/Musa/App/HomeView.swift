@@ -7,6 +7,7 @@ struct HomeView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(LibraryState.self) private var library
     @Environment(UpdatesStore.self) private var updates
+    @Environment(AppSettings.self) private var settings
 
     @State private var dailyMixes: [Playlist] = []
     @State private var madeForYou: [Playlist] = []
@@ -26,52 +27,8 @@ struct HomeView: View {
                     .padding(.bottom, -16)
                 OfflineBanner()
                     .padding(.horizontal, 20)
-                LazyVGrid(columns: columns, spacing: 10) {
-                    ForEach(gridItems) { item in
-                        NavigationLink(value: item.route) {
-                            HomeTile(imageURL: item.cover?.url(width: 160), title: item.name, isPlaying: isPlaying(item))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 20)
-
-                if !dailyMixes.isEmpty {
-                    Carousel(title: "Your mixes") {
-                        ForEach(dailyMixes) { mix in
-                            playlistCard(mix)
-                        }
-                    }
-                }
-
-                if !madeForYou.isEmpty {
-                    Carousel(title: "Made for you") {
-                        ForEach(madeForYou) { mix in
-                            playlistCard(mix)
-                        }
-                    }
-                }
-
-                if !albums.isEmpty {
-                    Carousel(title: "Recently liked albums") {
-                        ForEach(albums) { album in
-                            NavigationLink(value: Route.album(album.ref)) {
-                                CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: album.artistNames)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-
-                if !artists.isEmpty {
-                    Carousel(title: "Your artists") {
-                        ForEach(artists) { artist in
-                            NavigationLink(value: Route.artist(artist.ref)) {
-                                CoverCard(imageURL: artist.picture?.url(width: 320), title: artist.name, circle: true, width: 120)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                ForEach(settings.homeSections.filter { !settings.hiddenHomeSections.contains($0) }) { section in
+                    content(of: section)
                 }
 
                 if let error {
@@ -102,6 +59,60 @@ struct HomeView: View {
             await updates.refreshIfStale()
         }
         .refreshable { await load() }
+    }
+
+    /// One part of Home. Nothing while it's empty.
+    @ViewBuilder private func content(of section: HomeSection) -> some View {
+        switch section {
+        case .recent:
+            LazyVGrid(columns: columns, spacing: 10) {
+                ForEach(gridItems) { item in
+                    NavigationLink(value: item.route) {
+                        HomeTile(imageURL: item.cover?.url(width: 160), title: item.name, isPlaying: isPlaying(item))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+        case .mixes:
+            if !dailyMixes.isEmpty {
+                Carousel(title: section.title) {
+                    ForEach(dailyMixes) { mix in
+                        playlistCard(mix)
+                    }
+                }
+            }
+        case .madeForYou:
+            if !madeForYou.isEmpty {
+                Carousel(title: section.title) {
+                    ForEach(madeForYou) { mix in
+                        playlistCard(mix)
+                    }
+                }
+            }
+        case .likedAlbums:
+            if !albums.isEmpty {
+                Carousel(title: section.title) {
+                    ForEach(albums) { album in
+                        NavigationLink(value: Route.album(album.ref)) {
+                            CoverCard(imageURL: album.cover?.url(width: 320), title: album.title, subtitle: album.artistNames)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        case .artists:
+            if !artists.isEmpty {
+                Carousel(title: section.title) {
+                    ForEach(artists) { artist in
+                        NavigationLink(value: Route.artist(artist.ref)) {
+                            CoverCard(imageURL: artist.picture?.url(width: 320), title: artist.name, circle: true, width: 120)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
     }
 
     /// Up to 6 recently played albums and playlists, topped up from the collection.
@@ -139,7 +150,7 @@ struct HomeView: View {
         case 18..<23: "Good evening"
         default: "Good night"
         }
-        guard let name = library.displayName, !name.isEmpty else { return time }
+        guard settings.greetsByName, let name = library.displayName, !name.isEmpty else { return time }
         return "\(time), \(name)"
     }
 

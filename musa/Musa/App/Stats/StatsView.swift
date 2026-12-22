@@ -162,7 +162,7 @@ struct StatsView: View {
         .onChange(of: periodRaw) { _, _ in Task { await refreshDetached() } }
         .sheet(isPresented: $editsPeriod) {
             NavigationStack {
-                Form {
+                MusaForm {
                     PeriodFields(period: Binding(get: { period }, set: { periodRaw = $0.rawValue }))
                 }
                 .navigationTitle("Period")
@@ -416,7 +416,7 @@ struct StatsEditor: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            MusaList {
                 Section {
                     ForEach($layout.widgets) { $widget in
                         NavigationLink {
@@ -509,57 +509,62 @@ struct WidgetEditor: View {
                     .listRowInsets(EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
                     .listRowBackground(Color.clear)
             }
-            if widget.kind.styles.count > 1 {
-                Section("Chart") {
-                    Picker("Chart", selection: $widget.style) {
-                        ForEach(widget.kind.styles) { style in
-                            Label(style.title, systemImage: style.systemImage).tag(style)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-            }
-            if !widget.kind.options.isEmpty {
-                Section(widget.kind.optionTitle) {
-                    Picker(widget.kind.optionTitle, selection: $widget.option) {
-                        ForEach(widget.kind.options) { option in
-                            Text(option.title).tag(option.value as String?)
-                        }
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
-                }
-            }
-            Section {
-                Toggle("Same as the page", isOn: Binding(
-                    get: { widget.period == nil },
-                    set: { widget.period = $0 ? nil : (widget.period ?? StatsPeriod(2, .week)) }
-                ))
-                if widget.period != nil {
-                    PeriodFields(period: Binding(get: { widget.period ?? period }, set: { widget.period = $0 }))
-                }
-            } header: {
-                Text("Timespan")
-            } footer: {
-                Text(timespanNote)
-            }
-            if !widget.kind.limits.isEmpty {
-                Section("Items") {
-                    Picker("Items", selection: $widget.limit) {
-                        ForEach(widget.kind.limits, id: \.self) { limit in
-                            Text("\(limit)").tag(limit as Int?)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
-            }
-            Section("About") {
-                Text(widget.kind.summary).foregroundStyle(.secondary)
-            }
+            options.musaRows()
         }
+        .musaPage()
         .navigationTitle(widget.kind.title)
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    @ViewBuilder private var options: some View {
+        if widget.kind.styles.count > 1 {
+            Section("Chart") {
+                Picker("Chart", selection: $widget.style) {
+                    ForEach(widget.kind.styles) { style in
+                        Label(style.title, systemImage: style.systemImage).tag(style)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        }
+        if !widget.kind.options.isEmpty {
+            Section(widget.kind.optionTitle) {
+                Picker(widget.kind.optionTitle, selection: $widget.option) {
+                    ForEach(widget.kind.options) { option in
+                        Text(option.title).tag(option.value as String?)
+                    }
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+        }
+        Section {
+            Toggle("Same as the page", isOn: Binding(
+                get: { widget.period == nil },
+                set: { widget.period = $0 ? nil : (widget.period ?? StatsPeriod(2, .week)) }
+            ))
+            if widget.period != nil {
+                PeriodFields(period: Binding(get: { widget.period ?? period }, set: { widget.period = $0 }))
+            }
+        } header: {
+            Text("Timespan")
+        } footer: {
+            Text(timespanNote)
+        }
+        if !widget.kind.limits.isEmpty {
+            Section("Items") {
+                Picker("Items", selection: $widget.limit) {
+                    ForEach(widget.kind.limits, id: \.self) { limit in
+                        Text("\(limit)").tag(limit as Int?)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+        }
+        Section("About") {
+            Text(widget.kind.summary).foregroundStyle(.secondary)
+        }
     }
 
     private var timespanNote: String {

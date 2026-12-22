@@ -20,6 +20,7 @@ struct DetailPage<Header: View, Rows: View>: View {
     @Environment(ArtworkColors.self) private var colors
     @Environment(AppSettings.self) private var settings
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.musaPalette) private var palette
     @State private var topInset: CGFloat = 0
     /// True once the cover has mostly scrolled away under the bar.
     @State private var isPastHero = false
@@ -87,8 +88,9 @@ struct DetailPage<Header: View, Rows: View>: View {
     }
 
     private var backdrop: Color {
-        guard settings.tintsFromArtwork, heroURL != nil else { return Color(.systemBackground) }
-        return colors.backdrop(for: heroURL, scheme: scheme)
+        let page = palette?.page(scheme) ?? Color(.systemBackground)
+        guard settings.tintsFromArtwork else { return page }
+        return colors.backdrop(for: heroURL, scheme: scheme) ?? page
     }
 
     private var heroView: some View {

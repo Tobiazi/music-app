@@ -12,7 +12,7 @@ struct RecentlyPlayedView: View {
 
     var body: some View {
         let days = groupedByDay
-        List {
+        MusaList(rows: .page) {
             if !recents.items.isEmpty {
                 Section {
                     ScrollView(.horizontal, showsIndicators: false) {

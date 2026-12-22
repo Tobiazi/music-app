@@ -338,6 +338,7 @@ private struct RootTitleModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content
+            .musaPage()
             .onScrollGeometryChange(for: Bool.self) { geometry in
                 geometry.contentOffset.y + geometry.contentInsets.top > 44
             } action: { _, isScrolled in

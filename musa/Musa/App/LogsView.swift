@@ -16,7 +16,7 @@ struct LogsView: View {
 
     var body: some View {
         let shown = shown
-        List {
+        MusaList {
             Section {
                 Picker("Show", selection: $category) {
                     Text("Everything").tag(AppLog.Category?.none)

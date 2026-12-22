@@ -6,6 +6,7 @@ struct DownloadsView: View {
     @Environment(DownloadStore.self) private var downloads
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
+    @Environment(\.coverCorners) private var corners
     @State private var confirmsRemoveAll = false
     /// An album or playlist whose files are about to be deleted.
     @State private var removing: DownloadedCollection?
@@ -42,6 +43,7 @@ struct DownloadsView: View {
                         }
                     }
                 }
+                .musaRows()
             }
 
             if downloaded.isEmpty, downloads.activeCount == 0 {
@@ -65,6 +67,7 @@ struct DownloadsView: View {
                         }
                     }
                 }
+                .musaRows()
             }
 
             if !downloaded.isEmpty {
@@ -99,8 +102,10 @@ struct DownloadsView: View {
                 } header: {
                     Text("\(downloaded.count) tracks · \(ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))")
                 }
+                .musaRows()
             }
         }
+        .musaPage()
         .navigationTitle("Downloads")
         .toolbar {
             if !downloaded.isEmpty {
@@ -174,7 +179,7 @@ struct DownloadsView: View {
                     .font(.title3)
                     .foregroundStyle(.white)
                     .frame(width: 52, height: 52)
-                    .background(.tint, in: RoundedRectangle(cornerRadius: 6))
+                    .background(.tint, in: RoundedRectangle(cornerRadius: corners.radius(size: 52)))
             } else {
                 ArtworkView(url: collection.cover?.url(width: 160), size: 52)
             }

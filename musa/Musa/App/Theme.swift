@@ -7,36 +7,44 @@ import UIKit
 
 /// The highlight colour for buttons, the playing track and artist names.
 enum AccentTheme: String, CaseIterable, Identifiable, Codable {
-    case violet, blue, teal, green, pink, orange, red, mono, artwork
+    case violet, indigo, blue, teal, mint, green, yellow, orange, red, pink, mono, artwork, custom
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .violet: "Musa violet"
+        case .indigo: "Indigo"
         case .blue: "Blue"
         case .teal: "Teal"
+        case .mint: "Mint"
         case .green: "Green"
-        case .pink: "Pink"
+        case .yellow: "Yellow"
         case .orange: "Orange"
         case .red: "Red"
+        case .pink: "Pink"
         case .mono: "Monochrome"
         case .artwork: "From cover art"
+        case .custom: "Your own"
         }
     }
 
-    /// The fixed colour. Nil for `artwork`, which follows the playing track.
+    /// The fixed colour. Nil for `artwork`, which follows the playing track,
+    /// and for `custom`, which is in `AppSettings.customAccent`.
     var color: Color? {
         switch self {
         case .violet: Color(red: 0.64, green: 0.47, blue: 1.0)
         case .blue: Color(red: 0.32, green: 0.62, blue: 1.0)
+        case .indigo: Color(red: 0.45, green: 0.47, blue: 1.0)
         case .teal: Color(red: 0.25, green: 0.82, blue: 0.80)
+        case .mint: Color(red: 0.55, green: 0.94, blue: 0.76)
+        case .yellow: Color(red: 1.0, green: 0.84, blue: 0.30)
         case .green: Color(red: 0.36, green: 0.86, blue: 0.46)
         case .pink: Color(red: 1.0, green: 0.44, blue: 0.72)
         case .orange: Color(red: 1.0, green: 0.62, blue: 0.26)
         case .red: Color(red: 1.0, green: 0.38, blue: 0.38)
         case .mono: Color.primary
-        case .artwork: nil
+        case .artwork, .custom: nil
         }
     }
 
@@ -65,7 +73,7 @@ enum AppearanceMode: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-/// Applies the chosen accent colour and light or dark mode.
+/// Applies the chosen colours, font, cover corners and light or dark mode.
 private struct MusaThemeModifier: ViewModifier {
     @Environment(AppSettings.self) private var settings
     @Environment(MusaPlayer.self) private var player
@@ -75,16 +83,32 @@ private struct MusaThemeModifier: ViewModifier {
         content
             .tint(accent)
             .environment(\.musaAccent, accent)
+            .environment(\.musaPalette, palette)
+            .environment(\.coverCorners, settings.coverCorners)
+            .environment(\.trackRowSize, settings.trackRowSize)
+            .fontDesign(settings.font.design)
             .preferredColorScheme(settings.appearance.colorScheme)
-            .task(id: "\(settings.theme.rawValue) \(coverURL?.absoluteString ?? "")") {
-                if settings.theme == .artwork { await colors.load(coverURL) }
+            .task(id: "\(usesCoverColor) \(coverURL?.absoluteString ?? "")") {
+                if usesCoverColor { await colors.load(coverURL) }
             }
             .animation(.easeInOut(duration: 0.4), value: coverURL)
     }
 
     private var coverURL: URL? { player.current?.track.coverURL(width: 160) }
 
+    private var usesCoverColor: Bool { settings.theme == .artwork || settings.pageTheme == .artwork }
+
+    /// Nil uses the system's page colours.
+    private var palette: MusaPalette? {
+        switch settings.pageTheme {
+        case .artwork: colors.color(for: coverURL).map { MusaPalette(seed: RGBColor($0)) }
+        case .custom: MusaPalette(seed: settings.customPage)
+        default: settings.pageTheme.palette
+        }
+    }
+
     private var accent: Color {
+        if settings.theme == .custom { return settings.customAccent.color }
         if let fixed = settings.theme.color { return fixed }
         if let base = colors.color(for: coverURL) {
             return Color(base.adjusted(saturation: 0.35...0.9, brightness: 0.85...1.0))
@@ -97,10 +121,96 @@ extension EnvironmentValues {
     /// The accent as a colour, for Swift Charts: a chart may draw `.tint` in
     /// a colour scale with the system's accent instead of Musa's.
     @Entry var musaAccent: Color = AccentTheme.fallback
+    /// The page and card colours. Nil uses the system's.
+    @Entry var musaPalette: MusaPalette? = nil
+    @Entry var coverCorners: CoverCorners = .standard
+    @Entry var trackRowSize: TrackRowSize = .standard
 }
 
 extension View {
     func musaTheme() -> some View { modifier(MusaThemeModifier()) }
+}
+
+// MARK: - Page colours
+
+/// The page colour behind a list or scroll view. Without a palette the
+/// system's own background stays.
+private struct PageColorModifier: ViewModifier {
+    @Environment(\.musaPalette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        content
+            .scrollContentBackground(palette == nil ? .automatic : .hidden)
+            .background {
+                if let palette { palette.page(scheme).ignoresSafeArea() }
+            }
+    }
+}
+
+/// What a list's rows are drawn on when a palette is set.
+enum ListRowStyle {
+    /// The palette's card colour, for grouped lists and forms.
+    case card
+    /// The page itself, for plain lists.
+    case page
+}
+
+private struct RowColorModifier: ViewModifier {
+    let style: ListRowStyle
+    @Environment(\.musaPalette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        switch style {
+        case .card:
+            // Nil keeps the system's row background.
+            content.listRowBackground(palette?.card(scheme))
+        case .page:
+            // Without a palette the rows are left alone, since some of them
+            // set a clear background of their own.
+            if palette == nil {
+                content
+            } else {
+                content.listRowBackground(Color.clear)
+            }
+        }
+    }
+}
+
+extension View {
+    /// Goes on a page's list or scroll view.
+    func musaPage() -> some View { modifier(PageColorModifier()) }
+
+    /// Goes on rows or sections of a list. `MusaList` and `MusaForm` do this
+    /// for all their rows.
+    func musaRows(_ style: ListRowStyle = .card) -> some View { modifier(RowColorModifier(style: style)) }
+}
+
+/// A `List` in the theme's page and card colours. A page with rows that have
+/// their own background uses `List` with `musaPage` and `musaRows` instead.
+struct MusaList<Content: View>: View {
+    var rows: ListRowStyle = .card
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        List {
+            Group { content }.musaRows(rows)
+        }
+        .musaPage()
+    }
+}
+
+/// A `Form` in the theme's page and card colours.
+struct MusaForm<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        Form {
+            Group { content }.musaRows()
+        }
+        .musaPage()
+    }
 }
 
 // MARK: - Colours from cover art
@@ -206,8 +316,9 @@ final class ArtworkColors {
     }
 
     /// A page background: dark and muted in dark mode, pale in light mode.
-    func backdrop(for url: URL?, scheme: ColorScheme) -> Color {
-        guard let base = color(for: url) else { return Color(.systemBackground) }
+    /// Nil until the cover's colour is known.
+    func backdrop(for url: URL?, scheme: ColorScheme) -> Color? {
+        guard let base = color(for: url) else { return nil }
         return scheme == .dark
             ? Color(base.adjusted(saturation: 0.25...0.65, brightness: 0.30...0.40))
             : Color(base.adjusted(saturation: 0.10...0.30, brightness: 0.90...0.96))
@@ -359,16 +470,19 @@ struct GlassTileLabel: View {
     }
 }
 
-/// The page background under a detail page: the cover's colour fading into the normal background.
+/// The page background under a detail page: the cover's colour fading into the page colour.
 struct BackdropGradient: View {
     let color: Color
+
+    @Environment(\.musaPalette) private var palette
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         LinearGradient(
             stops: [
                 .init(color: color, location: 0),
                 .init(color: color, location: 0.35),
-                .init(color: Color(.systemBackground), location: 1),
+                .init(color: palette?.page(scheme) ?? Color(.systemBackground), location: 1),
             ],
             startPoint: .top,
             endPoint: .bottom

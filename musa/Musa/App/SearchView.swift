@@ -48,7 +48,7 @@ struct SearchView: View {
     }
 
     var body: some View {
-        List {
+        MusaList(rows: .page) {
             if trimmedQuery.isEmpty {
                 historyRows
                 BrowseSections(modules: browse.modules)

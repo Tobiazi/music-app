@@ -168,6 +168,82 @@ final class AppSettings {
         didSet { defaults.set(appearance.rawValue, forKey: Keys.appearance) }
     }
 
+    /// The accent colour when `theme` is `.custom`.
+    var customAccent: RGBColor {
+        didSet { defaults.set(customAccent.hex, forKey: Keys.customAccent) }
+    }
+
+    /// The colour behind the pages.
+    var pageTheme: PageTheme {
+        didSet { defaults.set(pageTheme.rawValue, forKey: Keys.pageTheme) }
+    }
+
+    /// The page colour when `pageTheme` is `.custom`.
+    var customPage: RGBColor {
+        didSet { defaults.set(customPage.hex, forKey: Keys.customPage) }
+    }
+
+    var font: AppFont {
+        didSet { defaults.set(font.rawValue, forKey: Keys.font) }
+    }
+
+    var coverCorners: CoverCorners {
+        didSet { defaults.set(coverCorners.rawValue, forKey: Keys.coverCorners) }
+    }
+
+    var trackRowSize: TrackRowSize {
+        didSet { defaults.set(trackRowSize.rawValue, forKey: Keys.trackRowSize) }
+    }
+
+    /// Themes the user saved, oldest first.
+    private(set) var savedThemes: [MusaTheme] {
+        didSet {
+            if let data = try? JSONEncoder().encode(savedThemes) { defaults.set(data, forKey: Keys.savedThemes) }
+        }
+    }
+
+    var nowPlayingBackdrop: NowPlayingBackdrop {
+        didSet { defaults.set(nowPlayingBackdrop.rawValue, forKey: Keys.nowPlayingBackdrop) }
+    }
+
+    /// Now Playing's time bar in the accent colour rather than white.
+    var tintsScrubber: Bool {
+        didSet { defaults.set(tintsScrubber, forKey: Keys.tintsScrubber) }
+    }
+
+    /// The format, tempo and key under Now Playing's buttons.
+    var showsTrackBadges: Bool {
+        didSet { defaults.set(showsTrackBadges, forKey: Keys.showsTrackBadges) }
+    }
+
+    /// The size of the lyrics in Now Playing.
+    var lyricsTextSize: LyricsTextSize {
+        didSet { defaults.set(lyricsTextSize.rawValue, forKey: Keys.lyricsTextSize) }
+    }
+
+    var centersLyrics: Bool {
+        didSet { defaults.set(centersLyrics, forKey: Keys.centersLyrics) }
+    }
+
+    /// Every part of Home in the order it shows, hidden ones too.
+    var homeSections: [HomeSection] {
+        didSet { defaults.set(homeSections.map(\.rawValue), forKey: Keys.homeSections) }
+    }
+
+    var hiddenHomeSections: Set<HomeSection> {
+        didSet { defaults.set(hiddenHomeSections.map(\.rawValue).sorted(), forKey: Keys.hiddenHomeSections) }
+    }
+
+    /// The name from the Tidal account in Home's greeting.
+    var greetsByName: Bool {
+        didSet { defaults.set(greetsByName, forKey: Keys.greetsByName) }
+    }
+
+    /// Names under the tab bar's icons.
+    var showsTabNames: Bool {
+        didSet { defaults.set(showsTabNames, forKey: Keys.showsTabNames) }
+    }
+
     /// Tints detail pages and Home tiles with colours from the cover art.
     var tintsFromArtwork: Bool {
         didSet { defaults.set(tintsFromArtwork, forKey: Keys.tintsFromArtwork) }
@@ -319,6 +395,22 @@ final class AppSettings {
         static let artistOverrides = "report.artistOverrides"
         static let theme = "appearance.theme"
         static let appearance = "appearance.mode"
+        static let customAccent = "appearance.customAccent"
+        static let pageTheme = "appearance.page"
+        static let customPage = "appearance.customPage"
+        static let font = "appearance.font"
+        static let coverCorners = "appearance.coverCorners"
+        static let trackRowSize = "appearance.trackRowSize"
+        static let savedThemes = "appearance.savedThemes"
+        static let showsTabNames = "appearance.showsTabNames"
+        static let nowPlayingBackdrop = "nowPlaying.backdrop"
+        static let tintsScrubber = "nowPlaying.tintsScrubber"
+        static let showsTrackBadges = "nowPlaying.showsTrackBadges"
+        static let lyricsTextSize = "nowPlaying.lyricsTextSize"
+        static let centersLyrics = "nowPlaying.centersLyrics"
+        static let homeSections = "home.sections"
+        static let hiddenHomeSections = "home.hiddenSections"
+        static let greetsByName = "home.greetsByName"
         static let tintsFromArtwork = "appearance.tintsFromArtwork"
         static let lockScreenLyrics = "lyrics.lockScreenStyle"
         static let lyricArtworkStyle = "lyrics.artworkStyle"
@@ -351,6 +443,23 @@ final class AppSettings {
         reportEndpoint = defaults.string(forKey: Keys.reportEndpoint).flatMap { ReportEndpoint(rawValue: $0) } ?? .legacy
         theme = defaults.string(forKey: Keys.theme).flatMap { AccentTheme(rawValue: $0) } ?? .violet
         appearance = defaults.string(forKey: Keys.appearance).flatMap { AppearanceMode(rawValue: $0) } ?? .dark
+        customAccent = defaults.string(forKey: Keys.customAccent).flatMap { RGBColor(hex: $0) } ?? RGBColor(0xA378FF)
+        pageTheme = defaults.string(forKey: Keys.pageTheme).flatMap { PageTheme(rawValue: $0) } ?? .standard
+        customPage = defaults.string(forKey: Keys.customPage).flatMap { RGBColor(hex: $0) } ?? RGBColor(0x1B1240)
+        font = defaults.string(forKey: Keys.font).flatMap { AppFont(rawValue: $0) } ?? .standard
+        coverCorners = defaults.string(forKey: Keys.coverCorners).flatMap { CoverCorners(rawValue: $0) } ?? .standard
+        trackRowSize = defaults.string(forKey: Keys.trackRowSize).flatMap { TrackRowSize(rawValue: $0) } ?? .standard
+        savedThemes = defaults.data(forKey: Keys.savedThemes)
+            .flatMap { try? JSONDecoder().decode([MusaTheme].self, from: $0) } ?? []
+        nowPlayingBackdrop = defaults.string(forKey: Keys.nowPlayingBackdrop).flatMap { NowPlayingBackdrop(rawValue: $0) } ?? .blur
+        tintsScrubber = defaults.bool(forKey: Keys.tintsScrubber)
+        showsTrackBadges = defaults.object(forKey: Keys.showsTrackBadges) as? Bool ?? true
+        lyricsTextSize = defaults.string(forKey: Keys.lyricsTextSize).flatMap { LyricsTextSize(rawValue: $0) } ?? .standard
+        centersLyrics = defaults.bool(forKey: Keys.centersLyrics)
+        homeSections = HomeSection.order(from: defaults.stringArray(forKey: Keys.homeSections))
+        hiddenHomeSections = Set((defaults.stringArray(forKey: Keys.hiddenHomeSections) ?? []).compactMap { HomeSection(rawValue: $0) })
+        greetsByName = defaults.object(forKey: Keys.greetsByName) as? Bool ?? true
+        showsTabNames = defaults.bool(forKey: Keys.showsTabNames)
         tintsFromArtwork = defaults.object(forKey: Keys.tintsFromArtwork) as? Bool ?? true
         spinsMiniCover = defaults.bool(forKey: Keys.spinsMiniCover)
         tabHaptics = defaults.string(forKey: Keys.tabHaptics).flatMap(TabHaptics.init) ?? .once
@@ -394,6 +503,52 @@ final class AppSettings {
 
     func quality(cellular: Bool) -> StreamQuality {
         cellular ? cellularQuality : wifiQuality
+    }
+
+    // MARK: - Themes
+
+    /// The settings a theme sets, as they are now.
+    var themeValues: ThemeValues {
+        get {
+            ThemeValues(
+                accent: theme,
+                customAccent: theme == .custom ? customAccent : nil,
+                page: pageTheme,
+                customPage: pageTheme == .custom ? customPage : nil,
+                mode: appearance,
+                font: font,
+                corners: coverCorners
+            )
+        }
+        set {
+            if let color = newValue.customAccent { customAccent = color }
+            if let color = newValue.customPage { customPage = color }
+            theme = newValue.accent
+            pageTheme = newValue.page
+            appearance = newValue.mode
+            font = newValue.font
+            coverCorners = newValue.corners
+        }
+    }
+
+    /// The theme whose settings are all in use. Nil after changing one of them.
+    var currentTheme: MusaTheme? {
+        let values = themeValues
+        return (MusaTheme.builtIn + savedThemes).first { $0.values == values }
+    }
+
+    /// Keeps the settings in use as a theme. A saved theme with the same
+    /// name is replaced.
+    func saveTheme(named name: String) {
+        if let index = savedThemes.firstIndex(where: { $0.name == name }) {
+            savedThemes[index].values = themeValues
+        } else {
+            savedThemes.append(MusaTheme(id: UUID().uuidString, name: name, values: themeValues))
+        }
+    }
+
+    func deleteTheme(id: String) {
+        savedThemes.removeAll { $0.id == id }
     }
 
     // MARK: - Reporting to Tidal

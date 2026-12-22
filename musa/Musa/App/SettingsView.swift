@@ -22,12 +22,13 @@ struct SettingsView: View {
                     AccountCard()
                 }
             }
+            .musaRows()
 
             Section {
                 NavigationLink {
                     AppearanceSettingsView()
                 } label: {
-                    SettingsRow(title: "Appearance", systemImage: "paintpalette.fill", color: .purple, detail: settings.theme.title)
+                    SettingsRow(title: "Appearance", systemImage: "paintpalette.fill", color: .purple, detail: settings.currentTheme?.name ?? "Your own")
                 }
                 NavigationLink {
                     PlaybackSettingsView()
@@ -60,6 +61,7 @@ struct SettingsView: View {
                     )
                 }
             }
+            .musaRows()
 
             Section {
                 NavigationLink {
@@ -73,6 +75,7 @@ struct SettingsView: View {
                     SettingsRow(title: "Stats server", systemImage: "chart.bar.xaxis", color: .green, detail: recorder.pendingCount > 0 ? "\(recorder.pendingCount) waiting" : nil)
                 }
             }
+            .musaRows()
 
             Section {
                 NavigationLink {
@@ -96,6 +99,7 @@ struct SettingsView: View {
                     SettingsRow(title: "About Musa", systemImage: "info.circle.fill", color: .gray, detail: appVersion)
                 }
             }
+            .musaRows()
         }
         .rootTitle("Settings")
     }
@@ -167,93 +171,6 @@ private var appVersion: String {
     return "\(version) (\(build))"
 }
 
-// MARK: - Appearance
-
-private struct AppearanceSettingsView: View {
-    @Environment(AppSettings.self) private var settings
-
-    private let columns = [GridItem(.adaptive(minimum: 64), spacing: 16)]
-
-    var body: some View {
-        @Bindable var settings = settings
-        Form {
-            Section {
-                LazyVGrid(columns: columns, spacing: 18) {
-                    ForEach(AccentTheme.allCases) { theme in
-                        Button {
-                            withAnimation { settings.theme = theme }
-                        } label: {
-                            VStack(spacing: 6) {
-                                ThemeSwatch(theme: theme, isSelected: settings.theme == theme)
-                                Text(theme.title)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.center)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(theme.title)
-                        .accessibilityAddTraits(settings.theme == theme ? .isSelected : [])
-                    }
-                }
-                .padding(.vertical, 8)
-            } header: {
-                Text("Accent colour")
-            } footer: {
-                Text("The colour of buttons, the playing track and artist names. \"From cover art\" takes it from the track that plays.")
-            }
-
-            Section {
-                Picker("Mode", selection: $settings.appearance) {
-                    ForEach(AppearanceMode.allCases) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                Toggle("Cover colours behind pages", isOn: $settings.tintsFromArtwork)
-                Toggle("Spin the mini player cover", isOn: $settings.spinsMiniCover)
-            } header: {
-                Text("Look")
-            } footer: {
-                Text("Album, playlist and artist pages and the Home tiles take their background colour from the cover. Now Playing is always dark. The mini player's cover can turn like a CD while music plays.")
-            }
-
-            Section {
-                Picker("Changing tabs", selection: $settings.tabHaptics) {
-                    ForEach(TabHaptics.allCases) { Text($0.title).tag($0) }
-                }
-            } header: {
-                Text("Haptics")
-            } footer: {
-                Text("Once taps when the tab changes. Twice taps when your finger reaches the other tab or swipes onto the other page, and again when the page settles.")
-            }
-        }
-        .navigationTitle("Appearance")
-    }
-}
-
-private struct ThemeSwatch: View {
-    let theme: AccentTheme
-    let isSelected: Bool
-
-    var body: some View {
-        ZStack {
-            if let color = theme.color {
-                Circle().fill(color)
-            } else {
-                Circle().fill(AngularGradient(colors: [.purple, .blue, .teal, .green, .orange, .pink, .purple], center: .center))
-                Image(systemName: "photo")
-                    .font(.footnote.weight(.bold))
-                    .foregroundStyle(.white)
-            }
-            if isSelected {
-                Circle().strokeBorder(.primary, lineWidth: 3).padding(-5)
-            }
-        }
-        .frame(width: 44, height: 44)
-        .padding(5)
-    }
-}
-
 // MARK: - Playback
 
 private struct PlaybackSettingsView: View {
@@ -263,7 +180,7 @@ private struct PlaybackSettingsView: View {
 
     var body: some View {
         @Bindable var settings = settings
-        Form {
+        MusaForm {
             Section {
                 Picker("Wi-Fi", selection: $settings.wifiQuality) {
                     ForEach(StreamQuality.allCases) { Text($0.title).tag($0) }
@@ -340,7 +257,7 @@ private struct ReportingSettingsView: View {
 
     var body: some View {
         @Bindable var settings = settings
-        Form {
+        MusaForm {
             Section {
                 Toggle("Report plays to Tidal", isOn: $settings.reportPlays)
             } footer: {
@@ -381,7 +298,7 @@ private struct StatsServerSettingsView: View {
     var body: some View {
         @Bindable var connection = connection
         @Bindable var logUploader = logUploader
-        Form {
+        MusaForm {
             Section {
                 TextField("Home address", text: $connection.homeAddress)
                     .textInputAutocapitalization(.never)
@@ -521,7 +438,7 @@ private struct AccountSettingsView: View {
 
     var body: some View {
         let account = library.account
-        Form {
+        MusaForm {
             Section("Profile") {
                 if let account {
                     row("Name", [account.firstName, account.lastName].compactMap { $0 }.joined(separator: " "))
@@ -593,7 +510,7 @@ private struct AboutView: View {
     private let sourceURL = "https://raw.githubusercontent.com/Tobiazi/musa-releases/main/source.json"
 
     var body: some View {
-        Form {
+        MusaForm {
             Section {
                 LabeledContent("Version", value: appVersion)
             }
@@ -630,7 +547,7 @@ private struct ArtistOverridesView: View {
     }
 
     var body: some View {
-        List {
+        MusaList {
             if artists.isEmpty {
                 Text("No artist has its own setting. Open an artist page to set one.")
                     .foregroundStyle(.secondary)
@@ -664,7 +581,7 @@ private struct ReportLogView: View {
 
     var body: some View {
         @Bindable var settings = settings
-        Form {
+        MusaForm {
             Section {
                 Picker("Endpoint", selection: $settings.reportEndpoint) {
                     ForEach(ReportEndpoint.allCases) { Text($0.title).tag($0) }
@@ -715,7 +632,7 @@ private struct ReportDetailView: View {
     let entry: TidalPlayReporter.LogEntry
 
     var body: some View {
-        Form {
+        MusaForm {
             Section {
                 LabeledContent("Track", value: entry.trackTitle)
                 LabeledContent("Artist", value: entry.artistName)

@@ -223,7 +223,10 @@ Since 0.3.0, Musa follows the look of spoti.pw (github.com/skopevoj/spoti.pw), r
 - A floating glass tab bar with Home, Search, Library and Settings. The mini player is the tab bar's bottom accessory.
 - Detail pages show the cover full width at the top, fading into a background tinted with the cover's colour.
 - Home shows the 6 albums and playlists played last, stored on the phone, then Tidal's mixes and parts of the collection.
-- The accent colour is Musa violet by default. Settings, Appearance offers other colours and a colour from the cover art, plus dark, system or light mode.
+- Settings, Appearance has themes. A theme sets the accent colour, the page colour, dark, system or light mode, the font and the cover corners. Each of these can also be changed on its own, and the result saved as a theme. The default theme is Musa: violet on the system's own page colours, in dark mode.
+- The accent and page colours can be fixed, picked with a colour picker or taken from the playing track's cover. `ThemeModel.swift` holds the themes and colours.
+- A new page uses `MusaList` or `MusaForm` instead of `List` and `Form`, or adds `musaPage()` to its scroll view, so it follows the page colour.
+- Appearance also has the size of track rows, names under the tabs, Now Playing's background and lyrics, the order of Home's sections, and the app icon. `musa/scripts/make_icons.py` draws the alternate icons.
 
 ### Requirements
 

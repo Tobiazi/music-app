@@ -150,7 +150,7 @@ struct BrowseModuleView: View {
     }
 
     var body: some View {
-        List {
+        MusaList(rows: .page) {
             let tracks = loader.items.compactMap(\.track)
             ForEach(Array(loader.items.enumerated()), id: \.element.id) { index, item in
                 row(item, tracks: tracks)

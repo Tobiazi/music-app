@@ -7,6 +7,7 @@ struct NowPlayingView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
     @Environment(LibraryState.self) private var library
+    @Environment(AppSettings.self) private var settings
     @Environment(\.dismiss) private var dismiss
     @State private var showsQueue = false
     @State private var showsLyrics = false
@@ -25,7 +26,10 @@ struct NowPlayingView: View {
         // A background never changes the layout, so the oversized blurred cover
         // can't widen the screen's content.
         .background {
-            NowPlayingBackground(url: player.current?.track.coverURL(width: 640))
+            NowPlayingBackground(
+                url: player.current?.track.coverURL(width: 640),
+                colorURL: player.current?.track.coverURL(width: 160)
+            )
         }
         .environment(\.colorScheme, .dark)
         .sheet(isPresented: $showsQueue) {
@@ -138,8 +142,10 @@ struct NowPlayingView: View {
                 .padding(.top, 6)
 
             HStack(spacing: 10) {
-                QualityBadge()
-                TempoKeyBadge(trackID: track.id)
+                if settings.showsTrackBadges {
+                    QualityBadge()
+                    TempoKeyBadge(trackID: track.id)
+                }
                 SleepBadge()
                 Spacer(minLength: 4)
                 // Tap shows or hides the lyrics. A long press shows them with
@@ -209,6 +215,7 @@ private struct LyricsPanel: View {
 
     @Environment(LyricsController.self) private var lyrics
     @Environment(MusaPlayer.self) private var player
+    @Environment(AppSettings.self) private var settings
 
     var body: some View {
         VStack(spacing: 10) {
@@ -229,9 +236,10 @@ private struct LyricsPanel: View {
                 } else {
                     ScrollView {
                         Text(lyrics.lyrics?.text ?? "")
-                            .font(Self.lineFont)
+                            .font(lineFont)
                             .lineSpacing(6)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .multilineTextAlignment(settings.centersLyrics ? .center : .leading)
+                            .frame(maxWidth: .infinity, alignment: settings.centersLyrics ? .center : .leading)
                     }
                 }
                 if showsSyncControls || lyrics.lyrics?.isSynced != true, let provider = lyrics.lyrics?.provider {
@@ -243,7 +251,7 @@ private struct LyricsPanel: View {
         }
     }
 
-    static let lineFont = Font.system(size: 26, weight: .bold)
+    private var lineFont: Font { .system(size: settings.lyricsTextSize.points, weight: .bold) }
 
     private func synced(_ found: Lyrics) -> some View {
         ScrollViewReader { proxy in
@@ -254,10 +262,11 @@ private struct LyricsPanel: View {
                         // Plain bold system text that only changes brightness,
                         // since scaling text makes it look soft.
                         Text(line.text.isEmpty ? "♪" : line.text)
-                            .font(Self.lineFont)
+                            .font(lineFont)
                             .lineSpacing(2)
+                            .multilineTextAlignment(settings.centersLyrics ? .center : .leading)
                             .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.32))
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: settings.centersLyrics ? .center : .leading)
                             .contentShape(Rectangle())
                             .onTapGesture { player.seek(to: lyrics.position(of: line)) }
                             .id(line.id)
@@ -320,11 +329,43 @@ private struct LyricsPanel: View {
     }
 }
 
-/// The cover blurred behind Now Playing, darkened so white text reads well.
+/// What's behind Now Playing, as picked in Settings: the cover blurred, its
+/// colour, the page colour or black. Dark enough for white text.
 private struct NowPlayingBackground: View {
     let url: URL?
+    /// The small cover, whose colour the mini player and pages use too.
+    let colorURL: URL?
+
+    @Environment(AppSettings.self) private var settings
+    @Environment(ArtworkColors.self) private var colors
+    @Environment(\.musaPalette) private var palette
 
     var body: some View {
+        Group {
+            switch settings.nowPlayingBackdrop {
+            case .blur:
+                blurredCover
+            case .cover:
+                LinearGradient(colors: [coverColor, .black], startPoint: .top, endPoint: .bottom)
+                    .animation(.easeInOut(duration: 0.6), value: coverColor)
+            case .page:
+                palette?.darkPage.color ?? Color.black
+            case .black:
+                Color.black
+            }
+        }
+        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.6), value: url)
+        .task(id: "\(settings.nowPlayingBackdrop.rawValue) \(colorURL?.absoluteString ?? "")") {
+            if settings.nowPlayingBackdrop == .cover { await colors.load(colorURL) }
+        }
+    }
+
+    private var coverColor: Color {
+        colors.backdrop(for: colorURL, scheme: .dark) ?? Color(white: 0.12)
+    }
+
+    private var blurredCover: some View {
         // The image fills an overlay of a plain colour and is clipped to it,
         // so its scaled-to-fill size stays inside the screen.
         Color.black
@@ -338,8 +379,6 @@ private struct NowPlayingBackground: View {
                 LinearGradient(colors: [.black.opacity(0.15), .black.opacity(0.65)], startPoint: .top, endPoint: .bottom)
             }
             .clipped()
-            .ignoresSafeArea()
-        .animation(.easeInOut(duration: 0.6), value: url)
     }
 }
 
@@ -347,6 +386,7 @@ private struct NowPlayingBackground: View {
 /// moves relative to where the finger started. Seeks when the finger lifts.
 private struct Scrubber: View {
     @Environment(MusaPlayer.self) private var player
+    @Environment(AppSettings.self) private var settings
     @State private var dragStart: Double?
     @State private var position: Double?
 
@@ -358,7 +398,9 @@ private struct Scrubber: View {
                 let width = max(proxy.size.width, 1)
                 ZStack(alignment: .leading) {
                     Capsule().fill(Color.white.opacity(0.22))
-                    Capsule().fill(Color.white).frame(width: width * CGFloat(shown / duration))
+                    Capsule()
+                        .fill(settings.tintsScrubber ? AnyShapeStyle(.tint) : AnyShapeStyle(Color.white))
+                        .frame(width: width * CGFloat(shown / duration))
                 }
                 .frame(height: position == nil ? 6 : 12)
                 .frame(maxHeight: .infinity)

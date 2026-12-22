@@ -392,7 +392,7 @@ struct CreditsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            MusaList {
                 Section {
                     HStack(spacing: 12) {
                         ArtworkView(url: track.coverURL(width: 160), size: 52)

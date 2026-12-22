@@ -176,6 +176,7 @@ struct UpdatesView: View {
                         }
                     }
                 }
+                .musaRows()
             }
             if let checked = updates.lastChecked {
                 Text("Checked \(checked.formatted(.relative(presentation: .named)))")
@@ -184,6 +185,7 @@ struct UpdatesView: View {
                     .listRowBackground(Color.clear)
             }
         }
+        .musaPage()
         .overlay {
             if updates.isLoading, updates.releases.isEmpty { ProgressView() }
         }

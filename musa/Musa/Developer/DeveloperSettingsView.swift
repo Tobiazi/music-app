@@ -7,7 +7,7 @@ struct DeveloperSettingsView: View {
     @State private var confirmsDelete = false
 
     var body: some View {
-        Form {
+        MusaForm {
             Section {
                 Toggle("Record session", isOn: Binding(
                     get: { recorder.isRecording },

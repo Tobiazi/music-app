@@ -27,7 +27,7 @@ struct AddToPlaylistView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            MusaList {
                 Section {
                     Button {
                         newName = ""
@@ -134,7 +134,7 @@ struct EditPlaylistView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            MusaList {
                 Section {
                     TextField("Name", text: $name)
                     TextField("Description", text: $description, axis: .vertical)
