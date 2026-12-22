@@ -68,9 +68,12 @@ private struct MainView: View {
             // The dock stays where it is and the keyboard slides over it. Its
             // layer fills the screen and ignores the keyboard's safe area, so
             // the keyboard never pushes it up.
-            VStack(spacing: MiniScrubber.gap) {
+            // No spacing: the space above the tab bar belongs to the mini
+            // player, which scrubs there too.
+            VStack(spacing: 0) {
                 if let selection = navigation.activeSelection {
                     SelectionBar(selection: selection)
+                        .padding(.bottom, MiniScrubber.gap)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     MiniPlayerView()
@@ -349,11 +352,13 @@ private struct MiniPlayerView: View {
             .padding(.leading, 8)
             .padding(.trailing, 4)
             .frame(height: 66)
+            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 24))
+            // The strip lies over the glass and the gap under it. Inside the
+            // glass it got no touches in the gap, which is outside its shape.
+            .padding(.bottom, MiniScrubber.gap)
             .overlay(alignment: .bottom) {
                 MiniScrubber(position: $scrubPosition)
-                    .padding(.horizontal, 22)
             }
-            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 24))
             .sensoryFeedback(.selection, trigger: entry.id)
         }
     }
@@ -391,8 +396,11 @@ private struct MiniPlayerView: View {
 /// In its own view so only it redraws every half second.
 private struct MiniScrubber: View {
     /// The space between the mini player and the tab bar. The strip
-    /// reaches into it, so it's easier to hit.
+    /// covers it, so it's easier to hit.
     static let gap: CGFloat = 8
+    /// How far the line stays from the mini player's sides, clear of its
+    /// round corners. The strip itself is as wide as the player.
+    private static let lineInset: CGFloat = 22
 
     @Environment(MusaPlayer.self) private var player
     @Binding var position: Double?
@@ -402,7 +410,7 @@ private struct MiniScrubber: View {
         let duration = max(player.duration, 1)
         let shown = position ?? min(player.elapsed, duration)
         GeometryReader { proxy in
-            let width = max(proxy.size.width, 1)
+            let width = max(proxy.size.width - Self.lineInset * 2, 1)
             ZStack(alignment: .leading) {
                 if position != nil {
                     Capsule().fill(Color.primary.opacity(0.18))
@@ -414,6 +422,8 @@ private struct MiniScrubber: View {
             .frame(height: position == nil ? 2 : 5)
             .frame(maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, (position == nil ? 3 : 2) + Self.gap)
+            .frame(width: width, alignment: .leading)
+            .padding(.horizontal, Self.lineInset)
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 6)
@@ -431,10 +441,9 @@ private struct MiniScrubber: View {
             )
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: position == nil)
         }
-        // A strip along the bottom edge and the gap under it, low enough to
-        // leave the buttons their taps.
+        // The player's bottom edge and the gap under it, low enough to leave
+        // the buttons their taps.
         .frame(height: 16 + Self.gap)
-        .offset(y: Self.gap)
         .sensoryFeedback(.selection, trigger: position == nil)
     }
 }
