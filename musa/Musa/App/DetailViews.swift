@@ -917,14 +917,15 @@ struct PlaylistView: View {
                 Task { await remove(track, at: index) }
             } : nil) { index in
                 player.play(shownRows.map(\.track), context: context, startAt: index)
-                let count = loader.items.count
+                let ids = loader.items.map(\.id)
                 // Offline, `play` may have refused the row and kept the old queue.
-                guard !isNarrowed, !loader.isComplete, let started = player.current,
+                guard !isNarrowed, !loader.isComplete || loader.isFromCache, let started = player.current,
                       started.track.id == shownRows[index].track.id else { return }
                 Task {
-                    await loader.loadAll(catalog)
-                    guard loader.items.count > count else { return }
-                    player.append(Array(loader.items[count...]), context: context, after: started.id)
+                    await loadEverything()
+                    // A saved list may have changed in Tidal since.
+                    guard loader.items.count > ids.count, loader.items.map(\.id).starts(with: ids) else { return }
+                    player.append(Array(loader.items[ids.count...]), context: context, after: started.id)
                 }
             }
             if isNarrowed, shownRows.isEmpty, !loader.isLoading {
@@ -1234,14 +1235,15 @@ struct FavoriteTracksView: View {
                 if !isSearching { loader.loadMoreIfNeeded(at: index, catalog) }
             }) { index in
                 player.play(shownRows.map(\.track), context: .favorites, startAt: index)
-                let count = loader.items.count
+                let ids = loader.items.map(\.id)
                 // Offline, `play` may have refused the row and kept the old queue.
-                guard !isSearching, !loader.isComplete, let started = player.current,
+                guard !isSearching, !loader.isComplete || loader.isFromCache, let started = player.current,
                       started.track.id == shownRows[index].track.id else { return }
                 Task {
-                    await loader.loadAll(catalog)
-                    guard loader.items.count > count else { return }
-                    player.append(loader.items[count...].filter(isStillLiked), context: .favorites, after: started.id)
+                    await loadEverything()
+                    // A saved list may have changed in Tidal since.
+                    guard loader.items.count > ids.count, loader.items.map(\.id).starts(with: ids) else { return }
+                    player.append(loader.items[ids.count...].filter(isStillLiked), context: .favorites, after: started.id)
                 }
             }
             if isSearching, shownRows.isEmpty, !loader.isLoading {
