@@ -256,7 +256,7 @@ final class NavigationTests: XCTestCase {
                 (isSlow ? UIColor.red : UIColor.blue).setFill()
                 context.fill(bounds)
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + (isSlow ? 2 : 0)) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + (isSlow ? 4 : 0)) {
                 self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 self.client?.urlProtocol(self, didLoad: data)
                 self.client?.urlProtocolDidFinishLoading(self)
@@ -327,10 +327,15 @@ final class NavigationTests: XCTestCase {
         defer { window.isHidden = true }
         try await Task.sleep(for: .seconds(0.5))
         model.url = URL(string: "https://covers.invalid/blue-\(id)")
-        try await Task.sleep(for: .seconds(0.8))
-        let before = try middle(of: window)
+        // A busy Mac can take seconds to show it.
+        var before = try middle(of: window)
+        for _ in 0..<50 where before[2] <= 200 {
+            try await Task.sleep(for: .seconds(0.2))
+            before = try middle(of: window)
+        }
         XCTAssertGreaterThan(before[2], 200, "The new cover didn't load: \(before)")
-        try await Task.sleep(for: .seconds(2))
+        // Past the moment the slow one arrives.
+        try await Task.sleep(for: .seconds(4.5))
         let after = try middle(of: window)
         XCTAssertGreaterThan(after[2], 200, "\(after)")
         XCTAssertLessThan(after[0], 60, "\(after)")
