@@ -26,22 +26,34 @@ struct SavePill: View {
 
 // MARK: - Searching and sorting lists
 
+/// "1 track" or "12 tracks".
+func trackCount(_ count: Int) -> String { "\(count) \(count == 1 ? "track" : "tracks")" }
+
+extension String {
+    /// Contains the text, ignoring case, accents and the kind of apostrophe.
+    func finds(_ query: String) -> Bool {
+        replacingOccurrences(of: "\u{2019}", with: "'")
+            .localizedStandardContains(query.replacingOccurrences(of: "\u{2019}", with: "'"))
+    }
+}
+
 extension Track {
     /// True when the title, an artist or the album contains the text.
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else { return true }
-        return displayTitle.localizedCaseInsensitiveContains(query)
-            || artistNames.localizedCaseInsensitiveContains(query)
-            || (album?.title.localizedCaseInsensitiveContains(query) ?? false)
+        return displayTitle.finds(query) || artistNames.finds(query) || (album?.title.finds(query) ?? false)
     }
 }
 
 extension Album {
     func matches(_ query: String) -> Bool {
         let query = query.trimmingCharacters(in: .whitespaces)
-        return query.isEmpty || title.localizedCaseInsensitiveContains(query) || artistNames.localizedCaseInsensitiveContains(query)
+        return query.isEmpty || title.finds(query) || artistNames.finds(query)
     }
+
+    /// "Album", "Single" or "EP".
+    var typeName: String? { albumType.map { $0 == "EP" ? $0 : $0.capitalized } }
 }
 
 /// The order of a playlist's tracks on its page. Sorting happens on the
@@ -203,13 +215,17 @@ final class TrackSelection {
 
     func isSelected(_ index: Int) -> Bool { selected[index] != nil }
 
-    func selectAll() {
+    /// True when every row of the page, or of its search, is picked.
+    var hasAll: Bool {
         let rows = allRows()
-        if selected.count == rows.count {
-            selected = [:]
-        } else {
-            selected = Dictionary(rows.map { ($0.index, $0.track) }, uniquingKeysWith: { first, _ in first })
-        }
+        return !rows.isEmpty && rows.allSatisfy { selected[$0.index] != nil }
+    }
+
+    /// Picks every row of the page or its search, or none of them when all
+    /// are picked. Rows picked in an earlier search stay.
+    func selectAll() {
+        let clears = hasAll
+        for row in allRows() { selected[row.index] = clears ? nil : row.track }
     }
 
     func end() {
@@ -268,7 +284,7 @@ struct SelectionBar: View {
         let tracks = selection.tracks
         VStack(spacing: 10) {
             HStack {
-                Button(selection.selected.count == selection.allRows().count ? "Select none" : "Select all") {
+                Button(selection.hasAll ? "Select none" : "Select all") {
                     withAnimation(.snappy) { selection.selectAll() }
                 }
                 Spacer()
@@ -285,14 +301,14 @@ struct SelectionBar: View {
             HStack(spacing: 8) {
                 action("Play next", "text.line.first.and.arrowtriangle.forward") {
                     player.playNext(tracks, context: selection.context)
-                    finish("Playing \(tracks.count) tracks next")
+                    finish("Playing \(trackCount(tracks.count)) next")
                 }
                 action("Queue", "text.line.last.and.arrowtriangle.forward") {
                     player.addToQueue(tracks, context: selection.context)
-                    finish("Added \(tracks.count) tracks to the queue")
+                    finish("Added \(trackCount(tracks.count)) to the queue")
                 }
                 action("Playlist", "text.badge.plus") {
-                    navigation.addToPlaylist = AddToPlaylistRequest(tracks: tracks, title: "\(tracks.count) tracks")
+                    navigation.addToPlaylist = AddToPlaylistRequest(tracks: tracks, title: trackCount(tracks.count))
                     selection.end()
                 }
                 action("Like", "heart") {
@@ -300,7 +316,7 @@ struct SelectionBar: View {
                 }
                 action("Download", "arrow.down.circle") {
                     downloads.download(tracks)
-                    finish("Downloading \(tracks.count) tracks")
+                    finish("Downloading \(trackCount(tracks.count))")
                 }
                 if selection.removeFromPlaylist != nil {
                     action("Remove", "minus.circle", role: .destructive) {
@@ -361,7 +377,7 @@ struct SelectionBar: View {
             if message?.hasPrefix("Tidal didn't") ?? false { failed += 1 }
         }
         isWorking = false
-        finish(failed == 0 ? "Liked \(unliked.count) tracks" : "Tidal didn't save \(failed) of them")
+        finish(failed == 0 ? "Liked \(trackCount(unliked.count))" : "Tidal didn't save \(failed) of them")
     }
 }
 

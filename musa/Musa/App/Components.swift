@@ -188,7 +188,9 @@ struct TrackRow: View {
             guard track.isStreamable, !isPicking else { return }
             swipeOffset = min(max(translation, 0), 110)
         } onEnded: { _ in
-            if swipeOffset >= queueThreshold {
+            if swipeOffset >= queueThreshold, isOffline {
+                navigation.showToast("You're offline, and this track isn't downloaded.")
+            } else if swipeOffset >= queueThreshold {
                 player.addToQueue([track], context: context)
                 queuedCount += 1
                 navigation.showToast("Added \(track.title) to the queue")
@@ -475,7 +477,7 @@ struct AlbumRow: View {
     private var subtitle: String {
         var parts: [String] = []
         if showsArtist, !album.artistNames.isEmpty { parts.append(album.artistNames) }
-        if let type = album.albumType, type != "ALBUM" { parts.append(type.capitalized) }
+        if let type = album.typeName, album.albumType != "ALBUM" { parts.append(type) }
         if let year = album.year { parts.append(year) }
         return parts.joined(separator: " · ")
     }
@@ -500,7 +502,7 @@ struct PlaylistRow: View {
             ArtworkView(url: playlist.cover?.url(width: 160), size: 56)
             VStack(alignment: .leading, spacing: 2) {
                 Text(playlist.name).lineLimit(2)
-                Text("\(playlist.numberOfItems) tracks")
+                Text(trackCount(playlist.numberOfItems))
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -611,7 +613,7 @@ struct HomeTile: View {
         .background(background, in: RoundedRectangle(cornerRadius: corners.tileRadius))
         .clipShape(RoundedRectangle(cornerRadius: corners.tileRadius))
         .contentShape(RoundedRectangle(cornerRadius: corners.tileRadius))
-        .task(id: imageURL) {
+        .task(id: "\(settings.tintsFromArtwork) \(imageURL?.absoluteString ?? "")") {
             if settings.tintsFromArtwork { await colors.load(imageURL) }
         }
     }
@@ -641,6 +643,8 @@ final class PagedLoader<Item> {
     /// Set while the list is searched or sorted on the phone, which needs
     /// every page. A reload then loads them all again, not just the first.
     @ObservationIgnored var wantsAll = false
+    /// How many reloads have started.
+    @ObservationIgnored private var reloads = 0
 
     init(fetch: @escaping Fetch) {
         self.fetch = fetch
@@ -665,12 +669,19 @@ final class PagedLoader<Item> {
     /// Loads the first page again. When that fails, the items shown before
     /// stay, with their cursor, so later pages don't append to the wrong list.
     func reload(_ catalog: TidalCatalog) async {
-        guard !isLoading else { return }
+        let before = reloads
+        while isLoading {
+            guard !Task.isCancelled else { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // Another one that waited too has loaded it since.
+        guard reloads == before else { return }
+        reloads += 1
         let previous = (cursor: cursor, isComplete: isComplete)
         error = nil
         isLoading = true
         do {
-            let page = try await fetch(catalog, nil)
+            let page = try await fetchPage(catalog, from: nil)
             items = page.items
             cursor = page.nextCursor
             isComplete = page.nextCursor == nil
@@ -688,7 +699,7 @@ final class PagedLoader<Item> {
         guard !isLoading, !isComplete else { return }
         isLoading = true
         do {
-            let page = try await fetch(catalog, cursor)
+            let page = try await fetchPage(catalog, from: cursor)
             items += page.items
             isFromCache = false
             cursor = page.nextCursor
@@ -700,6 +711,24 @@ final class PagedLoader<Item> {
         isLoading = false
     }
 
+    /// One page, skipping pages without items, such as a playlist's page of
+    /// only videos: no row would load the next one.
+    private func fetchPage(_ catalog: TidalCatalog, from cursor: String?) async throws -> Page<Item> {
+        var page = try await fetch(catalog, cursor)
+        for _ in 0..<50 {
+            guard page.items.isEmpty, let next = page.nextCursor else { break }
+            page = try await fetch(catalog, next)
+        }
+        return page
+    }
+
+    /// Replaces a saved list, which may be only its first pages, with the
+    /// real one. Waits when that is loading already.
+    func reloadIfSaved(_ catalog: TidalCatalog) async {
+        while isFromCache, isLoading, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        if isFromCache { await reload(catalog) }
+    }
+
     /// Takes the item at `index` out of the list on screen, after Tidal removed it.
     func remove(at index: Int) {
         guard items.indices.contains(index) else { return }
@@ -707,9 +736,12 @@ final class PagedLoader<Item> {
     }
 
     /// Loads every page, up to `maxPages`, for example before playing the whole list.
-    func loadAll(_ catalog: TidalCatalog, maxPages: Int = 100) async {
+    func loadAll(_ catalog: TidalCatalog, maxPages: Int = 1000) async {
+        // A page that failed earlier is tried again.
+        if !isComplete { error = nil }
         var pages = 0
-        while !isComplete, pages < maxPages, error == nil, !Task.isCancelled {
+        // A saved list counts as complete, but not while the real one loads.
+        while !isComplete || (isFromCache && isLoading), pages < maxPages, error == nil, !Task.isCancelled {
             if isLoading {
                 try? await Task.sleep(for: .milliseconds(100))
                 continue

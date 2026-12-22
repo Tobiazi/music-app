@@ -31,16 +31,20 @@ final class BrowseStore {
         defer { isRefreshing = false }
         isLoading = modules.isEmpty
         error = nil
-        async let forYou = try? catalog.browse(.forYou)
-        async let staffPicks = try? catalog.browse(.staffPicks)
-        let first = await forYou
-        let second = await staffPicks
-        if first != nil || second != nil {
-            modules = (first ?? []) + (second ?? [])
+        // On its own task, so opening a page doesn't cut it short.
+        let (first, second) = await Task {
+            async let forYou = try? catalog.browse(.forYou)
+            async let staffPicks = try? catalog.browse(.staffPicks)
+            return await (forYou, staffPicks)
+        }.value
+        if let first, let second {
+            modules = first + second
             loadedAt = Date()
             DiskCache.save(modules, key: Self.cacheKey)
         } else if modules.isEmpty {
-            error = "Couldn't load Browse from Tidal."
+            // One page is better than none. The next visit loads both again.
+            modules = (first ?? []) + (second ?? [])
+            if first == nil, second == nil { error = "Couldn't load Browse from Tidal." }
         }
         isLoading = false
     }
@@ -126,6 +130,8 @@ private struct BrowseCard: View {
             }
         }
         .buttonStyle(.plain)
+        .disabled(item.track?.isStreamable == false)
+        .opacity(item.track?.isStreamable == false ? 0.4 : 1)
     }
 }
 

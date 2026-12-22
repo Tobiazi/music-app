@@ -48,7 +48,7 @@ struct RecentlyPlayedView: View {
                 .listRowBackground(Color.clear)
             }
 
-            ForEach(days, id: \.day) { day in
+            ForEach(days, id: \.plays.last?.id) { day in
                 Section(dayTitle(day.day)) {
                     ForEach(day.plays) { play in
                         TrackRow(track: play.track, context: context) {

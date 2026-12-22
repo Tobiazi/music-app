@@ -21,6 +21,8 @@ struct SearchView: View {
     @State private var filter: Filter = .all
     @State private var isSearching = false
     @State private var error: String?
+    /// Why the longer lists of a submitted search didn't load.
+    @State private var resultsError: String?
     @FocusState private var searchFieldIsFocused: Bool
 
     enum Filter: String, CaseIterable, Identifiable {
@@ -82,8 +84,14 @@ struct SearchView: View {
                     Task { await loadHits(trimmedQuery, debounce: false) }
                 }
                 if !isSearching, error == nil, hitsQuery == trimmedQuery, shown.isEmpty {
-                    Text(emptyText)
-                        .foregroundStyle(.secondary)
+                    if isSubmitted, filter != .all, resultsQuery != trimmedQuery {
+                        LoadStateRow(isLoading: resultsError == nil, error: resultsError) {
+                            Task { await loadResults(trimmedQuery) }
+                        }
+                    } else {
+                        Text(emptyText)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -232,7 +240,7 @@ struct SearchView: View {
             ResultRow(
                 imageURL: playlist.cover?.url(width: 160),
                 title: playlist.name,
-                subtitle: playlist.numberOfItems > 0 ? "Playlist · \(playlist.numberOfItems) tracks" : "Playlist"
+                subtitle: playlist.numberOfItems > 0 ? "Playlist · \(trackCount(playlist.numberOfItems))" : "Playlist"
             )
         }
     }
@@ -306,7 +314,7 @@ struct SearchView: View {
     }
 
     private var context: PlayContext {
-        PlayContext(kind: .search, id: nil, name: trimmedQuery)
+        trimmedQuery.isEmpty ? .search : PlayContext(kind: .search, id: nil, name: trimmedQuery)
     }
 
     /// The mixed list, narrowed to one kind when a filter is chosen. A kind
@@ -356,6 +364,7 @@ struct SearchView: View {
         history.add(text)
         submittedQuery = text
         filter = .all
+        if error != nil { Task { await loadHits(text, debounce: false) } }
         Task { await loadResults(text) }
     }
 
@@ -372,6 +381,7 @@ struct SearchView: View {
             guard !Task.isCancelled else { return }
         }
         isSearching = true
+        error = nil
         do {
             let found = try await catalog.searchTopHits(text)
             // A Retry for text that has since changed mustn't replace newer hits.
@@ -380,7 +390,7 @@ struct SearchView: View {
             hitsQuery = text
             error = nil
         } catch {
-            if !Task.isCancelled, !PagedLoader<Track>.isCancellation(error) {
+            if !Task.isCancelled, text == trimmedQuery, !PagedLoader<Track>.isCancellation(error) {
                 self.error = error.localizedDescription
             }
         }
@@ -389,9 +399,14 @@ struct SearchView: View {
 
     private func loadResults(_ text: String) async {
         guard resultsQuery != text else { return }
-        if let found = try? await catalog.search(text), submittedQuery == text {
+        resultsError = nil
+        do {
+            let found = try await catalog.search(text)
+            guard submittedQuery == text else { return }
             results = found
             resultsQuery = text
+        } catch {
+            if submittedQuery == text { resultsError = error.localizedDescription }
         }
     }
 }

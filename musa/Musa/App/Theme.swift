@@ -78,9 +78,16 @@ private struct MusaThemeModifier: ViewModifier {
     @Environment(AppSettings.self) private var settings
     @Environment(MusaPlayer.self) private var player
     @Environment(ArtworkColors.self) private var colors
+    /// The last cover colour, kept until the next cover's is known.
+    @State private var lastColor: UIColor?
+
+    private var coverColor: UIColor? { colors.color(for: coverURL) ?? lastColor }
 
     func body(content: Content) -> some View {
         content
+            .onChange(of: colors.color(for: coverURL), initial: true) { _, new in
+                if let new { lastColor = new }
+            }
             .tint(accent)
             .environment(\.musaAccent, accent)
             .environment(\.musaPalette, palette)
@@ -101,7 +108,7 @@ private struct MusaThemeModifier: ViewModifier {
     /// Nil uses the system's page colours.
     private var palette: MusaPalette? {
         switch settings.pageTheme {
-        case .artwork: colors.color(for: coverURL).map { MusaPalette(seed: RGBColor($0)) }
+        case .artwork: coverColor.map { MusaPalette(seed: RGBColor($0)) }
         case .custom: MusaPalette(seed: settings.customPage)
         default: settings.pageTheme.palette
         }
@@ -110,7 +117,7 @@ private struct MusaThemeModifier: ViewModifier {
     private var accent: Color {
         if settings.theme == .custom { return settings.customAccent.color }
         if let fixed = settings.theme.color { return fixed }
-        if let base = colors.color(for: coverURL) {
+        if let base = coverColor {
             return Color(base.adjusted(saturation: 0.35...0.9, brightness: 0.85...1.0))
         }
         return AccentTheme.fallback
@@ -233,12 +240,14 @@ final class ArtworkColors {
     /// Red, green and blue from 0 to 1, keyed by the cover URL.
     private struct Saved: Codable {
         var colors: [String: [Double]]
+        /// The keys, oldest first. Nil in a file from before it was saved.
+        var order: [String]?
     }
 
     init() {
         if let saved = DiskCache.load(Saved.self, key: Self.cacheKey) {
-            for (key, rgb) in saved.colors where rgb.count == 3 {
-                if let url = URL(string: key) {
+            for key in saved.order ?? Array(saved.colors.keys) {
+                if let rgb = saved.colors[key], rgb.count == 3, let url = URL(string: key) {
                     colors[url] = UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
                     order.append(url)
                 }
@@ -296,7 +305,7 @@ final class ArtworkColors {
                 color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
                 saved[url.absoluteString] = [Double(red), Double(green), Double(blue)]
             }
-            let colors = Saved(colors: saved), key = Self.cacheKey
+            let colors = Saved(colors: saved, order: self.order.map(\.absoluteString)), key = Self.cacheKey
             // Writing the file off the main thread.
             Task.detached(priority: .utility) { DiskCache.save(colors, key: key) }
         }
@@ -353,10 +362,20 @@ extension UIColor {
         guard getHue(&hue, saturation: &sat, brightness: &bri, alpha: &alpha) else { return self }
         return UIColor(
             hue: hue,
-            saturation: min(max(sat, saturation.lowerBound), saturation.upperBound),
+            // A cover without colour stays grey: its hue is 0, which is red.
+            saturation: min(max(sat, min(saturation.lowerBound, sat * 4)), saturation.upperBound),
             brightness: min(max(bri, brightness.lowerBound), brightness.upperBound),
             alpha: 1
         )
+    }
+}
+
+/// White, or black on a light accent, for text and symbols on the accent.
+struct OnAccent: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> Color {
+        let accent = environment.musaAccent.resolve(in: environment)
+        let luminance = 0.2126 * accent.linearRed + 0.7152 * accent.linearGreen + 0.0722 * accent.linearBlue
+        return luminance > 0.37 ? .black : .white
     }
 }
 

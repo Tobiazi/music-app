@@ -157,6 +157,8 @@ private struct MainView: View {
                 navigation.showToast("Musa can't open that link.")
             }
         }
+        // A new login starts on Home, wherever the last one was logged out.
+        .onAppear { navigation.tab = .home }
         .task { await library.refresh() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await library.refreshIfStale() } }
@@ -206,6 +208,8 @@ private struct MusaTabBar: View {
     @Namespace private var selection
     /// The tab under the finger while the bar is pressed.
     @State private var pressed: AppTab?
+    /// Ends also when iOS cancels the drag, which never reaches `onEnded`.
+    @GestureState private var isDragging = false
     @State private var width: CGFloat = 1
 
     private let inset: CGFloat = 5
@@ -237,6 +241,7 @@ private struct MusaTabBar: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .gesture(
             DragGesture(minimumDistance: 0)
+                .updating($isDragging) { _, dragging, _ in dragging = true }
                 .onChanged { value in
                     let tab = tab(at: value.location.x)
                     if pressed != tab {
@@ -254,6 +259,9 @@ private struct MusaTabBar: View {
                     }
                 }
         )
+        .onDragCancelled(isDragging, value: $pressed) {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.8)) { pressed = nil }
+        }
         .scaleEffect(pressed == nil ? 1 : 1.04)
         .animation(.spring(response: 0.3, dampingFraction: 0.65), value: pressed == nil)
         .glassEffect(.regular.interactive(), in: .capsule)
@@ -295,7 +303,9 @@ private struct MusaTabBar: View {
 private struct MiniPlayerView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppNavigation.self) private var navigation
-    @State private var dragOffset: CGFloat = 0
+    /// How far the title is pulled sideways. Nil when it isn't.
+    @State private var dragOffset: CGFloat?
+    @GestureState private var isDragging = false
     /// The position while the bottom strip is dragged. Nil when not scrubbing.
     @State private var scrubPosition: Double?
 
@@ -321,12 +331,13 @@ private struct MiniPlayerView: View {
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .offset(x: dragOffset)
-                .opacity(1 - min(abs(dragOffset) / 160, 0.6))
+                .offset(x: dragOffset ?? 0)
+                .opacity(1 - min(abs(dragOffset ?? 0) / 160, 0.6))
                 .contentShape(Rectangle())
                 .onTapGesture { navigation.showsNowPlaying = true }
                 .gesture(
                     DragGesture(minimumDistance: 12)
+                        .updating($isDragging) { _, dragging, _ in dragging = true }
                         .onChanged { value in
                             dragOffset = value.translation.width * 0.6
                         }
@@ -337,9 +348,12 @@ private struct MiniPlayerView: View {
                             } else if width > 60 {
                                 player.skipToPrevious()
                             }
-                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragOffset = 0 }
+                            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragOffset = nil }
                         }
                 )
+                .onDragCancelled(isDragging, value: $dragOffset) {
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragOffset = nil }
+                }
 
                 HStack(spacing: 0) {
                     controlButton("backward.fill", label: "Previous or restart") { player.previous() }
@@ -390,6 +404,23 @@ private struct MiniPlayerView: View {
     }
 }
 
+extension View {
+    /// Runs `reset` when a drag ended without `onEnded`, as when iOS cancels
+    /// it for a call or a second finger. `value` is what `onEnded` sets back
+    /// to nil. `isDragging` comes from the drag's `GestureState`, which also
+    /// ends then.
+    func onDragCancelled<Value: Equatable>(_ isDragging: Bool, value: Binding<Value?>, reset: @escaping () -> Void) -> some View {
+        onChange(of: isDragging) { _, dragging in
+            guard !dragging, let left = value.wrappedValue else { return }
+            Task { @MainActor in
+                // `onEnded` comes first, or a moment later.
+                try? await Task.sleep(for: .milliseconds(100))
+                if value.wrappedValue == left { reset() }
+            }
+        }
+    }
+}
+
 /// A thin progress line along the bottom of the mini player. Dragging
 /// sideways along the bottom edge scrubs, the same way as in Now Playing:
 /// the position moves with the finger from where it was, wherever the drag starts.
@@ -405,6 +436,9 @@ private struct MiniScrubber: View {
     @Environment(MusaPlayer.self) private var player
     @Binding var position: Double?
     @State private var dragStart: Double?
+    /// The queue entry the drag started on.
+    @State private var dragEntry: UUID?
+    @GestureState private var isDragging = false
 
     var body: some View {
         let duration = max(player.duration, 1)
@@ -427,9 +461,18 @@ private struct MiniScrubber: View {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 6)
+                    .updating($isDragging) { _, dragging, _ in dragging = true }
                     .onChanged { value in
                         let start = dragStart ?? shown
-                        if dragStart == nil { dragStart = start }
+                        let entry = player.current?.id
+                        if dragStart == nil {
+                            dragStart = start
+                            dragEntry = entry
+                        } else if dragEntry != entry {
+                            // Another track plays now, so this drag no longer counts.
+                            position = nil
+                            return
+                        }
                         let delta = Double(value.translation.width / width) * duration
                         position = min(max(start + delta, 0), duration)
                     }
@@ -439,10 +482,15 @@ private struct MiniScrubber: View {
                         dragStart = nil
                     }
             )
+            .onChange(of: player.current?.id) { _, _ in position = nil }
+            .onDragCancelled(isDragging, value: $dragStart) {
+                position = nil
+                dragStart = nil
+            }
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: position == nil)
         }
-        // The player's bottom edge and the gap under it, low enough to leave
-        // the buttons their taps.
+        // The player's bottom edge and the gap under it. It covers the
+        // lowest 7 points of the buttons, so it's easier to hit.
         .frame(height: 16 + Self.gap)
         .sensoryFeedback(.selection, trigger: position == nil)
     }
@@ -496,7 +544,7 @@ private struct SpinningCover: View {
 }
 
 /// A short message that slides in at the top, such as "Added to Road trip".
-private struct ToastView: View {
+struct ToastView: View {
     @Environment(AppNavigation.self) private var navigation
 
     var body: some View {

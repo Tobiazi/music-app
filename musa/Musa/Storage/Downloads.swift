@@ -27,10 +27,13 @@ struct DownloadedCollection: Codable, Identifiable, Hashable {
 
     let kind: Kind
     let itemID: String
-    let name: String
-    let cover: Artwork?
+    var name: String
+    var cover: Artwork?
     var trackIDs: [String]
     let addedAt: Date
+    /// Tracks the user took off the phone, which don't download again by
+    /// themselves. Nil in older indexes.
+    var removedIDs: [String]? = nil
 
     var id: String { "\(kind.rawValue)-\(itemID)" }
 }
@@ -102,18 +105,12 @@ final class DownloadStore {
         self.auth = auth
         self.settings = settings
         self.network = network
-        if let data = try? Data(contentsOf: Self.indexURL),
-           (try? JSONDecoder().decode(Index.self, from: data)) == nil {
-            // Kept aside, or the next save would forget every download.
-            PlayRecorder.setAside(Self.indexURL)
-        }
-        if let data = try? Data(contentsOf: Self.indexURL),
-           let index = try? JSONDecoder().decode(Index.self, from: data) {
-            // A file deleted outside Musa drops out of the index.
-            tracks = index.tracks.filter { FileManager.default.fileExists(atPath: Self.folder.appending(path: $0.value.fileName).path) }
-            collections = index.collections
-            for item in index.pending ?? [] where tracks[item.track.id] == nil {
-                enqueue(item.track, isSingle: item.isSingle)
+        loadIndex()
+        if waitsForUnlock {
+            LockedFile.whenUnlocked { [weak self] in
+                guard let self, self.waitsForUnlock else { return }
+                self.loadIndex()
+                self.pump()
             }
         }
         // Parts of downloads that stopped when the app quit.
@@ -123,6 +120,28 @@ final class DownloadStore {
         }
         if !queue.isEmpty {
             Task { [weak self] in self?.pump() }
+        }
+    }
+
+    /// True while the index can't be read yet.
+    @ObservationIgnored private var waitsForUnlock = false
+
+    /// Reads the saved index. What was asked for since the launch stays.
+    private func loadIndex() {
+        waitsForUnlock = LockedFile.isLocked(Self.indexURL)
+        guard !waitsForUnlock, let data = try? Data(contentsOf: Self.indexURL) else { return }
+        guard let index = try? JSONDecoder().decode(Index.self, from: data) else {
+            // Kept aside, or the next save would forget every download.
+            PlayRecorder.setAside(Self.indexURL)
+            return
+        }
+        // A file deleted outside Musa drops out of the index.
+        let stored = index.tracks.filter { FileManager.default.fileExists(atPath: Self.folder.appending(path: $0.value.fileName).path) }
+        tracks = stored.merging(tracks) { _, new in new }
+        let known = Set(collections.map(\.id))
+        collections += index.collections.filter { !known.contains($0.id) }
+        for item in index.pending ?? [] where tracks[item.track.id] == nil {
+            enqueue(item.track, isSingle: item.isSingle)
         }
     }
 
@@ -175,8 +194,12 @@ final class DownloadStore {
     }
 
     /// Downloads an album or a playlist. Downloading it again adds tracks
-    /// that were added to it since.
-    func download(_ kind: DownloadedCollection.Kind, id: String, name: String, cover: Artwork?, tracks: [Track]) {
+    /// that were added to it since. `keepsRemoved` is for updates that nobody
+    /// asked for: tracks the user took off the phone stay off it.
+    func download(
+        _ kind: DownloadedCollection.Kind, id: String, name: String, cover: Artwork?, tracks: [Track],
+        keepsRemoved: Bool = false
+    ) {
         let playable = tracks.filter(\.isStreamable)
         // A track Tidal no longer streams stays while it's on the phone:
         // its file still plays.
@@ -184,6 +207,9 @@ final class DownloadStore {
         if let index = collections.firstIndex(where: { $0.kind == kind && $0.itemID == id }) {
             let dropped = Set(collections[index].trackIDs).subtracting(ids)
             collections[index].trackIDs = ids
+            collections[index].name = name
+            if let cover { collections[index].cover = cover }
+            if !keepsRemoved { collections[index].removedIDs = nil }
             // Tracks taken out of a playlist leave the phone too, unless
             // something else still wants them.
             let stillWanted = Set(collections.flatMap(\.trackIDs))
@@ -239,12 +265,22 @@ final class DownloadStore {
 
     /// Starts queued downloads while fewer than two run.
     private func pump() {
+        // The first network update hasn't come yet, so this could be mobile data.
+        if network.pathChanges == 0 {
+            scheduleRetry(after: 1)
+            return
+        }
         if !settings.downloadsOnMobileData, network.usesCellularQuality, network.kind != .offline {
             pausedReason = queue.isEmpty ? nil : "Waiting for Wi-Fi. Downloads on mobile data are off in Settings, Playback."
             scheduleRetry()
             return
         }
         if network.kind == .offline {
+            pausedReason = queue.isEmpty ? nil : "Waiting for a connection."
+            scheduleRetry()
+            return
+        }
+        if waitsForConnection {
             pausedReason = queue.isEmpty ? nil : "Waiting for a connection."
             scheduleRetry()
             return
@@ -262,12 +298,17 @@ final class DownloadStore {
         }
     }
 
-    private func scheduleRetry() {
+    /// Set when a download lost its connection while iOS still reports one.
+    /// The queue waits, or every track in it would fail one after another.
+    @ObservationIgnored private var waitsForConnection = false
+
+    private func scheduleRetry(after seconds: Double = 15) {
         guard retryTask == nil else { return }
         retryTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(15))
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self else { return }
             self.retryTask = nil
+            self.waitsForConnection = false
             if !self.queue.isEmpty { self.pump() }
         }
     }
@@ -289,7 +330,9 @@ final class DownloadStore {
             guard stream.presentation == "FULL" else { throw DownloadError.message("Tidal sent only a preview of this track.") }
             let fileName = "\(track.id).mp4"
             let partial = Self.folder.appending(path: "\(track.id)-\(runID.uuidString).part")
-            let bytes = try await Self.saveSegments(of: stream.url, to: partial) { [weak self] fraction in
+            let bytes = try await Self.saveSegments(
+                of: stream.url, to: partial, onMobileData: settings.downloadsOnMobileData
+            ) { [weak self] fraction in
                 guard let self, self.tasks[track.id]?.runID == runID, self.active[track.id] != nil else { return }
                 // In steps of 2 %: each change redraws every view that shows downloads.
                 if case .downloading(let shown) = self.active[track.id], fraction - shown < 0.02 { return }
@@ -322,6 +365,13 @@ final class DownloadStore {
             onTrackSaved?(track.id)
         } catch {
             guard isCurrent() else { return }
+            if let code = (error as? URLError)?.code, Self.connectionErrors.contains(code) {
+                // Waits with the rest of the queue and is tried again.
+                active[track.id] = .queued
+                queue.append((track, isSingle))
+                waitsForConnection = true
+                return
+            }
             AppLog.error(.downloads, "\(track.displayTitle) didn't download: \(error.localizedDescription)")
             active[track.id] = .failed(error.localizedDescription)
             failedTracks[track.id] = track
@@ -334,15 +384,22 @@ final class DownloadStore {
         }
     }
 
+    private static let connectionErrors: Set<URLError.Code> = [
+        .notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost,
+        .cannotConnectToHost, .dnsLookupFailed, .dataNotAllowed,
+    ]
+
     /// Reads the HLS playlists and writes the header and the segments, in
     /// order, into one file at `partial`. Returns the file's size. Off the
     /// main thread, since a track is tens of megabytes.
-    nonisolated private static func saveSegments(of master: URL, to partial: URL, progress: @escaping @MainActor (Double) -> Void) async throws -> Int64 {
-        let masterText = try await Self.text(at: master)
+    nonisolated private static func saveSegments(
+        of master: URL, to partial: URL, onMobileData: Bool, progress: @escaping @MainActor (Double) -> Void
+    ) async throws -> Int64 {
+        let masterText = try await Self.text(at: master, onMobileData: onMobileData)
         guard let mediaURL = Self.uris(in: masterText, relativeTo: master).first else {
             throw DownloadError.message("The stream has no media playlist.")
         }
-        let mediaText = try await Self.text(at: mediaURL)
+        let mediaText = try await Self.text(at: mediaURL, onMobileData: onMobileData)
         var parts: [URL] = []
         if let range = mediaText.range(of: #"#EXT-X-MAP:URI="([^"]+)""#, options: .regularExpression) {
             let tag = String(mediaText[range])
@@ -361,7 +418,7 @@ final class DownloadStore {
         do {
             for (index, part) in parts.enumerated() {
                 try Task.checkCancellation()
-                let data = try await Self.data(at: part)
+                let data = try await Self.data(at: part, onMobileData: onMobileData)
                 try handle.write(contentsOf: data)
                 written += Int64(data.count)
                 await progress(Double(index + 1) / Double(parts.count))
@@ -389,18 +446,22 @@ final class DownloadStore {
             .compactMap { URL(string: $0, relativeTo: base)?.absoluteURL }
     }
 
-    nonisolated private static func text(at url: URL) async throws -> String {
-        String(decoding: try await data(at: url), as: UTF8.self)
+    nonisolated private static func text(at url: URL, onMobileData: Bool) async throws -> String {
+        String(decoding: try await data(at: url, onMobileData: onMobileData), as: UTF8.self)
     }
 
     /// Fetches with up to three tries, since a long download meets the odd network hiccup.
-    nonisolated private static func data(at url: URL) async throws -> Data {
+    /// A download that started on Wi-Fi doesn't go on over mobile data when
+    /// that is off.
+    nonisolated private static func data(at url: URL, onMobileData: Bool) async throws -> Data {
         var attempt = 0
         while true {
             attempt += 1
             do {
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
                 request.httpMethod = "GET"
+                request.allowsCellularAccess = onMobileData
+                request.allowsExpensiveNetworkAccess = onMobileData
                 let (data, response) = try await URLSession.uncached.loggedData(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard (200..<300).contains(status) else { throw DownloadError.message("The server answered \(status).") }
@@ -419,7 +480,9 @@ final class DownloadStore {
         cancel(trackID)
         deleteFile(of: trackID)
         for index in collections.indices {
+            guard collections[index].trackIDs.contains(trackID) else { continue }
             collections[index].trackIDs.removeAll { $0 == trackID }
+            collections[index].removedIDs = (collections[index].removedIDs ?? []) + [trackID]
         }
         collections.removeAll { $0.trackIDs.isEmpty }
         save()
@@ -515,17 +578,22 @@ final class DownloadStore {
     /// Saves the index a moment after the last change, so an album's worth
     /// of changes is written once, and off the main thread.
     private func save() {
+        if waitsForUnlock { loadIndex() }
+        guard !waitsForUnlock else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
             guard let self, !Task.isCancelled else { return }
             let index = Index(tracks: self.tracks, collections: self.collections, pending: self.pending)
             let url = Self.indexURL
-            await Task.detached(priority: .utility) {
+            Self.writes.async {
                 if let data = try? JSONEncoder().encode(index) { try? data.write(to: url, options: .atomic) }
-            }.value
+            }
         }
     }
+
+    /// Writes run one after another, so an older index can't land last.
+    private static let writes = DispatchQueue(label: "io.github.tobiazi.musa.downloads", qos: .utility)
 }
 
 enum DownloadError: LocalizedError {

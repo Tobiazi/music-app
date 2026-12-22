@@ -303,9 +303,11 @@ struct StatsLoader {
 
     private func summary(_ period: StatsPeriod) async throws -> StatResult {
         async let summaryJSON = fetch("summary", period)
-        async let streakJSON = try? fetch("streaks", period)
+        async let streakJSON = try? fetch("streaks", .all)
         let item = (try await summaryJSON).object("item")
         let streak = (await streakJSON)?.object("item")
+        // `try?` hides that the load was cancelled.
+        try Task.checkCancellation()
         let previous = item.object("previous")
         func change(_ key: String) -> String? {
             guard let now = item.double(key), let before = previous.double(key), before > 0 else { return nil }
@@ -361,7 +363,9 @@ struct StatsLoader {
             let amount = field == "minutes" ? StatsFormat.hours(value) : "\(Int(value)) \(name.lowercased())"
             detail = "Most on \(StatsDate.label(best.string("t"), bucket: bucket)), \(amount)"
         }
-        let empty = points.contains { $0.value > 0 } ? nil : Self.noPlays
+        let played = items.contains { ($0.int("plays") ?? 0) > 0 }
+        let empty = points.contains { $0.value > 0 } ? nil
+            : (played ? "No \(field == "skips" ? "skips" : "listens") in this period." : Self.noPlays)
         return StatResult(content: .series([StatSeries(name: name, points: points)], bucket: bucket, percent: false),
                           detail: detail, emptyMessage: empty)
     }
@@ -432,7 +436,8 @@ struct StatsLoader {
 
     private func entry(_ row: JSON, kind: ItemKind, value: Double, valueText: String, subtitle: String?) -> StatEntry {
         let id = row.string("id") ?? UUID().uuidString
-        let label = row.string("title") ?? row.string("name") ?? id
+        var label = row.string("title") ?? row.string("name") ?? id
+        if let version = row.string("version"), !version.isEmpty { label += " (\(version))" }
         let link: StatLink = switch kind {
         case .track: .track(id)
         case .artist: .artist(ArtistRef(id: id, name: label))
@@ -491,6 +496,9 @@ struct StatsLoader {
 
     // MARK: Taste
 
+    /// The server's coverage is null when the period has no plays.
+    private func genresMissing(_ json: JSON) -> String { json.double("coverage") == nil ? Self.noPlays : Self.noGenres }
+
     private func coverageDetail(_ json: JSON, what: String) -> String? {
         guard let coverage = json.double("coverage"), coverage > 0 else { return nil }
         return coverage >= 0.995 ? nil : "\(what) known for \(Int((coverage * 100).rounded())) % of listens"
@@ -507,7 +515,7 @@ struct StatsLoader {
         }
         let what = field == "genre" ? "Genres" : "Moods"
         return StatResult(content: .entries(entries, ordered: false), detail: coverageDetail(json, what: what),
-                          emptyMessage: entries.isEmpty ? (field == "genre" ? Self.noGenres : "No moods yet. Tidal tags only some tracks with moods.") : nil)
+                          emptyMessage: entries.isEmpty ? (field == "genre" || json.double("coverage") == nil ? genresMissing(json) : "No moods yet. Tidal tags only some tracks with moods.") : nil)
     }
 
     private func genreMix(_ period: StatsPeriod) async throws -> StatResult {
@@ -520,7 +528,7 @@ struct StatsLoader {
             return MixColumn(date: date, parts: parts)
         }
         return StatResult(content: .mix(columns, names: names, bucket: bucket), detail: coverageDetail(json, what: "Genres"),
-                          emptyMessage: names.isEmpty ? Self.noGenres : nil)
+                          emptyMessage: names.isEmpty ? genresMissing(json) : nil)
     }
 
     private func genreTrends(_ period: StatsPeriod, rising: Bool, limit: Int) async throws -> StatResult {
@@ -562,7 +570,7 @@ struct StatsLoader {
         let empty = list.allSatisfy { $0.points.isEmpty }
         return StatResult(content: .series(list, bucket: bucket, percent: true),
                           detail: parts.isEmpty ? nil : parts.joined(separator: ". "),
-                          emptyMessage: empty ? Self.noGenres : nil)
+                          emptyMessage: empty ? ((json.double("coverage") ?? 0) > 0 ? "Needs plays on more days to compare." : genresMissing(json)) : nil)
     }
 
     private func genreSwitches(_ period: StatsPeriod, limit: Int) async throws -> StatResult {
@@ -577,7 +585,7 @@ struct StatsLoader {
                              value: 1, valueText: "")
         }
         let empty = json.list("items").allSatisfy { $0["top_genre"] == nil || $0["top_genre"] is NSNull }
-            ? Self.noGenres : "Your top genre stayed the same."
+            ? genresMissing(json) : "Your top genre stayed the same."
         return StatResult(content: .entries(Array(entries), ordered: false),
                           emptyMessage: entries.isEmpty ? empty : nil)
     }
@@ -596,7 +604,7 @@ struct StatsLoader {
     private func releaseYears(_ period: StatsPeriod, by: String) async throws -> StatResult {
         let json = try await fetch("release-years", period, ["by": by])
         let entries = shareEntries(json.list("items")) { $0.string("value") ?? "" }
-        let detail = json.int("median_year").map { "Half of your listens came out before \($0)" }
+        let detail = json.int("median_year").map { "Half of your listens came out in \($0) or earlier" }
         return StatResult(content: .entries(entries, ordered: true), detail: detail,
                           emptyMessage: entries.isEmpty ? Self.noDetails : nil)
     }
@@ -731,6 +739,8 @@ enum StatsDate {
         // A calendar date, at midnight where the phone is, so labels and the
         // charts' day, week and month buckets keep it on its own day.
         formatter.timeZone = .autoupdatingCurrent
+        // Some zones skip midnight when the clocks go forward.
+        formatter.isLenient = true
         return formatter
     }()
 

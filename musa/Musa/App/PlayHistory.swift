@@ -19,6 +19,8 @@ final class PlayHistory {
 
     @ObservationIgnored private var listenTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// True while the saved plays can't be read yet.
+    @ObservationIgnored private var waitsForUnlock = false
     private static let limit = 500
 
     private static var file: URL {
@@ -28,9 +30,11 @@ final class PlayHistory {
     }
 
     init(events: PlaybackEventHub) {
-        if let data = try? Data(contentsOf: Self.file),
-           let stored = try? JSONDecoder().decode([PlayedTrack].self, from: data) {
-            items = stored
+        load()
+        if waitsForUnlock {
+            LockedFile.whenUnlocked { [weak self] in
+                if self?.waitsForUnlock == true { self?.load() }
+            }
         }
         let stream = events.stream()
         listenTask = Task { [weak self] in
@@ -41,10 +45,19 @@ final class PlayHistory {
         }
     }
 
+    /// Puts the saved plays under the ones of this launch.
+    private func load() {
+        waitsForUnlock = LockedFile.isLocked(Self.file)
+        guard !waitsForUnlock, let data = try? Data(contentsOf: Self.file),
+              let stored = try? JSONDecoder().decode([PlayedTrack].self, from: data) else { return }
+        items = Array((items + stored).prefix(Self.limit))
+    }
+
     private func record(_ start: PlaybackStart) {
-        // Repeat once and replays of the same track a moment later count once.
+        // Repeat once and replays of the same track a moment later count
+        // once. The replay starts when the first play ends.
         if let last = items.first, last.track.id == start.track.id,
-           start.startedAt.timeIntervalSince(last.playedAt) < 30 {
+           start.startedAt.timeIntervalSince(last.playedAt) < last.track.duration + 30 {
             return
         }
         items.insert(PlayedTrack(id: start.playID, track: start.track, context: start.context, playedAt: start.startedAt), at: 0)
@@ -54,13 +67,16 @@ final class PlayHistory {
 
     func clear() {
         items = []
-        scheduleSave()
+        // At once: closing Musa a moment later would bring the history back.
+        scheduleSave(after: 0)
     }
 
-    private func scheduleSave() {
+    private func scheduleSave(after seconds: Double = 2) {
+        if waitsForUnlock { load() }
+        guard !waitsForUnlock else { return }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
             guard let self, !Task.isCancelled, let data = try? JSONEncoder().encode(self.items) else { return }
             let file = Self.file
             await Task.detached(priority: .utility) {

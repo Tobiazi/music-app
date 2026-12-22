@@ -47,18 +47,31 @@ final class UpdatesStore {
     /// Checks again when the last check is older than 6 hours.
     func refreshIfStale() async {
         if let lastChecked, Date().timeIntervalSince(lastChecked) < Self.maxAge { return }
+        // An artist that fails each time mustn't start a check at every opening.
+        if let lastPartialCheck, Date().timeIntervalSince(lastPartialCheck) < 600 { return }
         await refresh()
     }
 
     /// Runs on its own task, so leaving Home doesn't cut a check short and
     /// save only the artists it got to.
     func refresh() async {
-        await Task { await check() }.value
+        // A second caller waits for the check that is already running.
+        if let running { return await running.value }
+        let task = Task {
+            await check()
+            running = nil
+        }
+        running = task
+        await task.value
     }
+
+    @ObservationIgnored private var running: Task<Void, Never>?
 
     /// True when the last check reached every artist, so ids missing from
     /// the list really left the window.
     @ObservationIgnored private var lastCheckComplete = false
+    /// When a check last missed some artists.
+    @ObservationIgnored private var lastPartialCheck: Date?
 
     private func check() async {
         guard !isLoading else { return }
@@ -75,7 +88,14 @@ final class UpdatesStore {
                 await withTaskGroup(of: [Album]?.self) { group in
                     for artist in chunk {
                         group.addTask { @MainActor [catalog] in
-                            try? await catalog.artistAlbums(id: artist.id, cursor: nil).items
+                            do {
+                                return try await catalog.artistAlbums(id: artist.id, cursor: nil).items
+                            } catch TidalError.http(404, _) {
+                                // Gone from Tidal: no releases, not a failure.
+                                return []
+                            } catch {
+                                return nil
+                            }
                         }
                     }
                     for await albums in group {
@@ -96,6 +116,7 @@ final class UpdatesStore {
             // Never seen anything: a first launch, not a cleared cache.
             let firstCheck = UserDefaults.standard.object(forKey: Self.seenKey) == nil
             lastCheckComplete = failures == 0
+            lastPartialCheck = failures == 0 ? nil : Date()
             if failures > 0 {
                 // Artists that failed keep their releases from before, and
                 // the check runs again next time Home shows.
@@ -107,8 +128,8 @@ final class UpdatesStore {
             lastChecked = failures == 0 ? Date() : nil
             // On the first check everything counts as seen, so the bell
             // doesn't start with a pile of old releases.
-            if firstCheck { markAllSeen() }
-            unseenCount = releases.filter { !seenIDs.contains($0.id) }.count
+            if firstCheck, failures == 0 { markAllSeen() }
+            unseenCount = firstCheck ? 0 : releases.filter { !seenIDs.contains($0.id) }.count
             DiskCache.save(Saved(releases: releases, checked: lastChecked ?? .distantPast), key: Self.cacheKey)
         } catch {
             if !PagedLoader<Album>.isCancellation(error) { self.error = error.localizedDescription }
@@ -128,6 +149,8 @@ final class UpdatesStore {
     func forgetSaved() {
         releases = []
         lastChecked = nil
+        lastCheckComplete = false
+        lastPartialCheck = nil
         unseenCount = 0
     }
 
@@ -178,6 +201,9 @@ struct UpdatesView: View {
                 }
                 .musaRows()
             }
+            if let error = updates.error, !updates.releases.isEmpty {
+                Text(error).font(.footnote).foregroundStyle(.red).listRowBackground(Color.clear)
+            }
             if let checked = updates.lastChecked {
                 Text("Checked \(checked.formatted(.relative(presentation: .named)))")
                     .font(.footnote)
@@ -190,13 +216,21 @@ struct UpdatesView: View {
             if updates.isLoading, updates.releases.isEmpty { ProgressView() }
         }
         .navigationTitle("Updates")
-        .refreshable { await updates.refresh() }
-        .task {
-            newOnOpen = Set(updates.releases.filter(updates.isNew).map(\.id))
-            await updates.refreshIfStale()
-            newOnOpen.formUnion(updates.releases.filter(updates.isNew).map(\.id))
-            updates.markAllSeen()
+        .refreshable {
+            await updates.refresh()
+            if !Task.isCancelled { showNew() }
         }
+        .task {
+            showNew()
+            await updates.refreshIfStale()
+            // Left before the check ended: the bell shows what it found.
+            if !Task.isCancelled { showNew() }
+        }
+    }
+
+    private func showNew() {
+        newOnOpen.formUnion(updates.releases.filter(updates.isNew).map(\.id))
+        updates.markAllSeen()
     }
 
     private struct ReleaseSection {
@@ -228,6 +262,6 @@ struct UpdatesView: View {
         guard let raw = album.releaseDate,
               let date = try? Date(raw, strategy: .iso8601.year().month().day())
         else { return "" }
-        return date.formatted(.dateTime.day().month(.abbreviated))
+        return date.formatted(Date.FormatStyle(timeZone: .gmt).day().month(.abbreviated))
     }
 }

@@ -122,6 +122,8 @@ final class PlayRecorder {
         didSet { if let lastResult, lastResult != oldValue { AppLog.note(.stats, lastResult) } }
     }
     private(set) var lastUpload: Date?
+    /// When the stats were last reset, so Stats doesn't keep the old numbers.
+    private(set) var lastReset: Date?
     /// What the last run of `sendTrackDetails` did, for Settings.
     private(set) var detailsResult: String? {
         didSet { if let detailsResult, detailsResult != oldValue { AppLog.note(.stats, detailsResult) } }
@@ -164,36 +166,60 @@ final class PlayRecorder {
         AppLog.error(.stats, "\(url.lastPathComponent) couldn't be read and was kept as \(aside.lastPathComponent)")
     }
 
+    /// On the same queue as `save`, so a play that ended is in the waiting
+    /// file before it leaves this one.
     private func saveCheckpoints() {
-        if checkpoints.isEmpty {
-            try? FileManager.default.removeItem(at: Self.openFileURL)
-        } else if let data = try? JSONEncoder().encode(checkpoints) {
-            try? data.write(to: Self.openFileURL, options: .atomic)
+        guard !waitsForUnlock else { return }
+        let snapshot = checkpoints
+        Self.writes.async {
+            if snapshot.isEmpty {
+                try? FileManager.default.removeItem(at: Self.openFileURL)
+            } else if let data = try? JSONEncoder().encode(snapshot) {
+                try? data.write(to: Self.openFileURL, options: .atomic)
+            }
         }
     }
 
-    init(events: PlaybackEventHub, settings: AppSettings, connection: StatsConnection, details: TrackDetailsStore) {
-        self.settings = settings
-        self.connection = connection
-        self.details = details
+    /// True while the files with waiting plays can't be read yet.
+    @ObservationIgnored private var waitsForUnlock = false
+
+    /// Reads the plays of earlier launches and puts them before the ones of
+    /// this launch.
+    private func loadStored() {
+        waitsForUnlock = LockedFile.isLocked(Self.fileURL) || LockedFile.isLocked(Self.openFileURL)
+        guard !waitsForUnlock else { return }
+        var stored: [PlayUpload] = []
         if let data = try? Data(contentsOf: Self.fileURL) {
-            if let stored = try? JSONDecoder().decode([PlayUpload].self, from: data) {
-                pending = stored
+            if let decoded = try? JSONDecoder().decode([PlayUpload].self, from: data) {
+                stored = decoded
             } else {
                 Self.setAside(Self.fileURL)
             }
         }
         // Plays still open when Musa was last closed count up to their last
         // checkpoint. The server keeps one copy per id.
-        if let data = try? Data(contentsOf: Self.openFileURL) {
-            if let stored = try? JSONDecoder().decode([String: PlayUpload].self, from: data) {
-                let known = Set(pending.map(\.id))
-                pending += stored.values.filter { !known.contains($0.id) }.sorted { $0.startedAt < $1.startedAt }
-            }
-            try? FileManager.default.removeItem(at: Self.openFileURL)
+        if let data = try? Data(contentsOf: Self.openFileURL),
+           let unfinished = try? JSONDecoder().decode([String: PlayUpload].self, from: data) {
+            let known = Set(stored.map(\.id))
+            stored += unfinished.values.filter { !known.contains($0.id) }.sorted { $0.startedAt < $1.startedAt }
         }
+        pending = stored + pending
         pendingCount = pending.count
         if !pending.isEmpty { save() }
+        // After the write above. Removes the file when nothing is open.
+        saveCheckpoints()
+    }
+
+    init(events: PlaybackEventHub, settings: AppSettings, connection: StatsConnection, details: TrackDetailsStore) {
+        self.settings = settings
+        self.connection = connection
+        self.details = details
+        loadStored()
+        if waitsForUnlock {
+            LockedFile.whenUnlocked { [weak self] in
+                if self?.waitsForUnlock == true { self?.loadStored() }
+            }
+        }
         let stream = events.stream()
         listenTask = Task { [weak self] in
             for await event in stream {
@@ -232,7 +258,9 @@ final class PlayRecorder {
             checkpoints[upload.id] = upload
             saveCheckpoints()
         case let .ended(end):
-            if checkpoints.removeValue(forKey: end.playID.uuidString) != nil { saveCheckpoints() }
+            // After the play is in the waiting file, so a crash leaves it in
+            // one of the two.
+            defer { if checkpoints.removeValue(forKey: end.playID.uuidString) != nil { saveCheckpoints() } }
             guard let play = open.removeValue(forKey: end.playID) else { return }
             // A track that never made a sound, such as one skipped while loading, isn't a play.
             guard end.firstAudioAt != nil else { return }
@@ -253,7 +281,7 @@ final class PlayRecorder {
             // loaded paused at night and played in the morning counts then.
             startedAt: (end.firstAudioAt ?? start.startedAt).timeIntervalSince1970,
             endedAt: end.endedAt.timeIntervalSince1970,
-            msPlayed: Int((end.listenedSeconds * 1000).rounded()),
+            msPlayed: max(0, Int((end.listenedSeconds * 1000).rounded())),
             durationMs: Int((track.duration * 1000).rounded()),
             trackID: track.id,
             isrc: track.isrc,
@@ -262,7 +290,7 @@ final class PlayRecorder {
             device: Self.deviceName,
             quality: start.stream.map { Self.quality(for: $0.formats) },
             startPositionMs: Int((start.startPosition * 1000).rounded()),
-            pausedMs: Int((end.pausedSeconds * 1000).rounded()),
+            pausedMs: max(0, Int((end.pausedSeconds * 1000).rounded())),
             shuffle: start.shuffle,
             repeatMode: start.repeatMode.rawValue,
             outputRoute: start.outputRoute.name,
@@ -410,6 +438,7 @@ final class PlayRecorder {
         pending.removeAll()
         save()
         lastResult = nil
+        lastReset = Date()
     }
 
     /// Writes run one after another, off the main thread: months of plays
@@ -417,6 +446,12 @@ final class PlayRecorder {
     private static let writes = DispatchQueue(label: "io.github.tobiazi.musa.plays", qos: .utility)
 
     private func save() {
+        if waitsForUnlock {
+            // Reads the files and saves, when they can be read by now.
+            loadStored()
+            pendingCount = pending.count
+            return
+        }
         pendingCount = pending.count
         let snapshot = pending
         Self.writes.async {

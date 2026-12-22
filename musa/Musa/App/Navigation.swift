@@ -65,7 +65,12 @@ final class AppNavigation {
     var credits: Track?
     /// The page whose tracks are being selected. The dock shows the
     /// selection's actions in place of the mini player meanwhile.
-    var activeSelection: TrackSelection?
+    var activeSelection: TrackSelection? {
+        didSet {
+            // The dock shows one selection, so another tab's ends here.
+            if let oldValue, oldValue !== activeSelection, oldValue.isActive { oldValue.end() }
+        }
+    }
 
     /// Tabs whose first screen is showing. Swiping between tabs only works there,
     /// so it doesn't fight the back swipe or the rows' swipe actions.
@@ -224,8 +229,9 @@ enum TidalLink: Equatable {
     /// Finds a link in typed or pasted text.
     init?(text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.contains("tidal.com") || trimmed.hasPrefix("musa://") else { return nil }
-        let candidate = trimmed.hasPrefix("http") || trimmed.hasPrefix("musa://") ? trimmed : "https://" + trimmed
+        let lower = trimmed.lowercased()
+        guard lower.contains("tidal.com") || lower.hasPrefix("musa://") else { return nil }
+        let candidate = lower.hasPrefix("http") || lower.hasPrefix("musa://") ? trimmed : "https://" + trimmed
         guard let url = URL(string: candidate), let link = Self.parse(url) else { return nil }
         self = link
     }
@@ -275,6 +281,10 @@ extension AppNavigation {
             switch link {
             case let .track(id):
                 let track = try await catalog.track(id: id)
+                guard track.isStreamable else {
+                    showToast("Tidal can't play \(track.title).")
+                    return
+                }
                 player.play([track], context: PlayContext(kind: .queue, id: nil, name: "Shared link"))
                 showsNowPlaying = true
             case let .album(id):

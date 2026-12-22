@@ -10,7 +10,7 @@ enum StatsError: LocalizedError {
         switch self {
         case .notConfigured: "No musa-stats address is set. Add one in Settings, Stats server."
         case .noToken: "No musa-stats token is set. Add it in Settings, Stats server."
-        case .http(401, _): "musa-stats refused the token. It must match token.txt next to server.py on the macbook, which has 43 characters."
+        case .http(401, _): "musa-stats refused the token. It must match token.txt next to server.py on the server, which has 43 characters."
         case let .http(status, body): "musa-stats answered \(status): \(body.prefix(200))"
         }
     }
@@ -58,12 +58,24 @@ final class StatsConnection {
 
     init() {
         let defaults = UserDefaults.standard
-        homeAddress = TestMode.statsAddress ?? defaults.string(forKey: Keys.home) ?? "http://192.168.1.72:5007"
-        remoteAddress = TestMode.isOn ? "" : defaults.string(forKey: Keys.remote) ?? "http://100.77.136.80:5007"
+        homeAddress = TestMode.statsAddress ?? defaults.string(forKey: Keys.home) ?? ""
+        remoteAddress = TestMode.isOn ? "" : defaults.string(forKey: Keys.remote) ?? ""
         // The simulator in CI has no Keychain entitlement, so the token comes
         // from the launch environment there.
         token = TestMode.statsToken ?? Self.clean(Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? "")
         NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
+        if !TestMode.isOn, Keychain.isLocked(account: Keys.token) {
+            // Started before the first unlock: the token and the addresses
+            // can be read only after it.
+            LockedFile.whenUnlocked { [weak self] in self?.loadAfterUnlock() }
+        }
+    }
+
+    private func loadAfterUnlock() {
+        let defaults = UserDefaults.standard
+        if homeAddress.isEmpty, let saved = defaults.string(forKey: Keys.home) { homeAddress = saved }
+        if remoteAddress.isEmpty, let saved = defaults.string(forKey: Keys.remote) { remoteAddress = saved }
+        if token.isEmpty, let saved = Keychain.load(account: Keys.token) { token = String(decoding: saved, as: UTF8.self) }
     }
 
     private static func clean(_ text: String) -> String {
@@ -82,7 +94,8 @@ final class StatsConnection {
     }
 
     /// Sends a request to the first address that answers. An HTTP error from a
-    /// reachable server is final; only unreachable addresses fall through.
+    /// reachable server is final; only unreachable addresses fall through,
+    /// and reads that the server allows from the other address only.
     func data(
         _ path: String,
         query: [URLQueryItem] = [],
@@ -121,8 +134,13 @@ final class StatsConnection {
                 lastError = error
                 continue
             }
-            activeBase = base
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 403, method == "GET", base != bases.last {
+                lastError = StatsError.http(status, String(decoding: data, as: UTF8.self))
+                continue
+            }
+            // Not one that was changed while it answered.
+            if candidates.contains(base) { activeBase = base }
             guard (200..<300).contains(status) else {
                 throw StatsError.http(status, String(decoding: data, as: UTF8.self))
             }

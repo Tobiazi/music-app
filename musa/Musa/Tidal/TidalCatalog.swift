@@ -529,7 +529,8 @@ final class TidalCatalog {
     func renamePlaylist(id: String, name: String, description: String?, isPublic: Bool? = nil) async throws {
         let token = try await auth.validAccessToken()
         var attributes: [String: Any] = ["name": name]
-        attributes["description"] = description ?? ""
+        // Nil leaves Tidal's description as it is.
+        if let description { attributes["description"] = description }
         if let isPublic { attributes["accessType"] = isPublic ? "PUBLIC" : "UNLISTED" }
         try await TidalAPI.send(
             "PATCH", "playlists/\(id)", token: token,

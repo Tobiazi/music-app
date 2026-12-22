@@ -48,6 +48,27 @@ final class QueueTests: XCTestCase {
         XCTAssertTrue(queue.entries.isEmpty)
     }
 
+    func testTheRestOfAListComesAfterItsFirstPages() {
+        var queue = PlayQueue()
+        queue.replace(with: Array(tracks(6)[..<3]), context: context, startAt: 1, shuffle: false)
+        queue.appendRest(Array(tracks(6)[3...]), context: context)
+        XCTAssertEqual(queue.entries.map(\.track.id), (0..<6).map { "t\($0)" })
+        XCTAssertEqual(queue.current?.track.id, "t1")
+    }
+
+    func testTheRestOfAListIsShuffledBehindQueuedTracks() {
+        var queue = PlayQueue()
+        queue.replace(with: Array(tracks(40)[..<3]), context: context, startAt: 0, shuffle: true)
+        queue.addToQueue([tracks(41)[40]], context: context)
+        queue.appendRest(Array(tracks(40)[3...]), context: context)
+        XCTAssertEqual(queue.current?.track.id, "t0")
+        XCTAssertEqual(queue.upNext.first?.track.id, "t40")
+        XCTAssertEqual(Set(queue.entries.map(\.track.id)).count, 41)
+        XCTAssertNotEqual(queue.upNext.dropFirst().map(\.track.id), (1..<40).map { "t\($0)" })
+        queue.setShuffle(false)
+        XCTAssertEqual(queue.entries.map(\.track.id), ["t0", "t40"] + (1..<40).map { "t\($0)" })
+    }
+
     func testLyricsOutOfOrderAreSorted() {
         let lyrics = Lyrics(lrc: "[ar:Someone]\n[00:20.00] Second\r\n[00:05.50] First\n\n[01:00.00]\n", text: nil, provider: nil)
         XCTAssertEqual(lyrics.lines.map(\.text), ["First", "Second", ""])

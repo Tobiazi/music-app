@@ -120,8 +120,19 @@ struct EditPlaylistView: View {
     @State private var name: String
     @State private var description: String
     @State private var isPublic: Bool
+    /// The details as Tidal has them, as far as this page knows.
+    @State private var savedName: String
+    @State private var savedDescription: String
+    @State private var savedIsPublic: Bool
     @State private var items: [PlaylistItem] = []
     @State private var isLoading = true
+    /// True once every track is in the list. Until then the last row isn't
+    /// the playlist's last.
+    @State private var isWhole = false
+    /// The last edit sent. Edits go to Tidal in order.
+    @State private var lastEdit: Task<Void, Never>?
+    @State private var waitingEdits = 0
+    @State private var editFailed = false
     @State private var isSaving = false
     @State private var error: String?
 
@@ -130,6 +141,9 @@ struct EditPlaylistView: View {
         _name = State(initialValue: playlist.name)
         _description = State(initialValue: playlist.description ?? "")
         _isPublic = State(initialValue: playlist.isPublic)
+        _savedName = State(initialValue: playlist.name)
+        _savedDescription = State(initialValue: playlist.description ?? "")
+        _savedIsPublic = State(initialValue: playlist.isPublic)
     }
 
     var body: some View {
@@ -164,10 +178,13 @@ struct EditPlaylistView: View {
                     .onMove { source, destination in move(from: source, to: destination) }
                     // Each loaded page replaces the list, so edits wait for the last one.
                     .deleteDisabled(isLoading)
-                    .moveDisabled(isLoading)
+                    .moveDisabled(isLoading || !isWhole)
                     if isLoading { ProgressView().frame(maxWidth: .infinity) }
+                    if !isLoading, !isWhole {
+                        Button("Load the tracks again") { Task { await load() } }
+                    }
                 } header: {
-                    Text("\(items.count) tracks")
+                    Text(trackCount(items.count))
                 } footer: {
                     Text("Drag the handles to reorder. Swipe left or tap the red button to remove.")
                 }
@@ -177,11 +194,18 @@ struct EditPlaylistView: View {
             }
             .environment(\.editMode, .constant(.active))
             .disabled(isSaving)
+            // The page under it loads the playlist again once this closes.
+            .interactiveDismissDisabled(waitingEdits > 0)
             .navigationTitle("Edit playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }
+                    Button("Close") {
+                        Task {
+                            await lastEdit?.value
+                            dismiss()
+                        }
+                    }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { Task { await saveDetails() } }
@@ -193,19 +217,23 @@ struct EditPlaylistView: View {
     }
 
     private var detailsChanged: Bool {
-        name != playlist.name || description != (playlist.description ?? "") || isPublic != playlist.isPublic
+        name != savedName || description != savedDescription || isPublic != savedIsPublic
     }
 
     private func load() async {
         isLoading = true
+        isWhole = false
         var all: [PlaylistItem] = []
         var cursor: String?
         do {
-            for _ in 0..<100 {
+            for _ in 0..<1000 {
                 let page = try await catalog.playlistItems(id: playlist.id, cursor: cursor)
                 all += page.items
                 items = all
-                guard let next = page.nextCursor else { break }
+                guard let next = page.nextCursor else {
+                    isWhole = true
+                    break
+                }
                 cursor = next
             }
         } catch {
@@ -219,27 +247,38 @@ struct EditPlaylistView: View {
         guard !isLoading else { return }
         let removed = offsets.map { items[$0] }
         items.remove(atOffsets: offsets)
-        Task {
-            do {
-                try await catalog.removeItems(removed, fromPlaylist: playlist.id)
-            } catch {
-                self.error = "Tidal didn't remove that: \(error.localizedDescription)"
-                await load()
-            }
+        send(orSay: "Tidal didn't remove that") {
+            try await catalog.removeItems(removed, fromPlaylist: playlist.id)
         }
     }
 
     private func move(from source: IndexSet, to destination: Int) {
-        guard !isLoading, let from = source.first else { return }
+        guard !isLoading, isWhole, let from = source.first else { return }
         let moved = items[from]
         items.move(fromOffsets: source, toOffset: destination)
         guard let newIndex = items.firstIndex(of: moved) else { return }
         let before = newIndex + 1 < items.count ? items[newIndex + 1] : nil
-        Task {
+        send(orSay: "Tidal didn't move that") {
+            try await catalog.moveItem(moved, before: before, inPlaylist: playlist.id)
+        }
+    }
+
+    /// Sends an edit after the ones before it. When one failed, the list
+    /// loads again once the last has been sent.
+    private func send(orSay failure: String, _ edit: @escaping () async throws -> Void) {
+        let previous = lastEdit
+        waitingEdits += 1
+        lastEdit = Task {
+            await previous?.value
             do {
-                try await catalog.moveItem(moved, before: before, inPlaylist: playlist.id)
+                try await edit()
             } catch {
-                self.error = "Tidal didn't move that: \(error.localizedDescription)"
+                self.error = "\(failure): \(error.localizedDescription)"
+                editFailed = true
+            }
+            waitingEdits -= 1
+            if waitingEdits == 0, editFailed {
+                editFailed = false
                 await load()
             }
         }
@@ -248,10 +287,14 @@ struct EditPlaylistView: View {
     private func saveDetails() async {
         isSaving = true
         do {
+            let sent = (name: name.trimmingCharacters(in: .whitespaces), description: description, isPublic: isPublic)
+            // Only what changed: the page may not know Tidal's description yet.
             try await catalog.renamePlaylist(
-                id: playlist.id, name: name.trimmingCharacters(in: .whitespaces), description: description,
-                isPublic: isPublic != playlist.isPublic ? isPublic : nil
+                id: playlist.id, name: sent.name,
+                description: sent.description != savedDescription ? sent.description : nil,
+                isPublic: sent.isPublic != savedIsPublic ? sent.isPublic : nil
             )
+            (name, savedName, savedDescription, savedIsPublic) = (sent.name, sent.name, sent.description, sent.isPublic)
             error = nil
         } catch {
             self.error = "Tidal didn't save the details: \(error.localizedDescription)"

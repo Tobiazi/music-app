@@ -119,7 +119,6 @@ final class NetworkTap: URLProtocol {
             } else {
                 delivery.run()
             }
-            Self.logOutcome(original, response: response as? HTTPURLResponse, error: error, started: started)
             if !TestMode.isOn {
                 // Plays sent to musa-stats aren't needed to replay a session.
                 let isStats = original.url.map(Self.isStats) ?? false
@@ -134,19 +133,6 @@ final class NetworkTap: URLProtocol {
             }
         }
         forwardedTask?.resume()
-    }
-
-    /// Failed requests and error answers go into the app log, without the
-    /// query, which can hold tokens.
-    private static func logOutcome(_ request: URLRequest, response: HTTPURLResponse?, error: Error?, started: Date) {
-        guard let url = request.url else { return }
-        if let error = error as? URLError, error.code == .cancelled { return }
-        let status = response?.statusCode ?? 0
-        guard error != nil || !(200..<400).contains(status) else { return }
-        let milliseconds = Int(Date().timeIntervalSince(started) * 1000)
-        let what = "\(request.httpMethod ?? "GET") \(url.host() ?? "")\(url.path())"
-        let outcome = error.map { "failed: \($0.localizedDescription)" } ?? "answered \(status)"
-        AppLog.error(.network, "\(what) \(outcome) in \(milliseconds) ms")
     }
 
     override func stopLoading() {

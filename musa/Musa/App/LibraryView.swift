@@ -61,13 +61,22 @@ struct LibraryView: View {
         }
         .rootTitle("Library")
         .task {
-            guard playlists.items.isEmpty else { return }
+            guard playlists.items.isEmpty || playlists.isFromCache else { return }
             if let cached = DiskCache.load([Playlist].self, key: Self.cacheKey) {
                 playlists.show(cached: cached)
             }
             await reload()
         }
-        .refreshable { await reload() }
+        .onChange(of: library.savedPlaylistIDs.count) { old, new in
+            // Not when the ids first load at launch.
+            if old > 0, new > old { Task { await reload() } }
+        }
+        .refreshable {
+            // Also finds playlists saved in another Tidal app.
+            async let lists: Void = library.refresh()
+            await reload()
+            await lists
+        }
     }
 
     /// Two shortcuts a row. An odd last one spans the row.
@@ -161,6 +170,8 @@ struct FavoriteAlbumsView: View {
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
                 Task {
                     if loader.items.isEmpty { await load() } else { await loader.loadMore(catalog) }
+                    // A search needs every page, and its rows don't load more.
+                    if loader.wantsAll { await loader.loadAll(catalog) }
                 }
             }
         }
@@ -238,7 +249,7 @@ struct FavoriteArtistsView: View {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         // An artist unfollowed on its page leaves the list at once.
         let shown = loader.items.enumerated().filter { entry in
-            (trimmed.isEmpty || entry.element.name.localizedCaseInsensitiveContains(trimmed))
+            (trimmed.isEmpty || entry.element.name.finds(trimmed))
                 && (!library.knowsFollowedArtists || library.isFollowing(entry.element.id))
         }
         MusaList {
@@ -253,6 +264,8 @@ struct FavoriteArtistsView: View {
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
                 Task {
                     if loader.items.isEmpty { await load() } else { await loader.loadMore(catalog) }
+                    // A search needs every page, and its rows don't load more.
+                    if loader.wantsAll { await loader.loadAll(catalog) }
                 }
             }
         }
@@ -334,7 +347,7 @@ struct PlaylistsView: View {
     var body: some View {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         let visible = loader.items.filter { playlist in
-            (trimmed.isEmpty || playlist.name.localizedCaseInsensitiveContains(trimmed))
+            (trimmed.isEmpty || playlist.name.finds(trimmed))
                 && (!library.knowsSavedItems || library.isSaved(playlistID: playlist.id))
         }
         let own = visible.filter { isOwn($0.id) }
@@ -359,7 +372,7 @@ struct PlaylistsView: View {
             }
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
                 Task {
-                    if loader.items.isEmpty { await load(force: true) } else { await loader.loadMore(catalog) }
+                    if loader.items.isEmpty { await load(force: true) } else { await loader.loadAll(catalog) }
                 }
             }
         }
@@ -398,11 +411,17 @@ struct PlaylistsView: View {
         .onChange(of: library.savedPlaylistIDs.count) { old, new in
             if new > old { Task { await load(force: true) } }
         }
-        .refreshable { await load(force: true) }
+        .refreshable {
+            // Also finds playlists saved in another Tidal app.
+            async let lists: Void = library.refresh()
+            await load(force: true)
+            await lists
+        }
     }
 
     private func isOwn(_ id: String) -> Bool {
-        ownIDs?.contains(id) ?? library.isOwn(id)
+        // A playlist made just now isn't in `ownIDs` yet.
+        library.isOwn(id) || ownIDs?.contains(id) == true
     }
 
     private func load(force: Bool = false) async {

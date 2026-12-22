@@ -9,6 +9,7 @@ struct StorageView: View {
     @State private var covers: Int64 = 0
     @State private var trackLists: Int64 = 0
     @State private var waitingPlays: Int64 = 0
+    @State private var clips: Int64 = 0
     @State private var confirmsClear = false
 
     var body: some View {
@@ -18,6 +19,7 @@ struct StorageView: View {
                     .init(name: "Downloads", bytes: downloads.totalBytes, color: .pink),
                     .init(name: "Covers", bytes: covers, color: .purple),
                     .init(name: "Track lists", bytes: trackLists, color: .blue),
+                    .init(name: "Lock screen clips", bytes: clips, color: .orange),
                     .init(name: "Plays waiting", bytes: waitingPlays, color: .green),
                 ])
                 .listRowInsets(EdgeInsets(top: 16, leading: 20, bottom: 16, trailing: 20))
@@ -33,6 +35,12 @@ struct StorageView: View {
             }
 
             Section {
+                row("Lock screen clips", clips, color: .orange)
+            } footer: {
+                Text("Their limit is in Settings, Lock screen. Clearing the cache doesn't touch them.")
+            }
+
+            Section {
                 row("Plays waiting to send", waitingPlays, color: .green, detail: "\(recorder.pendingCount)")
             } footer: {
                 Text("Plays stay on the phone until musa-stats has them. Clearing the cache doesn't touch them.")
@@ -42,7 +50,7 @@ struct StorageView: View {
                 NavigationLink {
                     DownloadsView()
                 } label: {
-                    row("Downloads", downloads.totalBytes, color: .pink, detail: "\(downloads.tracks.count) tracks")
+                    row("Downloads", downloads.totalBytes, color: .pink, detail: trackCount(downloads.tracks.count))
                 }
                 if !downloads.tracks.isEmpty {
                     Button("Remove all downloads", role: .destructive) { confirmsRemoveDownloads = true }
@@ -56,8 +64,8 @@ struct StorageView: View {
             }
         }
         .navigationTitle("Storage")
-        .task { measure() }
-        .refreshable { measure() }
+        .task { await measure() }
+        .refreshable { await measure() }
         .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveDownloads, titleVisibility: .visible) {
             Button("Remove \(format(downloads.totalBytes))", role: .destructive) { downloads.removeAll() }
         } message: {
@@ -83,18 +91,19 @@ struct StorageView: View {
         }
     }
 
-    private func measure() {
+    private func measure() async {
         covers = Int64(URLCache.shared.currentDiskUsage)
         trackLists = DiskCache.size(of: DiskCache.pagesFolder)
         let attributes = try? FileManager.default.attributesOfItem(atPath: PlayRecorder.fileURL.path)
         waitingPlays = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+        clips = Int64(await LockArtStore.shared.usage().bytes)
     }
 
     private func clear() {
         URLCache.shared.removeAllCachedResponses()
         DiskCache.clearPages()
         updates.forgetSaved()
-        measure()
+        Task { await measure() }
     }
 
     private func format(_ bytes: Int64) -> String {

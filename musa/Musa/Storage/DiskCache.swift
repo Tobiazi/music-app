@@ -1,4 +1,27 @@
 import Foundation
+import UIKit
+
+/// iOS can start Musa before the phone is first unlocked after a restart, as
+/// for a play command. Saved files are there then, but can't be opened. They
+/// must not count as missing, or the next save would overwrite them.
+enum LockedFile {
+    static func isLocked(_ url: URL) -> Bool {
+        FileManager.default.fileExists(atPath: url.path) && (try? FileHandle(forReadingFrom: url)) == nil
+    }
+
+    /// Runs `action` once, after the next unlock.
+    @MainActor
+    static func whenUnlocked(_ action: @escaping @MainActor () -> Void) {
+        Task { @MainActor in
+            let unlocks = NotificationCenter.default
+                .notifications(named: UIApplication.protectedDataDidBecomeAvailableNotification).map { _ in true }
+            for await _ in unlocks {
+                action()
+                return
+            }
+        }
+    }
+}
 
 /// Track lists and other Tidal answers kept as JSON files in the Caches
 /// folder, so pages open at once and work without a connection. iOS may

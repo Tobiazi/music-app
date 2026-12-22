@@ -145,7 +145,7 @@ private struct AccountCard: View {
                     Image(systemName: "person.fill").font(.title2)
                 }
             }
-            .foregroundStyle(.white)
+            .foregroundStyle(OnAccent())
             .frame(width: 56, height: 56)
             .background(.tint, in: Circle())
             VStack(alignment: .leading, spacing: 3) {
@@ -338,7 +338,7 @@ private struct StatsServerSettingsView: View {
             } header: {
                 Text("Token")
             } footer: {
-                Text("The token is in token.txt next to server.py on the macbook and has 43 characters. Musa needs it to send plays. Reading stats needs no token.")
+                Text("The token is in token.txt next to server.py on the server and has 43 characters. Musa needs it to send plays. Reading stats needs no token.")
             }
 
             Section {
@@ -398,7 +398,7 @@ private struct StatsServerSettingsView: View {
                     Text(resetResult).font(.footnote).foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Deletes every play on musa-stats and the plays waiting on this phone. The server saves a copy of its database in its backups folder first, so a reset can be undone on the macbook.")
+                Text("Deletes every play on musa-stats and the plays waiting on this phone. The server saves a copy of its database in its backups folder first, so a reset can be undone on the server.")
             }
         }
         .navigationTitle("Stats server")
@@ -412,6 +412,11 @@ private struct StatsServerSettingsView: View {
     }
 
     private func reset() async {
+        // An upload may have started while the question was open.
+        guard !recorder.isUploading else {
+            resetResult = "Plays are being sent. Try again in a moment."
+            return
+        }
         isResetting = true
         defer { isResetting = false }
         do {

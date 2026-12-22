@@ -140,6 +140,13 @@ enum VolumeLevelling: String, CaseIterable, Identifiable {
 }
 
 /// User settings, stored in UserDefaults.
+/// A saved theme, or nil for one this version can't read, so one of those
+/// doesn't hide the others.
+private struct ReadableTheme: Decodable {
+    let theme: MusaTheme?
+    init(from decoder: Decoder) throws { theme = try? MusaTheme(from: decoder) }
+}
+
 @MainActor
 @Observable
 final class AppSettings {
@@ -450,7 +457,7 @@ final class AppSettings {
         coverCorners = defaults.string(forKey: Keys.coverCorners).flatMap { CoverCorners(rawValue: $0) } ?? .standard
         trackRowSize = defaults.string(forKey: Keys.trackRowSize).flatMap { TrackRowSize(rawValue: $0) } ?? .standard
         savedThemes = defaults.data(forKey: Keys.savedThemes)
-            .flatMap { try? JSONDecoder().decode([MusaTheme].self, from: $0) } ?? []
+            .flatMap { try? JSONDecoder().decode([ReadableTheme].self, from: $0) }?.compactMap(\.theme) ?? []
         nowPlayingBackdrop = defaults.string(forKey: Keys.nowPlayingBackdrop).flatMap { NowPlayingBackdrop(rawValue: $0) } ?? .blur
         tintsScrubber = defaults.bool(forKey: Keys.tintsScrubber)
         showsTrackBadges = defaults.object(forKey: Keys.showsTrackBadges) as? Bool ?? true

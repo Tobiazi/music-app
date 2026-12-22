@@ -49,7 +49,14 @@ struct MusaApp: App {
             var tracks: [Track] = []
             var cursor: String?
             for _ in 0..<3 {
-                let page = try await catalog.playlistTracks(id: mix.id, cursor: cursor)
+                let page: Page<Track>
+                do {
+                    page = try await catalog.playlistTracks(id: mix.id, cursor: cursor)
+                } catch {
+                    // The pages that did load are enough to go on with.
+                    if tracks.isEmpty { throw error }
+                    break
+                }
                 tracks += page.items
                 guard let next = page.nextCursor else { break }
                 cursor = next

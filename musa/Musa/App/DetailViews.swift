@@ -77,7 +77,7 @@ struct DetailPage<Header: View, Rows: View>: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
-        .task(id: heroURL) {
+        .task(id: "\(settings.tintsFromArtwork) \(heroURL?.absoluteString ?? "")") {
             if settings.tintsFromArtwork { await colors.load(heroURL) }
         }
     }
@@ -106,7 +106,7 @@ struct DetailPage<Header: View, Rows: View>: View {
                         LinearGradient(colors: [.clear, .black.opacity(0.45)], startPoint: .top, endPoint: .bottom)
                         Image(systemName: name)
                             .font(.system(size: 96, weight: .semibold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(OnAccent())
                     }
                 }
             }
@@ -239,12 +239,23 @@ private struct CollectionDownloadStatus: View {
                     HStack(spacing: 6) {
                         ProgressRing(fraction: Double(progress.done) / Double(max(progress.total, 1)))
                             .frame(width: 13, height: 13)
-                        Text("Downloading \(progress.done) of \(progress.total)")
+                        Text(isRunning(collection) ? "Downloading \(progress.done) of \(progress.total)"
+                            : "\(progress.done) of \(progress.total) downloaded")
                     }
                 }
             }
             .font(.footnote.weight(.semibold))
             .foregroundStyle(.tint)
+        }
+    }
+
+    /// False after "Stop all", and for tracks Tidal won't send whole.
+    private func isRunning(_ collection: DownloadedCollection) -> Bool {
+        collection.trackIDs.contains {
+            switch downloads.status(of: $0) {
+            case .queued, .downloading: true
+            default: false
+            }
         }
     }
 }
@@ -291,6 +302,7 @@ struct AlbumView: View {
     @Environment(LibraryState.self) private var library
     @State private var album: Album?
     @State private var tracks: [Track] = []
+    @State private var hasLoaded = false
     @State private var isLoading = false
     @State private var error: String?
     @State private var similar: [Album] = []
@@ -395,13 +407,15 @@ struct AlbumView: View {
         .task {
             selection.context = context
             selection.allRows = { tracks.enumerated().map { (index: $0.offset, track: $0.element) } }
-            guard album == nil else { return }
-            if let cached = DiskCache.load(CachedAlbum.self, key: cacheKey) {
+            guard !hasLoaded else { return }
+            if album == nil, let cached = DiskCache.load(CachedAlbum.self, key: cacheKey) {
                 album = cached.album
                 tracks = cached.tracks
             }
             await load()
             await loadExtras()
+            // Leaving the page cancels the loading, so it runs again on return.
+            if !Task.isCancelled { hasLoaded = true }
         }
         .refreshable { await load() }
     }
@@ -411,7 +425,7 @@ struct AlbumView: View {
             CoverCard(
                 imageURL: album.cover?.url(width: 320),
                 title: album.title,
-                subtitle: showsArtist ? album.artistNames : [album.albumType == "ALBUM" ? nil : album.albumType?.capitalized, album.year].compactMap { $0 }.joined(separator: " · ")
+                subtitle: showsArtist ? album.artistNames : [album.albumType == "ALBUM" ? nil : album.typeName, album.year].compactMap { $0 }.joined(separator: " · ")
             )
         }
         .buttonStyle(.plain)
@@ -434,9 +448,9 @@ struct AlbumView: View {
 
     private func details(_ album: Album) -> String {
         var parts: [String] = []
-        if let type = album.albumType { parts.append(type.capitalized) }
+        if let type = album.typeName { parts.append(type) }
         if let year = album.year { parts.append(year) }
-        parts.append("\(album.numberOfItems) tracks")
+        parts.append(trackCount(album.numberOfItems))
         parts.append(formatTotal(album.duration))
         if album.mediaTags.contains("HIRES_LOSSLESS") {
             parts.append("Hi-res")
@@ -494,7 +508,7 @@ private struct ReleaseInfo: View {
             if let released {
                 Text("Released \(released)")
             }
-            Text("\(album.numberOfItems) tracks, \(formatTotal(album.duration))")
+            Text("\(trackCount(album.numberOfItems)), \(formatTotal(album.duration))")
             if let copyright = album.copyright {
                 Text(copyright)
             }
@@ -524,6 +538,7 @@ struct ArtistView: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppSettings.self) private var settings
     @State private var artist: Artist?
+    @State private var hasLoaded = false
     @State private var topTracks: [Track] = []
     @State private var extras: ArtistExtras?
     @State private var showsFullBiography = false
@@ -639,13 +654,15 @@ struct ArtistView: View {
             .padding(20)
         }
         .task {
-            if artist == nil {
-                if let cached = DiskCache.load(CachedArtist.self, key: "artist-\(summary.id)") {
+            if !hasLoaded {
+                if artist == nil, let cached = DiskCache.load(CachedArtist.self, key: "artist-\(summary.id)") {
                     artist = cached.artist
                     topTracks = cached.topTracks
                     extras = cached.extras
                 }
                 await load()
+                // Leaving the page cancels the loading, so it runs again on return.
+                if !Task.isCancelled { hasLoaded = true }
             }
             // Albums and singles come mixed, so every page loads before the
             // two rows can be sorted by date.
@@ -731,7 +748,7 @@ struct ArtistView: View {
 
     /// The year, and for singles and EPs also the kind.
     private func albumSubtitle(_ album: Album) -> String {
-        let kind = album.albumType.flatMap { $0 == "ALBUM" ? nil : ($0 == "EP" ? "EP" : $0.capitalized) }
+        let kind = album.albumType == "ALBUM" ? nil : album.typeName
         return [kind, album.year].compactMap { $0 }.joined(separator: " · ")
     }
 
@@ -778,6 +795,7 @@ struct PlaylistView: View {
     @Environment(LibraryState.self) private var library
     @Environment(AppNavigation.self) private var navigation
     @Environment(DownloadStore.self) private var downloads
+    @Environment(NetworkMonitor.self) private var network
     @Environment(\.dismiss) private var dismiss
     @State private var playlist: Playlist?
     /// True once the tracks on screen are known to match Tidal, not an
@@ -826,7 +844,7 @@ struct PlaylistView: View {
                     .lineLimit(3)
             }
             if shown.numberOfItems > 0 {
-                Label("\(shown.numberOfItems) tracks · \(formatTotal(shown.duration))", systemImage: "globe")
+                Label("\(trackCount(shown.numberOfItems)) · \(formatTotal(shown.duration))", systemImage: "globe")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -842,7 +860,7 @@ struct PlaylistView: View {
                 Task { await playAll(shuffle: true) }
             } menuItems: {
                 QueueMenuItems(context: context) {
-                    await loader.loadAll(catalog)
+                    await loadEverything()
                     return loader.items
                 }
                 Button {
@@ -853,7 +871,7 @@ struct PlaylistView: View {
                 }
                 Button {
                     Task {
-                        await loader.loadAll(catalog)
+                        await loadEverything()
                         navigation.addToPlaylist = AddToPlaylistRequest(tracks: loader.items, title: shown.name)
                     }
                 } label: {
@@ -884,7 +902,7 @@ struct PlaylistView: View {
                 }
             }
             .padding(.top, 4)
-            if loader.items.count > 1 {
+            if loader.items.count > 1 || isNarrowed {
                 ListFilterBar(query: $query) {
                     Picker("Sort by", selection: $order) {
                         ForEach(TrackOrder.allCases) { Text($0.title).tag($0) }
@@ -899,6 +917,15 @@ struct PlaylistView: View {
                 Task { await remove(track, at: index) }
             } : nil) { index in
                 player.play(shownRows.map(\.track), context: context, startAt: index)
+                let count = loader.items.count
+                // Offline, `play` may have refused the row and kept the old queue.
+                guard !isNarrowed, !loader.isComplete, let started = player.current,
+                      started.track.id == shownRows[index].track.id else { return }
+                Task {
+                    await loader.loadAll(catalog)
+                    guard loader.items.count > count else { return }
+                    player.append(Array(loader.items[count...]), context: context, after: started.id)
+                }
             }
             if isNarrowed, shownRows.isEmpty, !loader.isLoading {
                 Text("No tracks match \"\(query)\".")
@@ -911,6 +938,10 @@ struct PlaylistView: View {
             .padding(20)
         }
         .trackSelection(selection)
+        // The checkmarks are kept by row. Later pages only add rows.
+        .onChange(of: loader.items.map(\.id)) { old, new in
+            if selection.isActive, !new.starts(with: old) { selection.end() }
+        }
         .task {
             selection.allRows = { rows }
             selection.removeFromPlaylist = isOwn ? { picked in await remove(picked) } : nil
@@ -945,13 +976,15 @@ struct PlaylistView: View {
     /// Shows the saved track list at once. Tidal's lastModifiedAt tells
     /// whether the playlist changed since; only then do the tracks load again.
     private func loadWithCache() async {
-        guard loader.items.isEmpty else { return }
+        guard loader.items.isEmpty || (loader.isFromCache && !tracksAreCurrent) else { return }
         let cached = DiskCache.load(CachedPlaylist.self, key: cacheKey)
         if let cached {
             loader.show(cached: cached.tracks)
             if playlist == nil { playlist = cached.playlist }
         }
         let fresh = try? await catalog.playlist(id: summary.id)
+        // Play loaded the real list meanwhile.
+        guard loader.items.isEmpty || loader.isFromCache else { return }
         if let fresh { playlist = fresh }
         if let cached, cached.isComplete, let fresh,
            fresh.lastModifiedAt != nil, fresh.lastModifiedAt == cached.playlist.lastModifiedAt {
@@ -969,19 +1002,37 @@ struct PlaylistView: View {
         // A saved list that Tidal hasn't confirmed is already on disk, and it
         // may be only the first pages.
         guard let playlist, !loader.items.isEmpty, !loader.isFromCache || tracksAreCurrent else { return }
-        DiskCache.save(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: loader.isComplete), key: cacheKey)
+        // A different count means the playlist changed elsewhere. One with
+        // tracks that Tidal doesn't send never matches, and its tracks load
+        // again at each visit.
+        let isWhole = loader.isComplete && loader.items.count == playlist.numberOfItems
+        DiskCache.save(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: isWhole), key: cacheKey)
         // A downloaded playlist follows changes made in Tidal.
-        if tracksAreCurrent, loader.isComplete, let downloaded = downloads.collection(.playlist, id: summary.id),
-           downloaded.trackIDs != loader.items.filter(\.isStreamable).map(\.id) {
-            downloads.download(.playlist, id: summary.id, name: playlist.name, cover: playlist.cover, tracks: loader.items)
+        if tracksAreCurrent, loader.isComplete, let downloaded = downloads.collection(.playlist, id: summary.id) {
+            let removed = Set(downloaded.removedIDs ?? [])
+            let wanted = loader.items.filter { !removed.contains($0.id) }
+            if downloaded.trackIDs != wanted.filter(\.isStreamable).map(\.id) {
+                downloads.download(
+                    .playlist, id: summary.id, name: playlist.name, cover: playlist.cover, tracks: wanted, keepsRemoved: true
+                )
+            }
         }
     }
 
     private func reload() async {
+        // Before the tracks: a change made in between then loads them again next time.
+        let fresh = try? await catalog.playlist(id: summary.id)
         await loader.reload(catalog)
         tracksAreCurrent = loader.error == nil && !loader.isFromCache
-        if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
+        guard tracksAreCurrent else { return }
+        if let fresh { playlist = fresh }
         saveCache()
+    }
+
+    /// Every track. A saved list may be only its first pages.
+    private func loadEverything() async {
+        if loader.isFromCache, !tracksAreCurrent, network.kind != .offline { await reload() }
+        await loader.loadAll(catalog)
     }
 
     /// Removes one row from the playlist in Tidal, then from the page.
@@ -1013,7 +1064,7 @@ struct PlaylistView: View {
     private func playlistItem(for track: Track, at index: Int) async throws -> PlaylistItem? {
         var items: [PlaylistItem] = []
         var cursor: String?
-        for _ in 0..<100 {
+        for _ in 0..<1000 {
             let page = try await catalog.playlistItems(id: summary.id, cursor: cursor)
             items += page.items
             if items.indices.contains(index), items[index].track.id == track.id { return items[index] }
@@ -1035,7 +1086,10 @@ struct PlaylistView: View {
     }
 
     private func playAll(shuffle: Bool) async {
-        await loader.loadAll(catalog)
+        let queueStart = player.queue.entries.first?.id
+        await loadEverything()
+        // Something else started while the pages loaded.
+        guard player.queue.entries.first?.id == queueStart else { return }
         let tracks = isNarrowed ? rows.map(\.track) : loader.items
         player.play(tracks, context: context, startAt: shuffle ? nil : 0, shuffle: shuffle)
     }
@@ -1046,7 +1100,7 @@ struct PlaylistView: View {
         do {
             var items: [PlaylistItem] = []
             var cursor: String?
-            for _ in 0..<100 {
+            for _ in 0..<1000 {
                 let page = try await catalog.playlistItems(id: summary.id, cursor: cursor)
                 items += page.items
                 guard let next = page.nextCursor else { break }
@@ -1072,7 +1126,7 @@ struct PlaylistView: View {
             for start in stride(from: 0, to: chosen.count, by: 20) {
                 try await catalog.removeItems(Array(chosen[start..<min(start + 20, chosen.count)]), fromPlaylist: summary.id)
             }
-            navigation.showToast("Removed \(chosen.count) tracks from \(shown.name)")
+            navigation.showToast("Removed \(trackCount(chosen.count)) from \(shown.name)")
             let matches = picked.allSatisfy { loader.items.indices.contains($0.key) && loader.items[$0.key].id == $0.value.id }
             if matches, chosen.count == picked.count {
                 for index in picked.keys.sorted(by: >) { loader.remove(at: index) }
@@ -1147,8 +1201,8 @@ struct FavoriteTracksView: View {
                 Task { await playAll(shuffle: true) }
             } menuItems: {
                 QueueMenuItems(context: .favorites) {
-                    await loader.loadAll(catalog)
-                    return loader.items
+                    await loadEverything()
+                    return loader.items.filter(isStillLiked)
                 }
                 Button {
                     withAnimation(.snappy) { selection.begin() }
@@ -1157,15 +1211,15 @@ struct FavoriteTracksView: View {
                 }
                 Button {
                     Task {
-                        await loader.loadAll(catalog)
-                        navigation.addToPlaylist = AddToPlaylistRequest(tracks: loader.items, title: "Liked tracks")
+                        await loadEverything()
+                        navigation.addToPlaylist = AddToPlaylistRequest(tracks: loader.items.filter(isStillLiked), title: "Liked tracks")
                     }
                 } label: {
                     Label("Add to playlist", systemImage: "text.badge.plus")
                 }
                 CollectionDownloadItems(kind: .liked, id: Self.downloadID, name: "Liked tracks", cover: nil) {
                     // A saved list may be only its first pages.
-                    if loader.isFromCache { await loader.reload(catalog) }
+                    await loader.reloadIfSaved(catalog)
                     await loader.loadAll(catalog)
                     return loader.isComplete && !loader.isFromCache ? loader.items.filter(isStillLiked) : nil
                 }
@@ -1180,6 +1234,15 @@ struct FavoriteTracksView: View {
                 if !isSearching { loader.loadMoreIfNeeded(at: index, catalog) }
             }) { index in
                 player.play(shownRows.map(\.track), context: .favorites, startAt: index)
+                let count = loader.items.count
+                // Offline, `play` may have refused the row and kept the old queue.
+                guard !isSearching, !loader.isComplete, let started = player.current,
+                      started.track.id == shownRows[index].track.id else { return }
+                Task {
+                    await loader.loadAll(catalog)
+                    guard loader.items.count > count else { return }
+                    player.append(loader.items[count...].filter(isStillLiked), context: .favorites, after: started.id)
+                }
             }
             if isSearching, shownRows.isEmpty, !loader.isLoading {
                 Text("No liked tracks match \"\(query)\".")
@@ -1194,6 +1257,18 @@ struct FavoriteTracksView: View {
             .padding(20)
         }
         .trackSelection(selection)
+        // The checkmarks are kept by row. Later pages only add rows.
+        .onChange(of: loader.items.map(\.id)) { old, new in
+            if selection.isActive, !new.starts(with: old) { selection.end() }
+        }
+        .onChange(of: library.likedIDs.count) { old, new in
+            // Liked elsewhere in Musa. Not when the ids first load at launch.
+            guard old > 0, new > old else { return }
+            Task {
+                await loader.reload(catalog)
+                saveCache()
+            }
+        }
         .task {
             selection.allRows = { rows }
             await loadWithCache()
@@ -1214,7 +1289,10 @@ struct FavoriteTracksView: View {
             if complete { saveCache() }
         }
         .refreshable {
+            // Also finds tracks liked in another Tidal app.
+            async let lists: Void = library.refresh()
             await loader.reload(catalog)
+            await lists
             saveCache()
         }
     }
@@ -1237,15 +1315,28 @@ struct FavoriteTracksView: View {
         DiskCache.save(loader.items, key: cacheKey)
         savedCount = loader.items.count
         // Downloaded liked tracks follow likes and unlikes.
-        let liked = loader.items.filter(isStillLiked)
-        if loader.isComplete, let downloaded = downloads.collection(.liked, id: Self.downloadID),
-           Set(downloaded.trackIDs) != Set(liked.filter(\.isStreamable).map(\.id)) {
-            downloads.download(.liked, id: Self.downloadID, name: "Liked tracks", cover: nil, tracks: liked)
+        if loader.isComplete, let downloaded = downloads.collection(.liked, id: Self.downloadID) {
+            let removed = Set(downloaded.removedIDs ?? [])
+            let wanted = loader.items.filter { isStillLiked($0) && !removed.contains($0.id) }
+            if Set(downloaded.trackIDs) != Set(wanted.filter(\.isStreamable).map(\.id)) {
+                downloads.download(
+                    .liked, id: Self.downloadID, name: "Liked tracks", cover: nil, tracks: wanted, keepsRemoved: true
+                )
+            }
         }
     }
 
-    private func playAll(shuffle: Bool) async {
+    /// Every track. A saved list may be only its first pages.
+    private func loadEverything() async {
+        if network.kind != .offline { await loader.reloadIfSaved(catalog) }
         await loader.loadAll(catalog)
+    }
+
+    private func playAll(shuffle: Bool) async {
+        let queueStart = player.queue.entries.first?.id
+        await loadEverything()
+        // Something else started while the pages loaded.
+        guard player.queue.entries.first?.id == queueStart else { return }
         player.play(rows.map(\.track), context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
     }
 }

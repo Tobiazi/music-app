@@ -32,6 +32,8 @@ struct NowPlayingView: View {
             )
         }
         .environment(\.colorScheme, .dark)
+        // The main view's own messages are behind this sheet.
+        .overlay(alignment: .top) { ToastView() }
         .sheet(isPresented: $showsQueue) {
             QueueView()
                 .presentationDetents([.medium, .large])
@@ -289,8 +291,8 @@ private struct LyricsPanel: View {
                 )
             }
             .onChange(of: lyrics.currentIndex) { _, index in
-                guard let index else { return }
-                withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(index, anchor: .center) }
+                // Before the first line, such as when a song starts, back to the top.
+                withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(index ?? 0, anchor: .center) }
             }
             .onAppear {
                 if let index = lyrics.currentIndex { proxy.scrollTo(index, anchor: .center) }
@@ -388,7 +390,10 @@ private struct Scrubber: View {
     @Environment(MusaPlayer.self) private var player
     @Environment(AppSettings.self) private var settings
     @State private var dragStart: Double?
+    /// The queue entry the drag started on.
+    @State private var dragEntry: UUID?
     @State private var position: Double?
+    @GestureState private var isDragging = false
 
     var body: some View {
         let duration = max(player.duration, 1)
@@ -407,9 +412,18 @@ private struct Scrubber: View {
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
+                        .updating($isDragging) { _, dragging, _ in dragging = true }
                         .onChanged { value in
                             let start = dragStart ?? shown
-                            if dragStart == nil { dragStart = start }
+                            let entry = player.current?.id
+                            if dragStart == nil {
+                                dragStart = start
+                                dragEntry = entry
+                            } else if dragEntry != entry {
+                                // Another track plays now, so this drag no longer counts.
+                                position = nil
+                                return
+                            }
                             let delta = Double(value.translation.width / width) * duration
                             position = min(max(start + delta, 0), duration)
                         }
@@ -421,6 +435,11 @@ private struct Scrubber: View {
                             dragStart = nil
                         }
                 )
+                .onChange(of: player.current?.id) { _, _ in position = nil }
+                .onDragCancelled(isDragging, value: $dragStart) {
+                    position = nil
+                    dragStart = nil
+                }
                 .animation(.spring(response: 0.25, dampingFraction: 0.8), value: position == nil)
             }
             .frame(height: 30)
@@ -457,6 +476,7 @@ private struct Controls: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(player.shuffle ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                     .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(player.shuffle ? "Shuffle on" : "Shuffle off")
             Spacer()
@@ -466,6 +486,7 @@ private struct Controls: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 30))
                     .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Previous track")
             Spacer()
@@ -487,6 +508,7 @@ private struct Controls: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 30))
                     .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Next track")
             Spacer()
@@ -497,6 +519,7 @@ private struct Controls: View {
                     .font(.title3.weight(.semibold))
                     .foregroundStyle(player.repeatMode == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
                     .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel(repeatLabel(player.repeatMode))
         }

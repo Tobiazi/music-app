@@ -87,7 +87,7 @@ struct PlayQueue: Codable {
     mutating func addToQueue(_ tracks: [Track], context: PlayContext) {
         let new = tracks.map { QueueEntry(track: $0, context: context, isUserQueued: true) }
         var position = (currentIndex ?? -1) + 1
-        while position < entries.count, entries[position].isUserQueued { position += 1 }
+        if let last = entries.lastIndex(where: \.isUserQueued), last >= position { position = last + 1 }
         insert(new, at: position)
     }
 
@@ -102,6 +102,23 @@ struct PlayQueue: Codable {
         unshuffled.append(contentsOf: new)
     }
 
+    /// Adds the rest of a list whose first part is in the queue. With shuffle
+    /// on, they mix with what is still to come from it. Tracks the user
+    /// queued stay first.
+    mutating func appendRest(_ tracks: [Track], context: PlayContext) {
+        guard !entries.isEmpty else { return }
+        let new = tracks.map { QueueEntry(track: $0, context: context) }
+        unshuffled.append(contentsOf: new)
+        guard shuffle else {
+            entries.append(contentsOf: new)
+            return
+        }
+        var start = (currentIndex ?? -1) + 1
+        if let last = entries.lastIndex(where: \.isUserQueued), last >= start { start = last + 1 }
+        let rest = (Array(entries[start...]) + new).shuffled()
+        entries.replaceSubrange(start..., with: rest)
+    }
+
     private mutating func insert(_ new: [QueueEntry], at position: Int) {
         if entries.isEmpty {
             entries = new
@@ -109,10 +126,11 @@ struct PlayQueue: Codable {
             currentIndex = new.isEmpty ? nil : 0
             return
         }
+        let before = position > 0 ? entries[position - 1].id : nil
         entries.insert(contentsOf: new, at: position)
         if shuffle {
-            // Keep them right after the current track when shuffle is turned off.
-            let anchor = current.flatMap { entry in unshuffled.firstIndex { $0.id == entry.id } } ?? (unshuffled.count - 1)
+            // Keep them after the same track when shuffle is turned off.
+            let anchor = unshuffled.firstIndex { $0.id == before } ?? (unshuffled.count - 1)
             unshuffled.insert(contentsOf: new, at: min(anchor + 1, unshuffled.count))
         } else {
             unshuffled = entries
@@ -125,6 +143,8 @@ struct PlayQueue: Codable {
     mutating func moveUpNext(fromOffsets source: IndexSet, toOffset destination: Int) {
         let base = (currentIndex ?? -1) + 1
         let next = upNext
+        // The list on screen can be a track behind when one has just ended.
+        let source = source.filteredIndexSet { next.indices.contains($0) }
         let moving = source.sorted().map { next[$0] }
         var reordered = next.enumerated().filter { !source.contains($0.offset) }.map(\.element)
         let insertAt = destination - source.filter { $0 < destination }.count
@@ -137,7 +157,7 @@ struct PlayQueue: Codable {
     mutating func removeUpNext(atOffsets offsets: IndexSet) {
         let base = (currentIndex ?? -1) + 1
         let next = upNext
-        let ids = Set(offsets.map { next[$0].id })
+        let ids = Set(offsets.filter { next.indices.contains($0) }.map { next[$0].id })
         entries.replaceSubrange(base..., with: next.filter { !ids.contains($0.id) })
         unshuffled.removeAll { ids.contains($0.id) }
     }

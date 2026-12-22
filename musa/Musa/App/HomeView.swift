@@ -15,7 +15,11 @@ struct HomeView: View {
     @State private var playlists: [Playlist] = []
     @State private var artists: [Artist] = []
     @State private var error: String?
-    @State private var hasLoaded = false
+    /// When Home last loaded. Nil until something came from Tidal.
+    @State private var loadedAt: Date?
+    @State private var isLoading = false
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(NetworkMonitor.self) private var network
 
     private let columns = [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)]
 
@@ -52,11 +56,16 @@ struct HomeView: View {
             }
         }
         .task {
-            if !hasLoaded {
-                showSaved()
-                await load()
-            }
-            await updates.refreshIfStale()
+            if loadedAt == nil { showSaved() }
+            await loadIfStale()
+        }
+        // The five tabs stay alive, so nothing else loads Home again while
+        // Musa stays open.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await loadIfStale() } }
+        }
+        .onChange(of: network.kind) { old, new in
+            if old == .offline, new != .offline { Task { await loadIfStale() } }
         }
         .refreshable { await load() }
     }
@@ -64,6 +73,8 @@ struct HomeView: View {
     /// One part of Home. Nothing while it's empty.
     @ViewBuilder private func content(of section: HomeSection) -> some View {
         switch section {
+        case .recent where gridItems.isEmpty:
+            EmptyView()
         case .recent:
             LazyVGrid(columns: columns, spacing: 10) {
                 ForEach(gridItems) { item in
@@ -192,7 +203,9 @@ struct HomeView: View {
         let loadedArtists = await likedArtists
 
         if let loadedDaily { dailyMixes = loadedDaily }
-        if loadedDiscovery != nil || loadedNewReleases != nil {
+        if let loadedDiscovery, let loadedNewReleases {
+            madeForYou = loadedDiscovery + loadedNewReleases
+        } else if madeForYou.isEmpty {
             madeForYou = (loadedDiscovery ?? []) + (loadedNewReleases ?? [])
         }
         if let loadedAlbums { albums = Array(loadedAlbums.items.prefix(12)) }
@@ -207,6 +220,17 @@ struct HomeView: View {
             error = "Couldn't load Home from Tidal. Check the connection and try again."
         }
         // A load cut short by opening a page runs again on return.
-        if !Task.isCancelled { hasLoaded = true }
+        if !Task.isCancelled, anyLoaded { loadedAt = Date() }
+    }
+
+    /// Loads Home when it's over an hour old, or never loaded.
+    private func loadIfStale() async {
+        // At launch the page and the opening app both ask.
+        if !isLoading, loadedAt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
+            isLoading = true
+            await load()
+            isLoading = false
+        }
+        await updates.refreshIfStale()
     }
 }

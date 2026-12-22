@@ -16,8 +16,10 @@ final class TrackDetailsStore {
     @ObservationIgnored private let downloads: DownloadStore
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    /// True while the saved details can't be read yet.
+    @ObservationIgnored private var waitsForUnlock = false
 
-    static let fileURL: URL = {
+    nonisolated static let fileURL: URL = {
         let folder = URL.applicationSupportDirectory.appending(path: "Musa", directoryHint: .isDirectory)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         return folder.appending(path: "track-details.json")
@@ -26,12 +28,17 @@ final class TrackDetailsStore {
     init(catalog: TidalCatalog, downloads: DownloadStore) {
         self.catalog = catalog
         self.downloads = downloads
-        if let data = try? Data(contentsOf: Self.fileURL) {
-            if let stored = try? JSONDecoder().decode([String: TrackDetails].self, from: data) {
-                details = stored
-            } else {
-                PlayRecorder.setAside(Self.fileURL)
-            }
+        load()
+        if waitsForUnlock { LockedFile.whenUnlocked { [weak self] in self?.load() } }
+    }
+
+    private func load() {
+        waitsForUnlock = LockedFile.isLocked(Self.fileURL)
+        guard !waitsForUnlock, let data = try? Data(contentsOf: Self.fileURL) else { return }
+        if let stored = try? JSONDecoder().decode([String: TrackDetails].self, from: data) {
+            details = stored.merging(details) { _, new in new }
+        } else {
+            PlayRecorder.setAside(Self.fileURL)
         }
     }
 
@@ -82,9 +89,15 @@ final class TrackDetailsStore {
         saveTask = Task {
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled else { return }
-            if let data = try? JSONEncoder().encode(details) {
-                try? data.write(to: Self.fileURL, options: .atomic)
-            }
+            if waitsForUnlock { load() }
+            guard !waitsForUnlock else { return }
+            let snapshot = details
+            // Off the main thread: every download's details are in the file.
+            await Task.detached(priority: .utility) {
+                if let data = try? JSONEncoder().encode(snapshot) {
+                    try? data.write(to: Self.fileURL, options: .atomic)
+                }
+            }.value
         }
     }
 }

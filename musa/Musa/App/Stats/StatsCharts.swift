@@ -128,7 +128,7 @@ struct StatContentView: View {
         case .carousel:
             RevealOnScroll(token: token, threshold: 0.3) { shown in EntryCarousel(entries: entries, shown: shown, onTap: onTap) }
         case .bars:
-            RevealOnScroll(token: token) { shown in HorizontalBars(entries: entries, shown: shown) }
+            RevealOnScroll(token: token, threshold: min(0.5, 5 / Double(max(entries.count, 1)))) { shown in HorizontalBars(entries: entries, shown: shown) }
         case .donut, .pie:
             RevealOnScroll(token: token) { shown in ShareDonut(entries: entries, hole: style == .donut, shown: shown) }
         case .line, .area:
@@ -363,6 +363,11 @@ private struct EntryLine: View {
             LineMark(x: .value("Item", entry.label), y: .value("Value", shown ? entry.value : 0))
                 .foregroundStyle(accent)
                 .interpolationMethod(.catmullRom)
+            // One point makes no line.
+            if entries.count == 1 {
+                PointMark(x: .value("Item", entry.label), y: .value("Value", shown ? entry.value : 0))
+                    .foregroundStyle(accent)
+            }
         }
         .chartYScale(domain: 0...peak)
         .chartXAxis {
@@ -461,6 +466,11 @@ private struct SeriesChart: View {
                     ForEach(line.points) { point in
                         mark(line.name, point)
                     }
+                    // One point makes no line.
+                    if style == .line || style == .area, line.points.count == 1, let only = line.points.first {
+                        PointMark(x: .value("Date", only.date, unit: bucket), y: .value("Value", shown ? only.value : 0))
+                            .foregroundStyle(by: .value("Series", line.name))
+                    }
                 }
             }
             .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names, accent: accent))
@@ -518,6 +528,8 @@ private struct SeriesChart: View {
                      stacking: stacks ? .standard : .unstacked)
                 .foregroundStyle(by: .value("Series", name))
                 .interpolationMethod(.catmullRom)
+                // Areas that overlap let the one behind show through.
+                .opacity(stacks || series.count < 2 ? 1 : 0.5)
         default:
             if stacks || series.count < 2 {
                 BarMark(x: .value("Date", point.date, unit: bucket), y: .value("Value", value))
@@ -549,6 +561,11 @@ private struct MixChart: View {
                 ForEach(columns) { column in
                     ForEach(column.parts) { part in
                         mark(column.date, part)
+                        // One point makes no line.
+                        if style == .line || style == .area, columns.count == 1 {
+                            PointMark(x: .value("Date", column.date, unit: bucket), y: .value("Share", shown ? part.share : 0))
+                                .foregroundStyle(by: .value("Genre", part.name))
+                        }
                     }
                 }
             }

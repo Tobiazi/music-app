@@ -316,6 +316,8 @@ final class TouchWatcher: UIGestureRecognizer, UIGestureRecognizerDelegate {
     /// The accessibility label of the touched view or the nearest view above
     /// it that has one. SwiftUI views often have none here.
     private static func label(of view: UIView?) -> String? {
+        // A field's label can be what's typed in it, such as a token.
+        if view is UITextField || view is UITextView { return nil }
         var current = view
         while let view = current {
             if let label = view.accessibilityLabel, !label.isEmpty { return label }

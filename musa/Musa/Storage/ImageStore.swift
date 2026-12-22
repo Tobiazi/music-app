@@ -118,7 +118,10 @@ struct RemoteImage<Placeholder: View>: View {
                 image = hit
                 return
             }
-            if let loaded = await ImageStore.shared.image(for: url) {
+            let loaded = await ImageStore.shared.image(for: url)
+            // The view may have moved on to another cover meanwhile.
+            guard !Task.isCancelled else { return }
+            if let loaded {
                 image = loaded
             } else if image != nil, ImageStore.shared.cached(url) == nil {
                 image = nil

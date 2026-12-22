@@ -21,6 +21,8 @@ final class LibraryState {
     /// When every list last loaded, so they load again after a while:
     /// items saved in another Tidal app show up then.
     @ObservationIgnored private var refreshedAt: Date?
+    /// When each refresh that is still running started.
+    @ObservationIgnored private var refreshStarts: [Date] = []
     private(set) var ownPlaylists: [Playlist] = []
     /// The Tidal profile and plan, for Settings. Nil until it loads.
     private(set) var account: TidalAccount?
@@ -36,6 +38,7 @@ final class LibraryState {
 
     func refresh() async {
         let started = Date()
+        refreshStarts.append(started)
         async let liked = try? catalog.likedTrackIDs()
         async let own = try? catalog.ownPlaylists()
         async let account = try? catalog.account()
@@ -58,10 +61,19 @@ final class LibraryState {
             likedIDs = kept(found, \.likedIDs, .like, since: started)
             knowsLikedTracks = true
         }
-        if let found = await own, ownPlaylistsChanged < started { ownPlaylists = found }
+        let foundOwn = await own
+        if ownPlaylistsChanged >= started {
+            // One was made or deleted meanwhile, so this list is out of date.
+            await refreshPlaylists()
+        } else if let foundOwn {
+            ownPlaylists = foundOwn
+        }
         if let found = await account { self.account = found }
-        changedAt = changedAt.filter { $0.value >= started || sending[$0.key] != nil }
-        if foundFollowed != nil, savedAlbums != nil, savedPlaylists != nil, foundLiked != nil {
+        if let index = refreshStarts.firstIndex(of: started) { refreshStarts.remove(at: index) }
+        // A slower refresh may still bring a list from before the change.
+        let oldest = min(started, refreshStarts.min() ?? started)
+        changedAt = changedAt.filter { $0.value >= oldest || sending[$0.key] != nil }
+        if foundOwn != nil, foundFollowed != nil, savedAlbums != nil, savedPlaylists != nil, foundLiked != nil {
             refreshedAt = Date()
         }
     }
@@ -204,6 +216,8 @@ final class LibraryState {
         if sending[key]?.id == mine {
             sending[key] = nil
             inTidal[key] = nil
+            // A list read while this was on its way may lack it.
+            changedAt[key] = Date()
         }
         return error
     }

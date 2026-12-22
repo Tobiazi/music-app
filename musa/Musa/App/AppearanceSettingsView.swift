@@ -105,11 +105,17 @@ struct AppearanceSettingsView: View {
         }
     }
 
+    /// The phone's own mode, for themes that follow it. The page's
+    /// `colorScheme` is Musa's, which a dark theme has changed.
+    private var phoneScheme: ColorScheme {
+        UIScreen.main.traitCollection.userInterfaceStyle == .dark ? .dark : .light
+    }
+
     private func themeButton(_ theme: MusaTheme, isSelected: Bool) -> some View {
         Button {
             withAnimation { settings.themeValues = theme.values }
         } label: {
-            ThemeCard(theme: theme, scheme: theme.values.mode.colorScheme ?? scheme, isSelected: isSelected)
+            ThemeCard(theme: theme, scheme: theme.values.mode.colorScheme ?? phoneScheme, isSelected: isSelected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(theme.name)

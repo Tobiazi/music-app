@@ -101,7 +101,8 @@ struct MusaPalette: Hashable, Sendable {
         let dark = min(brightness, 0.18)
         darkPage = RGBColor(base.adjusted(saturation: 0...0.70, brightness: dark...dark))
         darkCard = RGBColor(base.adjusted(saturation: 0...0.55, brightness: (dark + 0.09)...(dark + 0.09)))
-        lightPage = RGBColor(base.adjusted(saturation: 0...0.12, brightness: 0.95...1))
+        // Never white, or the white cards on it can't be told apart.
+        lightPage = RGBColor(base.adjusted(saturation: 0...0.12, brightness: 0.95...0.97))
         lightCard = RGBColor(base.adjusted(saturation: 0...0.04, brightness: 1...1))
     }
 

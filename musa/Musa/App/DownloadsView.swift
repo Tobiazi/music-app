@@ -22,9 +22,8 @@ struct DownloadsView: View {
                 Section("Downloading") {
                     if downloads.activeCount > 0 {
                         HStack(spacing: 10) {
-                            ProgressRing(fraction: overallProgress)
-                                .frame(width: 18, height: 18)
-                            Text("\(downloads.activeCount) tracks left")
+                            ProgressView()
+                            Text("\(trackCount(downloads.activeCount)) left")
                             Spacer()
                             Button("Stop all", role: .destructive) { downloads.cancelAll() }
                                 .buttonStyle(.borderless)
@@ -100,7 +99,7 @@ struct DownloadsView: View {
                         }
                     }
                 } header: {
-                    Text("\(downloaded.count) tracks · \(ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))")
+                    Text("\(trackCount(downloaded.count)) · \(ByteCountFormatter.string(fromByteCount: downloads.totalBytes, countStyle: .file))")
                 }
                 .musaRows()
             }
@@ -144,17 +143,6 @@ struct DownloadsView: View {
         }
     }
 
-    private var overallProgress: Double {
-        let running = downloads.active.values.compactMap { status -> Double? in
-            switch status {
-            case let .downloading(fraction): fraction
-            case .queued: 0
-            default: nil
-            }
-        }
-        guard !running.isEmpty else { return 0 }
-        return running.reduce(0, +) / Double(running.count)
-    }
 
     private func route(for collection: DownloadedCollection) -> Route {
         switch collection.kind {
@@ -172,12 +160,13 @@ struct DownloadsView: View {
 
     private func collectionRow(_ collection: DownloadedCollection) -> some View {
         let progress = downloads.progress(of: collection)
-        let bytes = collection.trackIDs.reduce(Int64(0)) { $0 + (downloads.tracks[$1]?.bytes ?? 0) }
+        // A track that is in the playlist twice has one file.
+        let bytes = Set(collection.trackIDs).reduce(Int64(0)) { $0 + (downloads.tracks[$1]?.bytes ?? 0) }
         return HStack(spacing: 12) {
             if collection.kind == .liked {
                 Image(systemName: "heart.fill")
                     .font(.title3)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(OnAccent())
                     .frame(width: 52, height: 52)
                     .background(.tint, in: RoundedRectangle(cornerRadius: corners.radius(size: 52)))
             } else {

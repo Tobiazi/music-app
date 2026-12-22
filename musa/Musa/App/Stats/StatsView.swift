@@ -26,7 +26,7 @@ final class StatsResults {
         var entry = entries[id] ?? Entry(result: nil, error: nil, key: key, version: 0)
         entry.error = message
         // Numbers for another period or setting would show under this one.
-        if entry.key != key { entry.result = nil }
+        if Self.numbers(entry.key) != Self.numbers(key) { entry.result = nil }
         entry.key = key
         entries[id] = entry
     }
@@ -117,7 +117,7 @@ struct StatsView: View {
                 }
 
                 ForEach(layout.widgets) { widget in
-                    WidgetCard(widget: widget, period: period, token: token, results: results, layout: layout) {
+                    WidgetCard(widget: widget, period: period, token: token, results: results, isUnreachable: connectionError != nil, layout: layout) {
                         editingWidget = widget
                     }
                 }
@@ -172,9 +172,17 @@ struct StatsView: View {
                 }
             }
             .presentationDetents([.height(280)])
+            .musaTheme()
+        }
+        // Numbers from another server are out of date at once.
+        .onChange(of: [connection.homeAddress, connection.remoteAddress]) { _, _ in lastRefresh = nil }
+        .onChange(of: recorder.lastUpload) { _, _ in
+            if navigation.tab == .stats { Task { await refreshDetached() } }
         }
         .onChange(of: network.pathChanges) { _, _ in
-            if connectionError != nil || isStale(after: 30) { Task { await refreshDetached() } }
+            if connectionError != nil || results.entries.values.contains(where: { $0.error != nil }) || isStale(after: 30) {
+                Task { await refreshDetached() }
+            }
         }
         .onChange(of: navigation.tab) { _, tab in
             if tab == .stats, connectionError != nil || isStale(after: 120) { Task { await refreshDetached() } }
@@ -211,6 +219,8 @@ struct StatsView: View {
 
     private func isStale(after seconds: TimeInterval) -> Bool {
         guard let lastRefresh else { return true }
+        if let sent = recorder.lastUpload, sent > lastRefresh { return true }
+        if let reset = recorder.lastReset, reset > lastRefresh { return true }
         return Date().timeIntervalSince(lastRefresh) > seconds
     }
 
@@ -283,6 +293,8 @@ struct WidgetCard: View {
     let period: StatsPeriod
     let token: Int
     let results: StatsResults
+    /// True when musa-stats didn't answer the page's last refresh.
+    var isUnreachable = false
     /// Nil in the editor's preview, which has no menu.
     var layout: StatsLayout?
     var onEdit: (() -> Void)?
@@ -310,7 +322,7 @@ struct WidgetCard: View {
                             .foregroundStyle(.tint)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
-                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .background(.tint.opacity(0.14), in: Capsule())
                             .lineLimit(1)
                     }
                 }
@@ -322,10 +334,14 @@ struct WidgetCard: View {
                 if let message = result.emptyMessage {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 } else {
-                    StatContentView(result: result, style: widget.style, token: entry?.version ?? 0, onTap: open)
+                    StatContentView(result: result, style: widget.style, token: entry?.version ?? 0, onTap: layout == nil ? { _ in } : open)
+                        // Numbers of the period before, until the new ones come.
+                        .opacity(entry?.key.hasSuffix("|\(shownPeriod.rawValue)|\(widget.dataKey)") == true ? 1 : 0.4)
                 }
             } else if let error = entry?.error {
                 Text("Couldn't load this: \(error)").font(.footnote).foregroundStyle(.secondary)
+            } else if token == 0, isUnreachable {
+                Text("No numbers yet. They load when musa-stats answers.").font(.footnote).foregroundStyle(.secondary)
             } else {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 90)
             }
@@ -367,7 +383,8 @@ struct WidgetCard: View {
         // Token 0 means the page hasn't reached musa-stats yet.
         guard token > 0 else { return }
         let key = loadKey
-        guard results.entries[widget.id]?.key != key else { return }
+        let known = results.entries[widget.id]
+        guard known?.key != key || known?.error != nil else { return }
         do {
             let result = try await StatsLoader(connection: connection).load(widget, period: shownPeriod)
             results.store(result, key: key, for: widget.id)
@@ -389,7 +406,10 @@ struct WidgetCard: View {
         switch entry.link {
         case let .track(id):
             Task {
-                guard let track = try? await catalog.track(id: id) else { return }
+                guard let track = try? await catalog.track(id: id) else {
+                    navigation.showToast("Couldn't load \(entry.label) from Tidal.")
+                    return
+                }
                 player.play([track], context: PlayContext(kind: .queue, id: nil, name: "Stats"), startAt: 0)
             }
         case let .artist(artist):
