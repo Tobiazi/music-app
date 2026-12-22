@@ -75,6 +75,20 @@ final class AppNavigation {
     /// Tabs whose first screen is showing. Swiping between tabs only works there,
     /// so it doesn't fight the back swipe or the rows' swipe actions.
     var visibleRoots: Set<AppTab> = []
+    /// Which copy of a tab's first screen appeared last. Tapping Settings
+    /// again builds its screen anew, and the new copy appears before the old
+    /// one disappears.
+    @ObservationIgnored private var rootCopies: [AppTab: UUID] = [:]
+
+    func rootAppeared(_ tab: AppTab, copy: UUID) {
+        rootCopies[tab] = copy
+        visibleRoots.insert(tab)
+    }
+
+    func rootDisappeared(_ tab: AppTab, copy: UUID) {
+        guard rootCopies[tab] == copy else { return }
+        visibleRoots.remove(tab)
+    }
     /// True while Search shows results, whose rows have their own swipe.
     var searchLocksPaging = false
     /// Goes up when Search should focus its field and bring up the keyboard.
@@ -199,11 +213,12 @@ extension View {
 private struct TabRootModifier: ViewModifier {
     let tab: AppTab
     @Environment(AppNavigation.self) private var navigation
+    @State private var copy = UUID()
 
     func body(content: Content) -> some View {
         content
-            .onAppear { navigation.visibleRoots.insert(tab) }
-            .onDisappear { navigation.visibleRoots.remove(tab) }
+            .onAppear { navigation.rootAppeared(tab, copy: copy) }
+            .onDisappear { navigation.rootDisappeared(tab, copy: copy) }
     }
 }
 

@@ -196,7 +196,7 @@ final class NavigationTests: XCTestCase {
         }
     }
 
-    /// Fails if the old stack's onDisappear runs after the new one's onAppear.
+    /// The old stack's onDisappear runs after the new one's onAppear.
     @MainActor
     func testReselectingSettingsKeepsItsFirstScreenVisible() async throws {
         let navigation = AppNavigation()
