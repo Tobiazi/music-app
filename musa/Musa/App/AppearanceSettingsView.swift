@@ -8,6 +8,9 @@ struct AppearanceSettingsView: View {
     @Environment(\.colorScheme) private var scheme
     @State private var savesTheme = false
     @State private var themeName = ""
+    /// The first theme in view. Kept here because the rows are made anew when
+    /// a page colour is turned on or off, which scrolled the themes back.
+    @State private var firstTheme: String?
 
     var body: some View {
         @Bindable var settings = settings
@@ -83,9 +86,11 @@ struct AppearanceSettingsView: View {
                             .accessibilityAction(named: "Delete theme") { settings.deleteTheme(id: theme.id) }
                     }
                 }
-                .padding(.horizontal, 16)
+                .scrollTargetLayout()
                 .padding(.vertical, 12)
             }
+            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .scrollPosition(id: $firstTheme, anchor: .leading)
             .listRowInsets(EdgeInsets())
             if current == nil {
                 Button("Save as a theme") {

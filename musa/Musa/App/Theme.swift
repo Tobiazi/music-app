@@ -162,18 +162,13 @@ private struct RowColorModifier: ViewModifier {
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        switch style {
-        case .card:
-            // Nil keeps the system's row background.
-            content.listRowBackground(palette?.card(scheme))
-        case .page:
-            // Without a palette the rows are left alone, since some of them
-            // set a clear background of their own.
-            if palette == nil {
-                content
-            } else {
-                content.listRowBackground(Color.clear)
-            }
+        // Two branches rather than a background that may be nil: rows already
+        // on the page lost their background when it went from nil to a colour
+        // while another page covered them. This way they are made anew.
+        if let palette {
+            content.listRowBackground(style == .card ? palette.card(scheme) : Color.clear)
+        } else {
+            content
         }
     }
 }
