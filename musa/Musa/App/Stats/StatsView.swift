@@ -30,6 +30,9 @@ final class StatsResults {
         entry.key = key
         entries[id] = entry
     }
+
+    /// The key without the refresh token: the period and the widget's data key.
+    private static func numbers(_ key: String) -> Substring { key.drop { $0 != "|" } }
 }
 
 // MARK: - Screen
