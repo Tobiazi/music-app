@@ -191,6 +191,7 @@ final class LibraryTests: XCTestCase {
     // MARK: - Pages
 
     /// Answers pages by cursor, and counts the requests.
+    @MainActor
     private final class Pages {
         var pages: [String?: Page<Int>] = [:]
         var requests: [String?] = []
