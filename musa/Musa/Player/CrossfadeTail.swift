@@ -74,5 +74,7 @@ final class CrossfadeTail {
         guard current.seconds.isFinite else { return }
         let wait = CMTimeMaximum(target - current, CMTime(value: 100, timescale: 1000))
         player.setRate(1, time: current + wait, atHostTime: now + wait)
+        // It stands still until then, which isn't out of step.
+        try? await Task.sleep(for: .seconds(wait.seconds))
     }
 }
