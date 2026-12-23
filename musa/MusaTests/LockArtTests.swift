@@ -465,6 +465,57 @@ final class LockArtTests: XCTestCase {
         try await check(still, width: 720, height: 960, seconds: 1)
     }
 
+    /// A line's still, its clip and the song's clip must have the same
+    /// background, or it changes when the lyrics start to move.
+    func testStillsAndClipsHaveTheSameBackground() async throws {
+        let colors: [UIColor] = [
+            UIColor(red: 0.72, green: 0.70, blue: 0.69, alpha: 1), .systemTeal, .systemPink,
+            UIColor(red: 0.1, green: 0.12, blue: 0.3, alpha: 1),
+        ]
+        var worst = 0
+        for (number, color) in colors.enumerated() {
+            let cover = LyricArtwork.image(size: CGSize(width: 64, height: 64)) { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+            }
+            let look = LyricArtwork.look(from: cover)
+            let timeline = LyricTimeline(
+                trackID: "1", lines: [.init(start: 0, text: "One"), .init(start: 5, text: "Two")], style: .record, duration: 6
+            )
+            let preview = LyricArtwork.preview(LyricArtwork.Scene(look: look, content: timeline.content(0), title: "T", artist: "A"))
+            let still = try await LockScreenArt.makeStillClip(
+                preview, options: LockScreenArt.standardOptions, at: folder.appendingPathComponent("still\(number)")
+            )
+            let moving = try await LyricTimeline.makeClip(
+                timeline, chunk: 0, look: look, title: "T", artist: "A", size: LockScreenArt.standardOptions.size,
+                at: folder.appendingPathComponent("moving\(number)")
+            )
+            let wanted = try corner(preview)
+            for url in [still, moving] {
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+                let frame = try await generator.image(at: CMTime(value: 1, timescale: 4)).image
+                let found = try corner(UIImage(cgImage: frame))
+                worst = max(worst, zip(wanted, found).map { abs($0 - $1) }.max() ?? 255)
+                XCTAssertTrue(zip(wanted, found).allSatisfy { abs($0 - $1) <= 4 }, "\(url.lastPathComponent): \(found), not \(wanted)")
+            }
+        }
+        print("Background differs by \(worst) at most")
+    }
+
+    /// Red, green and blue from 0 to 255 near the top left corner, which
+    /// is background only.
+    private func corner(_ image: UIImage) throws -> [Int] {
+        let cgImage = try XCTUnwrap(image.cgImage)
+        let part = try XCTUnwrap(cgImage.cropping(to: CGRect(x: 20, y: 20, width: 8, height: 8)))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        let context = try XCTUnwrap(CGContext(
+            data: &bytes, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.draw(part, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        return bytes.prefix(3).map { Int($0) }
+    }
+
     // MARK: - Still pictures
 
     func testStillTransitions() {

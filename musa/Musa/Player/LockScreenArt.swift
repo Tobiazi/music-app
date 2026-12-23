@@ -285,7 +285,9 @@ final class LockScreenArt {
     private var look: LyricArtwork.Look?
     private var lookFromCover = false
     private var lyric: LyricArtwork.Content?
-    private var shownID: String?
+    private var shownID: String? {
+        didSet { Self.latest.set(shownID) }
+    }
     private var lyricTask: Task<Void, Never>?
     private var lineEngine: LineEngine?
     private var timeline: LyricTimeline?
@@ -298,7 +300,18 @@ final class LockScreenArt {
     private var driftSince: Date?
     private var readyChunks: Set<String> = []
     private var aheadTask: Task<Void, Never>?
-    private var catchUpTask: Task<Void, Never>?
+    private var catchUpTask: Task<Void, Never>? {
+        didSet { if catchUpTask == nil { clipDueAt = nil } }
+    }
+    /// When the clip being cut is handed over.
+    private var clipDueAt: Date?
+    /// Seconds before a new clip in which no still is handed over. The lock
+    /// screen asks for a still's own clip up to a second later, and one that
+    /// came after the new clip would stay on top of it.
+    private static let quietBeforeClip = 1.5
+    private var clipIsNear: Bool {
+        clipDueAt.map { $0.timeIntervalSinceNow < Self.quietBeforeClip } ?? false
+    }
     /// After a failed or late catch-up, the next waits this long, doubling
     /// up to 30 s, rather than trying again five times a second.
     private var catchUpRetryAt: Date?
@@ -464,6 +477,10 @@ final class LockScreenArt {
         lyricTask = Task { [weak self] in
             let preview = await Task.detached(priority: .userInitiated) { LyricArtwork.preview(scene) }.value
             guard let self, !Task.isCancelled, self.lyric == content else { return }
+            if self.clipIsNear {
+                self.lyric = nil
+                return
+            }
             self.hand(id: id, preview: preview, trackID: track.id) { target in
                 try await Self.makeStillClip(preview, options: options, at: target)
             }
@@ -475,12 +492,26 @@ final class LockScreenArt {
         Task { await LockArtStore.shared.noteShown(id) }
         // With the lock screen hidden, iOS asks only once someone looks,
         // which says nothing about how long loading takes.
-        let artwork = Self.makeArtwork(id: id, preview: preview, timed: lockScreenShows) {
+        let artwork = Self.makeArtwork(id: id, preview: preview, timed: lockScreenShows, onLate: { [weak self] in
+            await self?.stillCameLate(id)
+        }) {
             await LockArtStore.shared.clip(id: id, make: make)
         }
         shownID = id
         player.setTallArtwork(artwork, trackID: trackID)
     }
+
+    /// A still handed over before the song's clip was asked for after it,
+    /// so it may cover that clip. A new clip is cut, once for each still.
+    private func stillCameLate(_ id: String) {
+        guard clipClock != nil, recutFor != id else { return }
+        recutFor = id
+        LockArtLog.note("A line's still came after the song's clip: cut again")
+        clipClock = nil
+        driftSince = nil
+    }
+
+    private var recutFor: String?
 
     // MARK: - Song timeline
 
@@ -566,6 +597,7 @@ final class LockScreenArt {
         if isPlaying, catchUpTask == nil { catchUp(timeline) }
         let showsLyrics = shownID.map { $0.hasPrefix("tl-") || $0.hasSuffix("-still") } ?? false
         if catchUpTask != nil, !showsLyrics { return }
+        if clipIsNear { return }
         let index = timeline.index(at: elapsed + timeline.lead)
         showLine(timeline.content(index))
     }
@@ -603,6 +635,7 @@ final class LockScreenArt {
         let wantedIDs = wanted.map { chunkID($0) }
         let look = self.look ?? .fallback
         let title = track.displayTitle, artist = track.artistNames
+        clipDueAt = Date().addingTimeInterval(catchUpLead)
         catchUpTask = Task { [weak self] in
             // A cancelled one was already let go, maybe for a newer one.
             defer { if let self, !Task.isCancelled, self.timeline?.key == timeline.key { self.catchUpTask = nil } }
@@ -1152,6 +1185,17 @@ final class LockScreenArt {
 
     // MARK: - Artwork objects
 
+    /// The id of the clip on show, for the lock screen's own queues.
+    nonisolated private static let latest = Latest()
+
+    final class Latest: @unchecked Sendable {
+        private let lock = NSLock()
+        private var id: String?
+
+        func set(_ id: String?) { lock.withLock { self.id = id } }
+        func isReplaced(_ id: String) -> Bool { lock.withLock { self.id != id } }
+    }
+
     /// The cover filling a 3:4 frame, shown while a clip loads.
     nonisolated private static func tallPreview(_ cover: UIImage) -> UIImage {
         let size = CGSize(width: 810, height: 1080)
@@ -1165,7 +1209,8 @@ final class LockScreenArt {
     /// on its own queues, and a closure made on the main actor would stop
     /// the app there.
     nonisolated private static func makeArtwork(
-        id: String, preview: UIImage?, timed: Bool = false, video: @escaping @Sendable () async -> URL?
+        id: String, preview: UIImage?, timed: Bool = false,
+        onLate: @escaping @Sendable () async -> Void = {}, video: @escaping @Sendable () async -> URL?
     ) -> MPMediaItemAnimatedArtwork {
         let still = UncheckedImage(image: preview)
         let handed = Date()
@@ -1179,7 +1224,14 @@ final class LockScreenArt {
             },
             videoAssetFileURLRequestHandler: { _ in
                 let asked = Date()
-                let url = await video()
+                let isStill = id.hasSuffix("-still")
+                let url = isStill && Self.latest.isReplaced(id) ? nil : await video()
+                // The clip of an older line would cover the one on show.
+                if isStill, Self.latest.isReplaced(id) {
+                    LockArtLog.note("Clip of \(short) asked \(Self.seconds(since: handed)) after hand-over, not given: it was replaced")
+                    await onLate()
+                    return nil
+                }
                 // Only clips that were ready count, not ones made when asked.
                 if timed, url != nil, Date().timeIntervalSince(asked) < 0.3 { Self.loadTimes.add(Date().timeIntervalSince(handed)) }
                 LockArtLog.note("Clip of \(short) asked \(Self.seconds(since: handed)) after hand-over, answered in \(Self.seconds(since: asked)): \(url.map { $0.pathExtension } ?? "none")")

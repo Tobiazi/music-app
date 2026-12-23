@@ -66,8 +66,10 @@ enum ClipWriter {
                 return (file, codec)
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("mp4"))
+                // Cancelled is no failure: the clip isn't wanted any more.
+                if error is CancellationError { throw error }
                 LockArtLog.note("H.264 failed (\(error))")
-                if !fallback || error is CancellationError { throw error }
+                if !fallback { throw error }
                 // Only a caller that falls back to Motion JPEG marks H.264 as
                 // refused. A lyric part that failed in the background made
                 // album covers Motion JPEG, which stands still.

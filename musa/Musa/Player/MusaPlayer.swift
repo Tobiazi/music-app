@@ -103,8 +103,7 @@ final class MusaPlayer {
 
     /// Crossfade: a second player plays the end of the old track while the
     /// queue player starts the next one. See `checkCrossfade(position:)`.
-    @ObservationIgnored private var tailPlayer: AVPlayer?
-    @ObservationIgnored private var tailItemID: ObjectIdentifier?
+    @ObservationIgnored private var tail: CrossfadeTail?
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
 
     init(auth: TidalAuth, settings: AppSettings, network: NetworkMonitor, downloads: DownloadStore) {
@@ -903,9 +902,9 @@ final class MusaPlayer {
     // MARK: - Crossfade
 
     /// Called twice a second. About 12 seconds before the fade, a second
-    /// player loads the end of the current track, muted. When the fade starts,
-    /// it takes over the old track at the same position and the queue player
-    /// moves on to the next track. Then the volumes cross.
+    /// player starts on the current track, muted, and gets in step with the
+    /// queue player. When the fade starts, the sound moves over to it and
+    /// the queue player goes on to the next track. Then the volumes cross.
     private func checkCrossfade(position: Double) {
         let length = Double(settings.crossfadeSeconds)
         guard fadeTask == nil else { return }
@@ -928,50 +927,44 @@ final class MusaPlayer {
             return
         }
         let remaining = duration - position
-        if tailItemID != session.itemID || remaining > length + 20 {
+        if tail?.item !== current.item || remaining > length + 20 {
             dropTail()
         }
-        if tailPlayer == nil, remaining <= length + 12, remaining > length {
-            let tail = AVPlayer(url: current.stream.url)
-            tail.volume = 0
-            tail.seek(to: CMTime(seconds: max(0, duration - length - 1), preferredTimescale: 600),
-                      toleranceBefore: .zero, toleranceAfter: .zero)
-            tailPlayer = tail
-            tailItemID = session.itemID
+        if tail == nil, remaining <= length + 12, remaining > length {
+            tail = CrossfadeTail(url: current.stream.url, following: current.item)
         }
-        if remaining <= length, let tail = tailPlayer, tailItemID == session.itemID {
-            startCrossfade(tail: tail, length: length)
+        // A little later when the two aren't in step yet.
+        if remaining <= length, let tail, tail.isInStep || remaining < length - min(1.5, length / 2) {
+            startCrossfade(tail: tail, length: min(length, max(remaining, 0.5)))
         }
     }
 
-    private func startCrossfade(tail: AVPlayer, length: Double) {
+    private func startCrossfade(tail: CrossfadeTail, length: Double) {
         let mainPlayer = player
+        // One that still loads or is far off would be heard as a jump. The
+        // next track then follows without a fade.
+        guard tail.isPlaying, abs(tail.offset) < 0.15 else {
+            cancelCrossfade()
+            return
+        }
+        tail.letGo()
         fadeTask = Task { [weak self] in
-            // Line the second player up with the queue player, a little ahead
-            // to cover the time the seek takes.
-            let old = mainPlayer.currentItem
-            let position = mainPlayer.currentTime().seconds
-            guard position.isFinite else {
-                self?.cancelCrossfade()
-                return
+            // The old track keeps its level; the new one fades up to its own.
+            guard let tailLevel = self?.levelVolume else { return }
+            // Both play the same sound now, so it moves over in a tenth of
+            // a second, without a gap.
+            for step in 1...5 {
+                let share = Float(step) / 5
+                tail.player.volume = tailLevel * share
+                mainPlayer.volume = tailLevel * (1 - share)
+                try? await Task.sleep(for: .milliseconds(20))
+                guard !Task.isCancelled else { return }
             }
-            // A tail item that is still loading can't seek yet.
-            guard tail.currentItem?.status == .readyToPlay else {
-                self?.cancelCrossfade()
-                return
-            }
-            let target = CMTime(seconds: position + 0.12, preferredTimescale: 600)
-            let lined = await tail.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
-            guard let self, !Task.isCancelled, self.tailPlayer === tail else { return }
-            guard lined, mainPlayer.currentItem === old, mainPlayer.items().count > 1 else {
+            guard let self, self.tail === tail else { return }
+            guard mainPlayer.currentItem === tail.item, mainPlayer.items().count > 1 else {
                 self.cancelCrossfade()
                 return
             }
-            // The old track keeps its level; the new one fades up to its own.
-            let tailLevel = self.levelVolume
-            tail.volume = tailLevel
-            tail.play()
-            mainPlayer.volume = 0
             // The queue player moves on as if the track had ended, so
             // currentItemChanged ends the old play and starts the next.
             mainPlayer.advanceToNextItem()
@@ -983,7 +976,7 @@ final class MusaPlayer {
                 let progress = Double(step) / Double(steps)
                 // Equal power curves keep the loudness even through the fade.
                 mainPlayer.volume = Float(sin(progress * .pi / 2)) * self.levelVolume
-                tail.volume = Float(cos(progress * .pi / 2)) * tailLevel
+                tail.player.volume = Float(cos(progress * .pi / 2)) * tailLevel
             }
             self.finishCrossfade()
         }
@@ -1004,11 +997,8 @@ final class MusaPlayer {
     }
 
     private func dropTail() {
-        guard let tail = tailPlayer else { return }
-        tail.pause()
-        tail.replaceCurrentItem(with: nil)
-        tailPlayer = nil
-        tailItemID = nil
+        tail?.stop()
+        tail = nil
     }
 
     private func timeControlStatusChanged() {
@@ -1018,6 +1008,8 @@ final class MusaPlayer {
         if !(status == .paused && isLoading) {
             isPlaying = status != .paused
         }
+        // Paused by iOS, such as when headphones are unplugged.
+        if status == .paused, fadeTask == nil { dropTail() }
         defer { updateNowPlaying() }
         guard let session, let item = player.currentItem, ObjectIdentifier(item) == session.itemID else { return }
         let position = currentPosition()

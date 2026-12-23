@@ -107,7 +107,10 @@ struct LyricTimeline: Equatable, Sendable {
         // Not the duration: the player's may differ a little from the
         // catalogue's, and clips made ahead from that should still be found.
         // v2: the accent colour as background. v3: smaller files.
-        var text = "v3|\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
+        // v4: covers without colour give a grey background. Raise it when
+        // the drawing or `LyricArtwork.accent` changes, or clips made
+        // before look different from the stills.
+        var text = "v4|\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"
         for line in lines { text += "|\(Int(line.start * 100)):\(line.text)" }
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in text.utf8 {

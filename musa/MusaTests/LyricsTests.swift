@@ -141,6 +141,23 @@ final class LyricsTests: XCTestCase {
         XCTAssertNotEqual(other.key, base.key)
     }
 
+    /// Clips made before the colours changed look different from the stills.
+    func testClipsFromOlderVersionsAreMadeAgain() {
+        XCTAssertNotEqual(timeline([1, 5], duration: 40).key, Self.oldKey(timeline([1, 5], duration: 40)))
+    }
+
+    /// The key as version 3 made it.
+    private static func oldKey(_ timeline: LyricTimeline) -> String {
+        var text = "v3|\(timeline.trackID)|\(timeline.style.rawValue)|\(timeline.textScale)|\(timeline.transition.rawValue)|\(timeline.transitionSeconds)"
+        for line in timeline.lines { text += "|\(Int(line.start * 100)):\(line.text)" }
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x100_0000_01b3
+        }
+        return String(hash, radix: 36)
+    }
+
     // MARK: - Live Activity
 
     func testTheLargestCoverThatFitsIsUsed() {
