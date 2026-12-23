@@ -107,7 +107,8 @@ struct LyricTimeline: Equatable, Sendable {
         // Not the duration: the player's may differ a little from the
         // catalogue's, and clips made ahead from that should still be found.
         // v2: the accent colour as background. v3: smaller files.
-        // v4: covers without colour give a grey background. Raise it when
+        // v4: covers without colour give a grey background, and clips are
+        // tagged as sRGB. Raise it when
         // the drawing or `LyricArtwork.accent` changes, or clips made
         // before look different from the stills.
         var text = "v4|\(trackID)|\(style.rawValue)|\(textScale)|\(transition.rawValue)|\(transitionSeconds)"

@@ -20,13 +20,6 @@ final class CrossfadeTests: XCTestCase {
         try? FileManager.default.removeItem(at: file)
     }
 
-    func testTheNudgeMakesUpForTheOffset() {
-        for offset in [-0.9, -0.1, -0.02, 0.02, 0.1, 0.9] {
-            let nudge = CrossfadeTail.nudge(for: offset)
-            XCTAssertEqual((Double(nudge.rate) - 1) * nudge.seconds, -offset, accuracy: 0.001)
-            XCTAssertTrue((0.749...1.251).contains(nudge.rate), "\(nudge.rate)")
-        }
-    }
 
     func testTheTailGetsInStepAndStaysMuted() async throws {
         let item = AVPlayerItem(url: file)
@@ -41,8 +34,13 @@ final class CrossfadeTests: XCTestCase {
             tail.stop()
             main.pause()
         }
-        for _ in 0..<150 where !tail.isInStep { try await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertTrue(tail.isInStep)
+        var offsets: [String] = []
+        for _ in 0..<150 where !tail.isInStep {
+            try await Task.sleep(for: .milliseconds(100))
+            offsets.append(tail.isPlaying ? String(format: "%.3f", tail.offset) : "off")
+        }
+        print("Tail offsets: \(offsets.joined(separator: " "))")
+        XCTAssertTrue(tail.isInStep, offsets.joined(separator: " "))
         XCTAssertTrue(tail.isPlaying)
         XCTAssertEqual(tail.offset, 0, accuracy: 0.05)
         XCTAssertEqual(tail.player.volume, 0)

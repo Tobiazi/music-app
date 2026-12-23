@@ -101,12 +101,24 @@ enum ClipWriter {
             AVVideoMaxKeyFrameIntervalKey: max(keyFrameInterval, 1),
             AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
         ]
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        var settings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: compression,
-        ])
+        ]
+        // Says that the frames are sRGB, as the still pictures are. Without
+        // it a clip is shown lighter than its still. iOS tags its own
+        // screen recordings the same way.
+        var tagged = settings
+        tagged[AVVideoColorPropertiesKey] = [
+            AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+            AVVideoTransferFunctionKey: kCVImageBufferTransferFunction_sRGB as String,
+            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+        ]
+        // Settings that can't be used raise an exception below.
+        if writer.canApply(outputSettings: tagged, forMediaType: .video) { settings = tagged }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = false
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
@@ -134,6 +146,8 @@ enum ClipWriter {
                 var buffer: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
                 guard let buffer else { throw Failure.failed("no pixel buffer") }
+                CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+                CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
                 guard drawInto(buffer, size: size, { draw(frame, $0) }) else { return false }
                 guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
                     throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
