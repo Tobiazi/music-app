@@ -1379,8 +1379,7 @@ final class MusaPlayer {
             .appending(path: "queue.json")
     }
 
-    private static let positionKey = "player.position"
-    private static let positionEntryKey = "player.positionEntry"
+    @ObservationIgnored private var savedPosition = SavedPosition()
 
     /// Writes run one after another, off the main thread.
     private static let queueWrites = DispatchQueue(label: "io.github.tobiazi.musa.queue", qos: .utility)
@@ -1419,13 +1418,11 @@ final class MusaPlayer {
 
     /// Keeps the position in the current track, for the next launch.
     func savePosition() {
-        let defaults = UserDefaults.standard
         guard let entry = queue.current else {
-            defaults.removeObject(forKey: Self.positionEntryKey)
+            savedPosition.clear()
             return
         }
-        defaults.set(session == nil ? resumePosition : currentPosition(), forKey: Self.positionKey)
-        defaults.set(entry.id.uuidString, forKey: Self.positionEntryKey)
+        savedPosition.save(session == nil ? resumePosition : currentPosition(), entry: entry.id)
         sendCheckpoint()
     }
 
@@ -1477,9 +1474,8 @@ final class MusaPlayer {
         isRestoringQueue = true
         queue = saved
         isRestoringQueue = false
-        let defaults = UserDefaults.standard
-        let position = defaults.string(forKey: Self.positionEntryKey) == entry.id.uuidString
-            ? defaults.double(forKey: Self.positionKey) : 0
+        savedPosition.moveOld()
+        let position = savedPosition.seconds(in: entry.id)
         // Within the last seconds, the track starts again from the beginning.
         let start = position < entry.track.duration - 5 ? max(position, 0) : 0
         duration = entry.track.duration
