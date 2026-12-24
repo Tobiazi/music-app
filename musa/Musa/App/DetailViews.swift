@@ -331,8 +331,9 @@ struct AlbumView: View {
         PlayContext(kind: .album, id: summary.id, name: album?.title ?? summary.title, cover: cover)
     }
 
-    private var volumes: [Int] {
-        Array(Set(tracks.map { $0.volumeNumber ?? 1 })).sorted()
+    /// The tracks of each disc, with their places in the album.
+    private var discs: [(key: Int, value: [(offset: Int, element: Track)])] {
+        Dictionary(grouping: tracks.enumerated()) { $0.element.volumeNumber ?? 1 }.sorted { $0.key < $1.key }
     }
 
     var body: some View {
@@ -381,17 +382,17 @@ struct AlbumView: View {
             }
             .padding(.top, 4)
         } rows: {
-            ForEach(volumes, id: \.self) { volume in
-                if volumes.count > 1 {
-                    Text("Disc \(volume)")
+            let discs = self.discs
+            ForEach(discs, id: \.key) { disc in
+                if discs.count > 1 {
+                    Text("Disc \(disc.key)")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 20)
                         .padding(.top, 16)
                         .padding(.bottom, 4)
                 }
-                let indexed = Array(tracks.enumerated()).filter { ($0.element.volumeNumber ?? 1) == volume }
-                ForEach(indexed, id: \.offset) { index, track in
+                ForEach(disc.value, id: \.offset) { index, track in
                     TrackRow(track: track, context: context, showsArtwork: false, selectionKey: index) {
                         player.play(tracks, context: context, startAt: index)
                     }

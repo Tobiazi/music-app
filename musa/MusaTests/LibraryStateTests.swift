@@ -325,4 +325,18 @@ final class LibraryStateTests: XCTestCase {
             XCTAssertTrue(navigation.libraryPath.isEmpty)
         }
     }
+
+    func testBrowseOfTheAccountBeforeLeaves() async {
+        let sections = [BrowseModule(id: "a", title: "Playlists we love", layout: "GRID", items: [], nextCursor: nil)]
+        await withNotedAccount(user) {
+            DiskCache.save(sections, key: "browse")
+            let browse = BrowseStore(early: BrowseStore.startLoading())
+            XCTAssertEqual(browse.modules, sections)
+            AccountData.loggedIn(user)
+            XCTAssertEqual(browse.modules, sections, "the same account logged in again")
+            AccountData.loggedIn(user + 1)
+            XCTAssertTrue(browse.modules.isEmpty)
+            XCTAssertTrue(BrowseStore().modules.isEmpty)
+        }
+    }
 }

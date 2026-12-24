@@ -13,6 +13,11 @@ struct SearchView: View {
     /// The mixed list for `hitsQuery`.
     @State private var hits: [SearchHit] = []
     @State private var hitsQuery = ""
+    /// The lists of the last searches, so typing or tapping one again
+    /// doesn't ask Tidal.
+    @State private var answers = RecentAnswers<[SearchHit]>(limit: 30, maxAge: 600)
+    /// The text whose list Tidal is being asked for.
+    @State private var requested: String?
     /// Longer lists of each kind, loaded when Search is pressed.
     @State private var results = SearchResults()
     @State private var resultsQuery = ""
@@ -364,7 +369,9 @@ struct SearchView: View {
         history.add(text)
         submittedQuery = text
         filter = .all
-        if error != nil { Task { await loadHits(text, debounce: false) } }
+        // Doesn't wait for the pause after typing, or for the request that
+        // typing has started already.
+        Task { await loadHits(text, debounce: false) }
         Task { await loadResults(text) }
     }
 
@@ -376,14 +383,20 @@ struct SearchView: View {
             isSearching = false
             return
         }
+        if showAnswer(for: text) { return }
         if debounce, text != submittedQuery {
             try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+            // Search may have been pressed during the pause.
+            guard !Task.isCancelled, !showAnswer(for: text) else { return }
         }
+        guard requested != text else { return }
+        requested = text
+        defer { if requested == text { requested = nil } }
         isSearching = true
         error = nil
         do {
             let found = try await catalog.searchTopHits(text)
+            answers.keep(found, for: text)
             // A Retry for text that has since changed mustn't replace newer hits.
             guard !Task.isCancelled, text == trimmedQuery else { return }
             hits = found
@@ -395,6 +408,18 @@ struct SearchView: View {
             }
         }
         if !Task.isCancelled, text == trimmedQuery { isSearching = false }
+    }
+
+    /// Shows the list kept from an earlier search for `text`. False when
+    /// there is none.
+    private func showAnswer(for text: String) -> Bool {
+        guard text == trimmedQuery, let found = answers.answer(for: text) else { return false }
+        hits = found
+        hitsQuery = text
+        error = nil
+        // A request for other text, cut short by typing, leaves it true.
+        isSearching = false
+        return true
     }
 
     private func loadResults(_ text: String) async {

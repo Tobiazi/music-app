@@ -10,10 +10,25 @@ final class BrowseStore {
     private(set) var error: String?
     @ObservationIgnored private var loadedAt: Date?
 
-    private static let cacheKey = "browse"
+    nonisolated private static let cacheKey = "browse"
 
-    init() {
-        modules = DiskCache.load([BrowseModule].self, key: Self.cacheKey) ?? []
+    /// Reads the saved sections on another thread, for `init` a moment later.
+    static func startLoading() -> EarlyLoad<[BrowseModule]> { EarlyLoad { BrowseStore.readSaved() } }
+
+    nonisolated private static func readSaved() -> [BrowseModule]? { DiskCache.load([BrowseModule].self, key: cacheKey) }
+
+    init(early: EarlyLoad<[BrowseModule]>? = nil) {
+        let saved: [BrowseModule]? = if let early { early.wait() } else { Self.readSaved() }
+        modules = saved ?? []
+        AccountData.onChange { [weak self] in self?.forget() }
+    }
+
+    /// Another account logged in, and the sections are made for each one.
+    private func forget() {
+        modules = []
+        loadedAt = nil
+        error = nil
+        isLoading = false
     }
 
     /// Loads again when the sections are older than an hour.
@@ -22,13 +37,15 @@ final class BrowseStore {
         await refresh(catalog)
     }
 
-    /// Set for the whole refresh, also when modules already show.
-    @ObservationIgnored private var isRefreshing = false
+    /// The account of the running refresh. Set for the whole refresh, also
+    /// when modules already show.
+    @ObservationIgnored private var refreshing: Int?
 
     func refresh(_ catalog: TidalCatalog) async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+        let account = DiskCache.account
+        guard refreshing != account else { return }
+        refreshing = account
+        defer { if refreshing == account { refreshing = nil } }
         isLoading = modules.isEmpty
         error = nil
         // On its own task, so opening a page doesn't cut it short.
@@ -37,10 +54,11 @@ final class BrowseStore {
             async let staffPicks = try? catalog.browse(.staffPicks)
             return await (forYou, staffPicks)
         }.value
+        guard DiskCache.account == account else { return }
         if let first, let second {
             modules = first + second
             loadedAt = Date()
-            DiskCache.save(modules, key: Self.cacheKey)
+            DiskCache.saveLater(modules, key: Self.cacheKey, account: account)
         } else if modules.isEmpty {
             // One page is better than none. The next visit loads both again.
             modules = (first ?? []) + (second ?? [])

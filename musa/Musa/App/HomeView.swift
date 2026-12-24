@@ -17,7 +17,8 @@ struct HomeView: View {
     @State private var error: String?
     /// When Home last loaded. Nil until something came from Tidal.
     @State private var loadedAt: Date?
-    @State private var isLoading = false
+    /// The load that is running.
+    @State private var running: Task<Void, Never>?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(NetworkMonitor.self) private var network
 
@@ -73,18 +74,19 @@ struct HomeView: View {
     /// One part of Home. Nothing while it's empty.
     @ViewBuilder private func content(of section: HomeSection) -> some View {
         switch section {
-        case .recent where gridItems.isEmpty:
-            EmptyView()
         case .recent:
-            LazyVGrid(columns: columns, spacing: 10) {
-                ForEach(gridItems) { item in
-                    NavigationLink(value: item.route) {
-                        HomeTile(imageURL: item.cover?.url(width: 160), title: item.name, isPlaying: isPlaying(item))
+            let items = gridItems
+            if !items.isEmpty {
+                LazyVGrid(columns: columns, spacing: 10) {
+                    ForEach(items) { item in
+                        NavigationLink(value: item.route) {
+                            HomeTile(imageURL: item.cover?.url(width: 160), title: item.name, isPlaying: isPlaying(item))
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 20)
             }
-            .padding(.horizontal, 20)
         case .mixes:
             if !dailyMixes.isEmpty {
                 Carousel(title: section.title) {
@@ -185,8 +187,21 @@ struct HomeView: View {
         artists = saved.artists
     }
 
-    /// Loads every section. A section that fails keeps what it showed.
+    /// Runs on its own task, so opening a page doesn't throw the answers
+    /// away. A second caller waits for the load that is running.
     private func load() async {
+        if let running { return await running.value }
+        let task = Task {
+            await loadSections()
+            running = nil
+        }
+        running = task
+        await task.value
+    }
+
+    /// Loads every section. A section that fails keeps what it showed.
+    private func loadSections() async {
+        let account = DiskCache.account
         error = nil
         async let daily = try? catalog.mixes(.daily)
         async let discovery = try? catalog.mixes(.discovery)
@@ -202,6 +217,9 @@ struct HomeView: View {
         let loadedPlaylists = await collection
         let loadedArtists = await likedArtists
 
+        // Another account logged in meanwhile.
+        guard DiskCache.account == account else { return }
+
         if let loadedDaily { dailyMixes = loadedDaily }
         if let loadedDiscovery, let loadedNewReleases {
             madeForYou = loadedDiscovery + loadedNewReleases
@@ -215,22 +233,18 @@ struct HomeView: View {
         let anyLoaded = loadedDaily != nil || loadedDiscovery != nil || loadedNewReleases != nil
             || loadedAlbums != nil || loadedPlaylists != nil || loadedArtists != nil
         if anyLoaded {
-            DiskCache.save(Saved(dailyMixes: dailyMixes, madeForYou: madeForYou, albums: albums, playlists: playlists, artists: artists), key: Self.cacheKey)
+            let saved = Saved(dailyMixes: dailyMixes, madeForYou: madeForYou, albums: albums, playlists: playlists, artists: artists)
+            DiskCache.saveLater(saved, key: Self.cacheKey, account: account)
         } else if dailyMixes.isEmpty, madeForYou.isEmpty, albums.isEmpty, playlists.isEmpty, artists.isEmpty {
             error = "Couldn't load Home from Tidal. Check the connection and try again."
         }
-        // A load cut short by opening a page runs again on return.
-        if !Task.isCancelled, anyLoaded { loadedAt = Date() }
+        if anyLoaded { loadedAt = Date() }
     }
 
     /// Loads Home when it's over an hour old, or never loaded.
     private func loadIfStale() async {
         // At launch the page and the opening app both ask.
-        if !isLoading, loadedAt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true {
-            isLoading = true
-            await load()
-            isLoading = false
-        }
+        if running == nil, loadedAt.map({ Date().timeIntervalSince($0) > 3600 }) ?? true { await load() }
         await updates.refreshIfStale()
     }
 }

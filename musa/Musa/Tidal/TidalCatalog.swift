@@ -91,8 +91,20 @@ final class TidalCatalog {
         return Page(items: artists, nextCursor: document.nextCursor)
     }
 
-    /// Every followed artist, for the Updates page.
+    /// The read of the followed artists that is running, and its account.
+    @ObservationIgnored private var followedRead: (user: Int?, task: Task<[ArtistRef], Error>)?
+
+    /// Every followed artist, for the Updates page and the library. Both ask
+    /// at launch, and the second one waits for the first one's answer.
     func allFollowedArtists() async throws -> [ArtistRef] {
+        if let followedRead, followedRead.user == userID { return try await followedRead.task.value }
+        let task = Task { try await readFollowedArtists() }
+        followedRead = (user: userID, task: task)
+        defer { if followedRead?.task == task { followedRead = nil } }
+        return try await task.value
+    }
+
+    private func readFollowedArtists() async throws -> [ArtistRef] {
         var artists: [ArtistRef] = []
         var cursor: String?
         for _ in 0..<200 {
@@ -499,6 +511,9 @@ final class TidalCatalog {
 
     /// Follows or unfollows an artist. Followed artists are the Artists list in Library.
     func setFollowing(_ following: Bool, artistID: String) async throws {
+        // A read from before the change doesn't have it.
+        followedRead = nil
+        defer { followedRead = nil }
         let token = try await auth.validAccessToken()
         try await TidalAPI.send(
             following ? "POST" : "DELETE",

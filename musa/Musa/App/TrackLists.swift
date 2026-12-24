@@ -5,6 +5,29 @@ import Foundation
 /// "1 track" or "12 tracks".
 func trackCount(_ count: Int) -> String { "\(count) \(count == 1 ? "track" : "tracks")" }
 
+/// The plays of one day.
+struct DayGroup<Play> {
+    let day: Date
+    var plays: [Play]
+}
+
+/// Groups plays that come in order of time by the day they were played.
+func groupedByDay<Play>(_ plays: [Play], calendar: Calendar = .current, date: (Play) -> Date) -> [DayGroup<Play>] {
+    var groups: [DayGroup<Play>] = []
+    var end = Date.distantPast
+    for play in plays {
+        let time = date(play)
+        if let start = groups.last?.day, time >= start, time < end {
+            groups[groups.count - 1].plays.append(play)
+        } else {
+            let day = calendar.dateInterval(of: .day, for: time)
+            end = day?.end ?? time
+            groups.append(DayGroup(day: day?.start ?? calendar.startOfDay(for: time), plays: [play]))
+        }
+    }
+    return groups
+}
+
 /// Text to find in a list, prepared once for all its rows. Case, accents and
 /// the kind of apostrophe don't matter.
 struct ListQuery: Equatable {

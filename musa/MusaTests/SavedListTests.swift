@@ -366,4 +366,59 @@ final class SavedListTests: XCTestCase {
         XCTAssertNil(listed.allItems)
         XCTAssertEqual([listed[0], listed[2]].allItems?.map(\.itemID), ["1", "3"])
     }
+
+    // MARK: - Small things that rows and pages ask for often
+
+    func testACoverIsTheSameFileAsBefore() {
+        for _ in 0..<2000 {
+            let files = (0..<Int.random(in: 0...6)).map { index in
+                ImageFile(width: [0, 80, 160, 320, 640, 1080].randomElement()!, url: URL(string: "https://example.com/\(index)")!)
+            }
+            for width in [0, 1, 160, 320, 1080, 2000] {
+                let sorted = files.sorted { $0.width < $1.width }
+                let before = (sorted.first { $0.width >= width } ?? sorted.last)?.url
+                XCTAssertEqual(Artwork(files: files).url(width: width), before, "\(files.map(\.width)) at \(width)")
+            }
+        }
+    }
+
+    /// Also over the days when the clocks change.
+    func testPlaysGroupByTheirDay() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Helsinki")!
+        var time = Date(timeIntervalSince1970: 1_793_000_000)
+        var plays: [Date] = []
+        for _ in 0..<2000 {
+            plays.append(time)
+            time -= Double([0, 60, 1800, 3600, 7200, 90_000].randomElement()!)
+        }
+        // On the border, and one out of order.
+        plays.append(calendar.startOfDay(for: time))
+        plays.append(calendar.startOfDay(for: time).addingTimeInterval(-1))
+        plays.append(plays[0])
+        var before: [(day: Date, plays: [Date])] = []
+        for play in plays {
+            let day = calendar.startOfDay(for: play)
+            if before.last?.day == day { before[before.count - 1].plays.append(play) } else { before.append((day, [play])) }
+        }
+        let groups = groupedByDay(plays, calendar: calendar) { $0 }
+        XCTAssertEqual(groups.map(\.day), before.map(\.day))
+        XCTAssertEqual(groups.map(\.plays), before.map(\.plays))
+        XCTAssertTrue(groupedByDay([Date](), date: { $0 }).isEmpty)
+    }
+
+    func testAnswersAreKeptForAWhile() {
+        let start = Date()
+        var answers = RecentAnswers<Int>(limit: 2, maxAge: 600)
+        XCTAssertNil(answers.answer(for: "a", at: start))
+        answers.keep(1, for: "a", at: start)
+        XCTAssertEqual(answers.answer(for: "a", at: start + 599), 1)
+        XCTAssertNil(answers.answer(for: "a", at: start + 600))
+        answers.keep(2, for: "b", at: start + 1)
+        answers.keep(3, for: "a", at: start + 2)
+        answers.keep(4, for: "c", at: start + 3)
+        XCTAssertNil(answers.answer(for: "b", at: start + 4), "the oldest one leaves")
+        XCTAssertEqual(answers.answer(for: "a", at: start + 4), 3)
+        XCTAssertEqual(answers.answer(for: "c", at: start + 4), 4)
+    }
 }
