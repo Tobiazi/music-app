@@ -164,6 +164,28 @@ final class LyricTimelinePainter {
         }
     }
 
+    /// The line whose plain frame the clip's canvas holds, or nil before the
+    /// first frame and after a frame of a change.
+    private var onCanvas: Int?
+
+    /// The next frame of a clip, on a canvas that still holds the last one
+    /// this drew. While a line stays, only the part that moves is drawn
+    /// again.
+    func drawNext(at time: Double, _ cg: CGContext) {
+        guard timeline.style != .gradient, !timeline.isChanging(at: time) else {
+            onCanvas = nil
+            draw(at: time, cg)
+            return
+        }
+        let shown = timeline.index(at: time + timeline.lead)
+        let line = prepared(shown), key = shown ?? -1
+        cg.saveGState()
+        if onCanvas == key { cg.clip(to: line.moving) }
+        LyricArtwork.drawFrame(line, time: time, cg)
+        cg.restoreGState()
+        onCanvas = key
+    }
+
     func image(at time: Double, size: CGSize? = nil) -> UIImage {
         let size = size ?? canvas.size
         return LyricArtwork.image(size: size) { context in
@@ -198,7 +220,8 @@ extension LyricTimeline {
         ) { frame, context in
             guard frame < times.count else { return false }
             let drawStarted = Date()
-            painter.draw(at: span.lowerBound + Double(times[frame]) / 600, context)
+            painter.drawNext(at: span.lowerBound + Double(times[frame]) / 600, context)
+
             drawing += Date().timeIntervalSince(drawStarted)
             return true
         }.url

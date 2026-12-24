@@ -217,7 +217,18 @@ enum LyricArtwork {
         /// The part that differs between two lines, for styles that draw
         /// the line into `back`.
         var lineRect: CGRect = .zero
+
+        /// The part that moves between two frames of the same line, on
+        /// whole pixels, or its edges would be blended twice.
+        var moving: CGRect {
+            switch scene.content.style {
+            case .gradient: canvas
+            case .record: spot.insetBy(dx: -2, dy: -2).integral.intersection(canvas)
+            case .neon: frontRect
+            }
+        }
     }
+
 
     /// The part of the canvas where text and objects go.
     struct Stage {

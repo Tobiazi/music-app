@@ -133,6 +133,30 @@ final class ClipPixelTests: XCTestCase {
         }
     }
 
+    /// The painter's frames in a row, each on the canvas that holds the one
+    /// before, against the same frame on an empty canvas.
+    func testFramesInARowAreWholeFrames() {
+        let look = look()
+        for style in LyricArtworkStyle.allCases {
+            let song = LyricTimeline(
+                trackID: "1", lines: [.init(start: 3, text: "One line"), .init(start: 3.4, text: "Another soon after"), .init(start: 9, text: "♪")],
+                style: style, transition: .push, transitionSeconds: 0.6, duration: 14
+            )
+            let row = LyricTimelinePainter(timeline: song, look: look, title: "T", artist: "A", size: size)
+            let alone = LyricTimelinePainter(timeline: song, look: look, title: "T", artist: "A", size: size)
+            let kept = Canvas(size)
+            for time in song.frameTimes(of: 0) {
+                autoreleasepool {
+                    let time = Double(time) / 600
+                    kept.draw { row.drawNext(at: time, $0) }
+                    let fresh = Canvas(size)
+                    fresh.draw { alone.draw(at: time, $0) }
+                    XCTAssertEqual(kept.difference(fresh), 0, "\(style.rawValue) at \(time) s")
+                }
+            }
+        }
+    }
+
     /// Clips are found again by this key. A change here makes every kept
     /// clip anew, so raise the version in `key` only when the pixels change.
     func testKeysStayTheSame() {
