@@ -38,7 +38,7 @@ struct LibraryView: View {
                             .padding(.horizontal, 20)
                             .padding(.bottom, 8)
                         // Without playlists deleted or removed here since they loaded.
-                        ForEach(playlists.items.filter { !library.knowsSavedItems || library.isSaved(playlistID: $0.id) }.prefix(12)) { playlist in
+                        ForEach(playlists.items.filter { !library.knowsSavedPlaylists || library.isSaved(playlistID: $0.id) }.prefix(12)) { playlist in
                             NavigationLink(value: Route.playlist(playlist)) {
                                 PlaylistRow(playlist: playlist)
                                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -67,13 +67,12 @@ struct LibraryView: View {
             }
             await reload()
         }
-        .onChange(of: library.savedPlaylistIDs.count) { old, new in
-            // Not when the ids first load at launch.
-            if old > 0, new > old { Task { await reload() } }
+        .onChange(of: library.additions[.playlist]) { _, _ in
+            Task { await reload() }
         }
         .refreshable {
             // Also finds playlists saved in another Tidal app.
-            async let lists: Void = library.refresh()
+            async let lists: Void = library.refresh(waitingFor: [.playlists, .ownPlaylists])
             await reload()
             await lists
         }
@@ -156,7 +155,7 @@ struct FavoriteAlbumsView: View {
     var body: some View {
         // An album removed on its page leaves the list at once.
         let shown = loader.items.enumerated().filter { entry in
-            entry.element.matches(query) && (!library.knowsSavedItems || library.isSaved(albumID: entry.element.id))
+            entry.element.matches(query) && (!library.knowsSavedAlbums || library.isSaved(albumID: entry.element.id))
         }
         MusaList {
             ForEach(shown, id: \.element.id) { index, album in
@@ -198,12 +197,12 @@ struct FavoriteAlbumsView: View {
             loader.wantsAll = !isEmpty
             if !isEmpty { Task { await loader.loadAll(catalog) } }
         }
-        .onChange(of: library.savedAlbumIDs.count) { old, new in
-            if new > old { Task { await loader.reload(catalog) } }
+        .onChange(of: library.additions[.album]) { _, _ in
+            Task { await loader.reload(catalog) }
         }
         .refreshable {
             // Also finds items saved in another Tidal app since launch.
-            async let lists: Void = library.refresh()
+            async let lists: Void = library.refresh(waitingFor: [.albums])
             await loader.reload(catalog)
             await lists
             save()
@@ -293,12 +292,12 @@ struct FavoriteArtistsView: View {
             if !isEmpty { Task { await loader.loadAll(catalog) } }
         }
         // A newly followed artist shows after a reload.
-        .onChange(of: library.followedArtistIDs.count) { old, new in
-            if new > old { Task { await loader.reload(catalog) } }
+        .onChange(of: library.additions[.follow]) { _, _ in
+            Task { await loader.reload(catalog) }
         }
         .refreshable {
             // Also finds items saved in another Tidal app since launch.
-            async let lists: Void = library.refresh()
+            async let lists: Void = library.refresh(waitingFor: [.followed])
             await loader.reload(catalog)
             await lists
             save()
@@ -348,7 +347,7 @@ struct PlaylistsView: View {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         let visible = loader.items.filter { playlist in
             (trimmed.isEmpty || playlist.name.finds(trimmed))
-                && (!library.knowsSavedItems || library.isSaved(playlistID: playlist.id))
+                && (!library.knowsSavedPlaylists || library.isSaved(playlistID: playlist.id))
         }
         let own = visible.filter { isOwn($0.id) }
         let saved = visible.filter { !isOwn($0.id) }
@@ -408,12 +407,12 @@ struct PlaylistsView: View {
             loader = Self.makeLoader(sort)
             Task { await load() }
         }
-        .onChange(of: library.savedPlaylistIDs.count) { old, new in
-            if new > old { Task { await load(force: true) } }
+        .onChange(of: library.additions[.playlist]) { _, _ in
+            Task { await load(force: true) }
         }
         .refreshable {
             // Also finds playlists saved in another Tidal app.
-            async let lists: Void = library.refresh()
+            async let lists: Void = library.refresh(waitingFor: [.playlists, .ownPlaylists])
             await load(force: true)
             await lists
         }

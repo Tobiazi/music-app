@@ -67,6 +67,7 @@ final class TidalAuth {
         }
         if let data = Keychain.load(account: Self.keychainAccount) {
             session = try? JSONDecoder().decode(TidalSession.self, from: data)
+            if let session { AccountData.remember(session.userId) }
         } else if Keychain.isLocked(account: Self.keychainAccount) {
             // Started before the first unlock, as for a play command after a
             // restart: the login is there, but readable only after unlocking.
@@ -77,6 +78,7 @@ final class TidalAuth {
                     guard let self else { return }
                     if self.session == nil, let data = Keychain.load(account: Self.keychainAccount) {
                         self.session = try? JSONDecoder().decode(TidalSession.self, from: data)
+                        if let session = self.session { AccountData.remember(session.userId) }
                     }
                     if let observer = self.unlockObserver { NotificationCenter.default.removeObserver(observer) }
                     self.unlockObserver = nil
@@ -216,6 +218,8 @@ final class TidalAuth {
             userId: info.userId,
             countryCode: info.countryCode
         )
+        // Before the session, so no page shows the account before this one.
+        if previousRefreshToken == nil { AccountData.loggedIn(info.userId) }
         session = newSession
         Keychain.save(try JSONEncoder().encode(newSession), account: Self.keychainAccount)
     }

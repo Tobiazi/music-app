@@ -1,98 +1,283 @@
 import Foundation
 import Observation
 
+/// What LibraryState reads and changes in Tidal. A protocol, so tests can
+/// answer in Tidal's place.
+@MainActor
+protocol LibrarySource: AnyObject {
+    /// Nil when nobody is logged in.
+    var userID: Int? { get }
+
+    func likedTrackIDs() async throws -> Set<String>
+    func savedAlbumIDs() async throws -> Set<String>
+    func savedPlaylistIDs() async throws -> Set<String>
+    func allFollowedArtists() async throws -> [ArtistRef]
+    func ownPlaylists() async throws -> [Playlist]
+    func account() async throws -> TidalAccount
+
+    func setLiked(_ liked: Bool, trackID: String) async throws
+    func setFollowing(_ following: Bool, artistID: String) async throws
+    func setSaved(_ saved: Bool, albumID: String) async throws
+    func setSaved(_ saved: Bool, playlistID: String) async throws
+    func createPlaylist(name: String, description: String?, isPublic: Bool) async throws -> Playlist
+    func deletePlaylist(id: String) async throws
+    func addTracks(_ trackIDs: [String], toPlaylist id: String) async throws
+}
+
+extension TidalCatalog: LibrarySource {}
+
 /// What Musa knows about the user's collection across screens: liked tracks,
 /// own playlists and the name for Home's greeting.
 @MainActor
 @Observable
 final class LibraryState {
+    /// The lists that load from Tidal, each on its own.
+    enum Part: CaseIterable {
+        case liked, ownPlaylists, account, followed, albums, playlists
+    }
+
     private(set) var likedIDs: Set<String> = []
     private(set) var followedArtistIDs: Set<String> = []
     private(set) var savedAlbumIDs: Set<String> = []
     /// Saved playlists, the user's own included.
     private(set) var savedPlaylistIDs: Set<String> = []
-    /// True once the saved albums and playlists have loaded, so lists don't
-    /// hide everything before then.
-    private(set) var knowsSavedItems = false
-    /// True once the followed artists have loaded.
-    private(set) var knowsFollowedArtists = false
-    /// True once the liked tracks' ids have loaded.
+    /// True once the ids have loaded from Tidal, so lists don't hide
+    /// everything before then. The ids saved on the phone don't count.
     private(set) var knowsLikedTracks = false
-    /// When every list last loaded, so they load again after a while:
-    /// items saved in another Tidal app show up then.
-    @ObservationIgnored private var refreshedAt: Date?
-    /// When each refresh that is still running started.
-    @ObservationIgnored private var refreshStarts: [Date] = []
+    private(set) var knowsFollowedArtists = false
+    private(set) var knowsSavedAlbums = false
+    private(set) var knowsSavedPlaylists = false
+    /// True once `ownPlaylists` has loaded.
+    private(set) var knowsOwnPlaylists = false
     private(set) var ownPlaylists: [Playlist] = []
     /// The Tidal profile and plan, for Settings. Nil until it loads.
     private(set) var account: TidalAccount?
 
+    /// Goes up when something new is in the collection and Tidal has it: added
+    /// here, or found by a refresh. The open lists load again then. Not when
+    /// the ids first load at launch.
+    private(set) var additions: [Kind: Int] = [:]
+
     /// The first name for Home's greeting, or the username.
     var displayName: String? { account?.firstName ?? account?.username }
 
-    @ObservationIgnored private let catalog: TidalCatalog
+    /// When each list last loaded, so they load again after a while: items
+    /// saved in another Tidal app show up then.
+    @ObservationIgnored private var loadedAt: [Part: Date] = [:]
+    /// When each refresh that is still running started.
+    @ObservationIgnored private var refreshStarts: [Date] = []
+    /// The refresh of every list under way, so the launch and the opening
+    /// app share one.
+    @ObservationIgnored private var running: (id: Int, task: Task<Void, Never>)?
+    @ObservationIgnored private var lastRefreshID = 0
+    /// Goes up when another account logs in. An answer for the account before
+    /// is dropped.
+    @ObservationIgnored private var generation = 0
+    /// The ids saved on the phone are read once per account.
+    @ObservationIgnored private var hasAskedForSavedIDs = false
+    @ObservationIgnored private var hasReadSavedIDs = false
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
 
-    init(catalog: TidalCatalog) {
+    @ObservationIgnored private let catalog: any LibrarySource
+
+    init(catalog: any LibrarySource) {
         self.catalog = catalog
+        AccountData.onChange { [weak self] in self?.forget() }
     }
 
+    // MARK: - Loading
+
+    /// Loads every list again.
     func refresh() async {
-        let started = Date()
-        refreshStarts.append(started)
-        async let liked = try? catalog.likedTrackIDs()
-        async let own = try? catalog.ownPlaylists()
-        async let account = try? catalog.account()
-        async let followed = try? catalog.allFollowedArtists()
-        async let albums = try? catalog.savedAlbumIDs()
-        async let playlists = try? catalog.savedPlaylistIDs()
-        // What changed here while the lists loaded stays as it is now.
-        let foundFollowed = await followed
-        if let found = foundFollowed {
-            followedArtistIDs = kept(Set(found.map(\.id)), \.followedArtistIDs, .follow, since: started)
-            knowsFollowedArtists = true
+        lastRefreshID += 1
+        let id = lastRefreshID
+        let task = Task {
+            await load(Set(Part.allCases))
+            // Cleared here, before anyone who waits for the task goes on.
+            if running?.id == id { running = nil }
         }
-        let savedAlbums = await albums
-        let savedPlaylists = await playlists
-        if let savedAlbums { savedAlbumIDs = kept(savedAlbums, \.savedAlbumIDs, .album, since: started) }
-        if let savedPlaylists { savedPlaylistIDs = kept(savedPlaylists, \.savedPlaylistIDs, .playlist, since: started) }
-        if savedAlbums != nil, savedPlaylists != nil { knowsSavedItems = true }
-        let foundLiked = await liked
-        if let found = foundLiked {
-            likedIDs = kept(found, \.likedIDs, .like, since: started)
-            knowsLikedTracks = true
-        }
-        let foundOwn = await own
-        if ownPlaylistsChanged >= started {
-            // One was made or deleted meanwhile, so this list is out of date.
-            await refreshPlaylists()
-        } else if let foundOwn {
-            ownPlaylists = foundOwn
-        }
-        if let found = await account { self.account = found }
-        if let index = refreshStarts.firstIndex(of: started) { refreshStarts.remove(at: index) }
-        // A slower refresh may still bring a list from before the change.
-        let oldest = min(started, refreshStarts.min() ?? started)
-        changedAt = changedAt.filter { $0.value >= oldest || sending[$0.key] != nil }
-        if foundOwn != nil, foundFollowed != nil, savedAlbums != nil, savedPlaylists != nil, foundLiked != nil {
-            refreshedAt = Date()
-        }
+        running = (id, task)
+        await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Loads every list again, for pulling a page down. Returns when `parts`,
+    /// which that page shows, are in. The other lists load on.
+    func refresh(waitingFor parts: Set<Part>) async {
+        Task { await load(Set(Part.allCases).subtracting(parts)) }
+        await load(parts)
     }
 
     /// Loads the lists again when they never fully loaded, as after a
     /// launch without a connection, or loaded over ten minutes ago.
     func refreshIfStale() async {
-        if let refreshedAt, Date().timeIntervalSince(refreshedAt) < 600 { return }
+        while let running { await running.task.value }
+        guard isStale else { return }
         await refresh()
     }
 
+    private var isStale: Bool {
+        // Settings loads the account by itself.
+        Part.allCases.contains { part in
+            part != .account && loadedAt[part].map { Date().timeIntervalSince($0) >= 600 } ?? true
+        }
+    }
+
+    /// Loads the lists side by side. Each one shows as soon as it's in, so a
+    /// slow one doesn't hold back the others.
+    private func load(_ parts: Set<Part>) async {
+        let started = Date(), generation = self.generation
+        refreshStarts.append(started)
+        // The first refresh also reads the ids saved on the phone.
+        let savedIDsUser = hasAskedForSavedIDs ? nil : catalog.userID
+        if savedIDsUser != nil { hasAskedForSavedIDs = true }
+        await withTaskGroup(of: Void.self) { group in
+            if let user = savedIDsUser {
+                group.addTask { @MainActor in await self.showSavedIDs(of: user, generation) }
+            }
+            for part in Part.allCases where parts.contains(part) {
+                group.addTask { @MainActor in await self.load(part, since: started, generation) }
+            }
+        }
+        guard generation == self.generation else { return }
+        if let index = refreshStarts.firstIndex(of: started) { refreshStarts.remove(at: index) }
+        // A slower refresh may still bring a list from before the change.
+        let oldest = min(started, refreshStarts.min() ?? started)
+        changedAt = changedAt.filter { $0.value >= oldest || sending[$0.key] != nil }
+        saveIDs(after: 0)
+    }
+
+    private func load(_ part: Part, since started: Date, _ generation: Int) async {
+        switch part {
+        case .liked:
+            guard let found = try? await catalog.likedTrackIDs(), generation == self.generation else { return }
+            show(found, in: \.likedIDs, .like, wasKnown: knowsLikedTracks, since: started)
+            knowsLikedTracks = true
+        case .followed:
+            guard let found = try? await catalog.allFollowedArtists(), generation == self.generation else { return }
+            show(Set(found.map(\.id)), in: \.followedArtistIDs, .follow, wasKnown: knowsFollowedArtists, since: started)
+            knowsFollowedArtists = true
+        case .albums:
+            guard let found = try? await catalog.savedAlbumIDs(), generation == self.generation else { return }
+            show(found, in: \.savedAlbumIDs, .album, wasKnown: knowsSavedAlbums, since: started)
+            knowsSavedAlbums = true
+        case .playlists:
+            guard let found = try? await catalog.savedPlaylistIDs(), generation == self.generation else { return }
+            show(found, in: \.savedPlaylistIDs, .playlist, wasKnown: knowsSavedPlaylists, since: started)
+            knowsSavedPlaylists = true
+        case .ownPlaylists:
+            let found = try? await catalog.ownPlaylists()
+            guard generation == self.generation else { return }
+            if ownPlaylistsChanged >= started {
+                // One was made or deleted meanwhile, so this list is out of date.
+                await refreshPlaylists()
+                guard generation == self.generation else { return }
+            } else if let found {
+                ownPlaylists = found
+                knowsOwnPlaylists = true
+            }
+            guard found != nil else { return }
+        case .account:
+            guard let found = try? await catalog.account(), generation == self.generation else { return }
+            account = found
+        }
+        loadedAt[part] = Date()
+    }
+
+    /// Puts a list from Tidal in place. What changed here while it loaded
+    /// stays as it is now.
+    private func show(
+        _ found: Set<String>, in set: ReferenceWritableKeyPath<LibraryState, Set<String>>, _ kind: Kind,
+        wasKnown: Bool, since started: Date
+    ) {
+        let now = kept(found, set, kind, since: started)
+        let before = self[keyPath: set]
+        guard now != before else { return }
+        self[keyPath: set] = now
+        if wasKnown, !now.isSubset(of: before) { additions[kind, default: 0] += 1 }
+    }
+
     func refreshAccount() async {
-        if let found = try? await catalog.account() { account = found }
+        let generation = self.generation
+        if let found = try? await catalog.account(), generation == self.generation { account = found }
     }
 
     func refreshPlaylists() async {
-        let started = Date()
-        if let found = try? await catalog.ownPlaylists(), ownPlaylistsChanged < started { ownPlaylists = found }
+        let started = Date(), generation = self.generation
+        if let found = try? await catalog.ownPlaylists(), generation == self.generation, ownPlaylistsChanged < started {
+            ownPlaylists = found
+            knowsOwnPlaylists = true
+        }
     }
+
+    // MARK: - The ids on the phone
+
+    /// The ids as they were last, so hearts, Follow and Save are right from
+    /// the start. Tidal sends them 20 at a time.
+    struct SavedIDs: Codable, Sendable {
+        var liked: [String]
+        var albums: [String]
+        var playlists: [String]
+        var followed: [String]
+    }
+
+    static func savedIDsKey(_ user: Int) -> String { "library-ids-\(user)" }
+
+    private func showSavedIDs(of user: Int, _ generation: Int) async {
+        let saved = await DiskCache.loadLater(SavedIDs.self, key: Self.savedIDsKey(user))
+        guard generation == self.generation else { return }
+        hasReadSavedIDs = true
+        guard let saved else { return }
+        // Under what changed here since Musa started, and only until Tidal
+        // has answered.
+        if !knowsLikedTracks { likedIDs = kept(Set(saved.liked), \.likedIDs, .like, since: .distantPast) }
+        if !knowsSavedAlbums { savedAlbumIDs = kept(Set(saved.albums), \.savedAlbumIDs, .album, since: .distantPast) }
+        if !knowsSavedPlaylists { savedPlaylistIDs = kept(Set(saved.playlists), \.savedPlaylistIDs, .playlist, since: .distantPast) }
+        if !knowsFollowedArtists { followedArtistIDs = kept(Set(saved.followed), \.followedArtistIDs, .follow, since: .distantPast) }
+    }
+
+    private func saveIDs(after seconds: Double) {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            guard !Task.isCancelled, let self, self.hasReadSavedIDs, let user = self.catalog.userID else { return }
+            DiskCache.saveLater(
+                SavedIDs(
+                    liked: Array(self.likedIDs), albums: Array(self.savedAlbumIDs),
+                    playlists: Array(self.savedPlaylistIDs), followed: Array(self.followedArtistIDs)
+                ),
+                key: Self.savedIDsKey(user)
+            )
+        }
+    }
+
+    /// Another account logged in, so nothing known here is true anymore.
+    func forget() {
+        generation += 1
+        running?.task.cancel()
+        running = nil
+        saveTask?.cancel()
+        likedIDs = []
+        followedArtistIDs = []
+        savedAlbumIDs = []
+        savedPlaylistIDs = []
+        knowsLikedTracks = false
+        knowsFollowedArtists = false
+        knowsSavedAlbums = false
+        knowsSavedPlaylists = false
+        knowsOwnPlaylists = false
+        ownPlaylists = []
+        account = nil
+        loadedAt = [:]
+        refreshStarts = []
+        changedAt = [:]
+        ownPlaylistsChanged = .distantPast
+        sending = [:]
+        inTidal = [:]
+        hasAskedForSavedIDs = false
+        hasReadSavedIDs = false
+    }
+
+    // MARK: - Asking and changing
 
     func isLiked(_ trackID: String) -> Bool { likedIDs.contains(trackID) }
 
@@ -152,28 +337,35 @@ final class LibraryState {
     }
 
     func createPlaylist(name: String, description: String? = nil, isPublic: Bool) async throws -> Playlist {
+        let generation = self.generation
         let playlist = try await catalog.createPlaylist(name: name, description: description, isPublic: isPublic)
+        guard generation == self.generation else { throw TidalError.notLoggedIn }
         ownPlaylists.insert(playlist, at: 0)
         ownPlaylistsChanged = Date()
         savedPlaylistIDs.insert(playlist.id)
         changedAt[Kind.playlist.key(playlist.id)] = Date()
+        additions[.playlist, default: 0] += 1
+        saveIDs(after: 1)
         return playlist
     }
 
     func deletePlaylist(id: String) async throws {
+        let generation = self.generation
         try await catalog.deletePlaylist(id: id)
+        guard generation == self.generation else { return }
         ownPlaylists.removeAll { $0.id == id }
         ownPlaylistsChanged = Date()
         savedPlaylistIDs.remove(id)
         changedAt[Kind.playlist.key(id)] = Date()
+        saveIDs(after: 1)
     }
 
     // MARK: - Changes sent to Tidal
 
-    private enum Kind: String {
+    enum Kind: String {
         case like, follow, album, playlist
 
-        func key(_ id: String) -> String { "\(rawValue)/\(id)" }
+        fileprivate func key(_ id: String) -> String { "\(rawValue)/\(id)" }
     }
 
     /// When each item was last changed here, so a refresh that started
@@ -199,11 +391,15 @@ final class LibraryState {
         put(id, in: set, wanted)
         changedAt[key] = Date()
         let mine = UUID()
+        let generation = self.generation, user = catalog.userID
         let task = Task { () -> Error? in
             _ = await previous?.task.value
             do {
+                // A change that waited until another account logged in isn't
+                // that account's change.
+                guard generation == self.generation, user == self.catalog.userID else { throw TidalError.notLoggedIn }
                 try await send(wanted)
-                self.inTidal[key] = wanted
+                if generation == self.generation { self.inTidal[key] = wanted }
                 return nil
             } catch {
                 // A later tap decides what shows once it's sent.
@@ -218,6 +414,9 @@ final class LibraryState {
             inTidal[key] = nil
             // A list read while this was on its way may lack it.
             changedAt[key] = Date()
+            // Only now, so a list that loads again for it has it.
+            if error == nil, wanted { additions[kind, default: 0] += 1 }
+            saveIDs(after: 1)
         }
         return error
     }
@@ -236,6 +435,13 @@ final class LibraryState {
             if self[keyPath: set].contains(id) { result.insert(id) } else { result.remove(id) }
         }
         return result
+    }
+
+    /// The liked tracks without those liked here a moment ago, which a list
+    /// that loaded before may lack.
+    var settledLikedIDs: Set<String> {
+        let prefix = Kind.like.key("")
+        return likedIDs.subtracting(changedAt.keys.filter { $0.hasPrefix(prefix) }.map { String($0.dropFirst(prefix.count)) })
     }
 
     func add(_ tracks: [Track], to playlist: Playlist) async throws {

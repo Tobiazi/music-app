@@ -1263,9 +1263,8 @@ struct FavoriteTracksView: View {
         .onChange(of: loader.items.map(\.id)) { old, new in
             if selection.isActive, !new.starts(with: old) { selection.end() }
         }
-        .onChange(of: library.likedIDs.count) { old, new in
-            // Liked elsewhere in Musa. Not when the ids first load at launch.
-            guard old > 0, new > old else { return }
+        .onChange(of: library.additions[.like]) { _, _ in
+            // Liked elsewhere in Musa.
             Task {
                 await loader.reload(catalog)
                 saveCache()
@@ -1292,7 +1291,7 @@ struct FavoriteTracksView: View {
         }
         .refreshable {
             // Also finds tracks liked in another Tidal app.
-            async let lists: Void = library.refresh()
+            async let lists: Void = library.refresh(waitingFor: [.liked])
             await loader.reload(catalog)
             await lists
             saveCache()

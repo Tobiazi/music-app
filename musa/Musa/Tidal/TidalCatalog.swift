@@ -16,6 +16,9 @@ final class TidalCatalog {
         self.auth = auth
     }
 
+    /// The account whose collection this reads. Nil when nobody is logged in.
+    var userID: Int? { auth.session?.userId }
+
     // MARK: - Search
 
     /// Tracks, albums, artists and playlists mixed in one list, most relevant
@@ -659,16 +662,26 @@ final class TidalCatalog {
 
     private func get(_ path: String, _ query: [(String, String)], cursor: String? = nil) async throws -> JSONAPIDocument {
         let token = try await auth.validAccessToken()
-        guard let country = auth.session?.countryCode else { throw TidalError.notLoggedIn }
-        var fullQuery = [("countryCode", country)] + query
+        guard let session = auth.session else { throw TidalError.notLoggedIn }
+        var fullQuery = [("countryCode", session.countryCode)] + query
         if let cursor { fullQuery.append(("page[cursor]", cursor)) }
+        let answer: [String: Any]
         do {
-            return JSONAPIDocument(try await TidalAPI.get(path, token: token, query: fullQuery))
+            answer = try await TidalAPI.get(path, token: token, query: fullQuery)
         } catch TidalError.http(401, _) {
             // Tidal refused the token before it expired: once more with a new one.
             auth.invalidate(token: token)
             let fresh = try await auth.validAccessToken()
-            return JSONAPIDocument(try await TidalAPI.get(path, token: fresh, query: fullQuery))
+            try check(session.userId)
+            answer = try await TidalAPI.get(path, token: fresh, query: fullQuery)
         }
+        try check(session.userId)
+        return JSONAPIDocument(answer)
+    }
+
+    /// Throws when the account that asked has logged out meanwhile. Its
+    /// answer mustn't end up in the next account's pages.
+    private func check(_ user: Int) throws {
+        guard userID == user else { throw TidalError.notLoggedIn }
     }
 }

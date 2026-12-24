@@ -38,6 +38,7 @@ final class UpdatesStore {
             lastChecked = saved.checked == .distantPast ? nil : saved.checked
         }
         unseenCount = releases.filter { !seenIDs.contains($0.id) }.count
+        AccountData.onChange { [weak self] in self?.forgetAccount() }
     }
 
     private(set) var unseenCount = 0
@@ -57,9 +58,10 @@ final class UpdatesStore {
     func refresh() async {
         // A second caller waits for the check that is already running.
         if let running { return await running.value }
+        let started = accountChanges
         let task = Task {
             await check()
-            running = nil
+            if accountChanges == started { running = nil }
         }
         running = task
         await task.value
@@ -73,11 +75,16 @@ final class UpdatesStore {
     /// When a check last missed some artists.
     @ObservationIgnored private var lastPartialCheck: Date?
 
+    /// How often another account has logged in. A check from before that
+    /// must not bring in the releases of the artists followed there.
+    @ObservationIgnored private var accountChanges = 0
+
     private func check() async {
         guard !isLoading else { return }
         isLoading = true
         error = nil
-        defer { isLoading = false }
+        let started = accountChanges, account = DiskCache.account
+        defer { if accountChanges == started { isLoading = false } }
         do {
             let artists = try await catalog.allFollowedArtists()
             let cutoff = Self.dayString(Date().addingTimeInterval(-Self.window))
@@ -109,6 +116,7 @@ final class UpdatesStore {
                     }
                 }
             }
+            guard accountChanges == started else { return }
             if failures == artists.count, !artists.isEmpty {
                 error = "Couldn't reach Tidal. Pull down to try again."
                 return
@@ -130,9 +138,9 @@ final class UpdatesStore {
             // doesn't start with a pile of old releases.
             if firstCheck, failures == 0 { markAllSeen() }
             unseenCount = firstCheck ? 0 : releases.filter { !seenIDs.contains($0.id) }.count
-            DiskCache.save(Saved(releases: releases, checked: lastChecked ?? .distantPast), key: Self.cacheKey)
+            DiskCache.saveLater(Saved(releases: releases, checked: lastChecked ?? .distantPast), key: Self.cacheKey, account: account)
         } catch {
-            if !PagedLoader<Album>.isCancellation(error) { self.error = error.localizedDescription }
+            if accountChanges == started, !PagedLoader<Album>.isCancellation(error) { self.error = error.localizedDescription }
         }
     }
 
@@ -152,6 +160,18 @@ final class UpdatesStore {
         lastCheckComplete = false
         lastPartialCheck = nil
         unseenCount = 0
+    }
+
+    /// Another account logged in. What was seen goes too, so the first check
+    /// counts everything as seen instead of showing a dot for old releases.
+    private func forgetAccount() {
+        accountChanges += 1
+        running = nil
+        isLoading = false
+        error = nil
+        forgetSaved()
+        seenIDs = []
+        UserDefaults.standard.removeObject(forKey: Self.seenKey)
     }
 
     static func dayString(_ date: Date) -> String {

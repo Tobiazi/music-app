@@ -72,6 +72,23 @@ final class AppNavigation {
         }
     }
 
+    init() {
+        // Pages opened with another account's login may be its own playlists.
+        AccountData.onChange { [weak self] in self?.closePages() }
+    }
+
+    /// Goes back to every tab's first screen and closes the sheets.
+    func closePages() {
+        statsPath = []
+        libraryPath = []
+        homePath = []
+        searchPath = []
+        showsNowPlaying = false
+        addToPlaylist = nil
+        credits = nil
+        activeSelection = nil
+    }
+
     /// Tabs whose first screen is showing. Swiping between tabs only works there,
     /// so it doesn't fight the back swipe or the rows' swipe actions.
     var visibleRoots: Set<AppTab> = []
