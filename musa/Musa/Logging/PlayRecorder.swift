@@ -354,7 +354,8 @@ final class PlayRecorder {
         do {
             while !pending.isEmpty {
                 let batch = Array(pending.prefix(500))
-                let body = try JSONEncoder().encode(["plays": batch])
+                // Off the main thread: days away from home make a big batch.
+                let body = try await Task.detached(priority: .utility) { try JSONEncoder().encode(["plays": batch]) }.value
                 let data: Data
                 do {
                     data = try await connection.data("api/plays", method: "POST", body: body)
