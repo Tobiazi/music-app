@@ -3,9 +3,23 @@ import Foundation
 /// What a stream was fetched for. One fetched on another network is worth a
 /// new request.
 struct StreamKey: Hashable {
+    /// The login it was fetched with. Tidal can end one by itself, and the
+    /// next one may be of another account.
+    let userID: Int?
     let trackID: String
     let quality: StreamQuality
     let network: NetworkKind
+}
+
+extension StreamInfo {
+    /// Whether a later play may use it again. A preview is asked for again,
+    /// since Tidal may send the whole track once another device stops or the
+    /// subscription is back. A downloaded file can be removed at any time.
+    var canPlayAgain: Bool { presentation == "FULL" && !isDownloaded }
+
+    /// Whether a play of `seconds` that starts now ends before the addresses
+    /// in the playlist stop working, an hour after the fetch.
+    func lasts(_ seconds: Double) -> Bool { age + seconds < 55 * 60 }
 }
 
 /// Streams fetched lately, so a skip back or a jump to a track that was just
@@ -17,6 +31,7 @@ final class StreamCache<Key: Hashable, Stream> {
     private var order: [Key] = []
     private var running: [Key: (token: UUID, task: Task<Stream, Error>)] = [:]
     private let limit: Int
+    /// Also asked before a new stream is kept.
     private let isFresh: (Stream) -> Bool
 
     init(limit: Int, isFresh: @escaping (Stream) -> Bool) {
@@ -25,10 +40,13 @@ final class StreamCache<Key: Hashable, Stream> {
     }
 
     /// The kept stream while it's fresh, or a new one. Callers that ask for
-    /// the same one at the same time share a fetch.
-    func stream(for key: Key, fetch: @escaping @MainActor () async throws -> Stream) async throws -> Stream {
+    /// the same one at the same time share a fetch. `fits` can turn down a
+    /// kept stream that is too old for this play.
+    func stream(
+        for key: Key, fits: (Stream) -> Bool = { _ in true }, fetch: @escaping @MainActor () async throws -> Stream
+    ) async throws -> Stream {
         if let kept = streams[key] {
-            if isFresh(kept) { return kept }
+            if isFresh(kept), fits(kept) { return kept }
             remove(key)
         }
         // Not cancelled with its caller: another one may wait for it too.
@@ -40,7 +58,7 @@ final class StreamCache<Key: Hashable, Stream> {
         // Removed or started again meanwhile: this answer isn't kept.
         if running[key]?.token == token {
             running[key] = nil
-            if case let .success(stream) = result { keep(stream, for: key) }
+            if case let .success(stream) = result, isFresh(stream) { keep(stream, for: key) }
         }
         return try result.get()
     }

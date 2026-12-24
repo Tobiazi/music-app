@@ -74,7 +74,9 @@ final class MusaPlayer {
     @ObservationIgnored private let downloads: DownloadStore
     @ObservationIgnored private var player = AVQueuePlayer()
     @ObservationIgnored private var prepared: [ObjectIdentifier: PreparedItem] = [:]
-    @ObservationIgnored private let streams = StreamCache<StreamKey, StreamInfo>(limit: 20) { $0.age < MusaPlayer.maxPreparedAge }
+    @ObservationIgnored private let streams = StreamCache<StreamKey, StreamInfo>(limit: 20) {
+        $0.canPlayAgain && $0.age < MusaPlayer.maxPreparedAge
+    }
     @ObservationIgnored private var session: PlaySession?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Goes up with every load, so a wait for Autoplay can tell that the
@@ -755,8 +757,8 @@ final class MusaPlayer {
             )
         }
         let quality = settings.quality(cellular: network.usesCellularQuality)
-        let key = StreamKey(trackID: track.id, quality: quality, network: network.kind)
-        return try await streams.stream(for: key) { [auth] in
+        let key = StreamKey(userID: auth.session?.userId, trackID: track.id, quality: quality, network: network.kind)
+        return try await streams.stream(for: key, fits: { $0.lasts(track.duration) }) { [auth] in
             let token = try await auth.validAccessToken()
             do {
                 return try await TidalAPI.stream(id: track.id, quality: quality, token: token)
