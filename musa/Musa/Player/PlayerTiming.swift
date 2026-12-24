@@ -66,3 +66,24 @@ struct StartTiming {
         return "Sound after \(text(now.timeIntervalSince(from))) s: stream \(text(stream)), ready \(text(ready))"
     }
 }
+
+/// How long the lyrics wait until they look at the position again.
+enum LyricsPause {
+    static let longest = 0.2
+
+    /// Until the next line starts, but at most `longest`. `position` has the
+    /// offset added. `lead` is how much earlier the lock screen shows a line,
+    /// so both moments count. While the song stands still it's always
+    /// `longest`: the next line never comes closer then.
+    static func seconds(lyrics: Lyrics, position: Double, lead: Double, isMoving: Bool) -> Double {
+        guard isMoving else { return longest }
+        var pause = longest
+        for time in [position, position + lead] {
+            let next = lyrics.lineIndex(at: time).map { $0 + 1 } ?? 0
+            guard lyrics.lines.indices.contains(next) else { continue }
+            // A moment after the start, so the line counts as current.
+            pause = min(pause, lyrics.lines[next].time - time + 0.005)
+        }
+        return max(pause, 0.02)
+    }
+}

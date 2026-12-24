@@ -40,6 +40,27 @@ final class PlayerTimingTests: XCTestCase {
         XCTAssertEqual(PrefetchRetry(after: retry, now: start).wait, 30)
     }
 
+    // MARK: - Waiting for the next line
+
+    func testTheLyricsWakeAsTheNextLineStarts() {
+        let lyrics = Lyrics(lrc: "[00:10.00]One\n[00:12.00]Two\n[00:12.00]Three", text: nil, provider: nil)
+        func pause(_ position: Double, lead: Double = 0, isMoving: Bool = true) -> Double {
+            LyricsPause.seconds(lyrics: lyrics, position: position, lead: lead, isMoving: isMoving)
+        }
+        // Far from a line, before the first one and after the last one.
+        for position in [0, 5, 10.5, 12, 100] { XCTAssertEqual(pause(position), 0.2) }
+        // Just before a line. The wake comes after its start.
+        XCTAssertEqual(pause(9.95), 0.055, accuracy: 0.0001)
+        XCTAssertEqual(pause(11.9), 0.105, accuracy: 0.0001)
+        // Never so short that it wakes all the time.
+        XCTAssertEqual(pause(9.996), 0.02, accuracy: 0.0001)
+        // The lock screen shows the line 0.3 s earlier.
+        XCTAssertEqual(pause(9.6, lead: 0.3), 0.105, accuracy: 0.0001)
+        XCTAssertEqual(pause(9.9, lead: 0.3), 0.105, accuracy: 0.0001)
+        XCTAssertEqual(pause(9.95, isMoving: false), 0.2)
+        XCTAssertEqual(LyricsPause.seconds(lyrics: Lyrics(lrc: nil, text: "a", provider: nil), position: 1, lead: 0, isMoving: true), 0.2)
+    }
+
     // MARK: - From a tap to the sound
 
     func testTheStartIsMeasuredFromTheTap() {

@@ -40,8 +40,8 @@ final class LyricsController {
         offsets = (UserDefaults.standard.dictionary(forKey: Self.offsetsKey) as? [String: Double]) ?? [:]
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
-                self?.tick()
-                try? await Task.sleep(for: .milliseconds(200))
+                let pause = self?.tick() ?? LyricsPause.longest
+                try? await Task.sleep(for: .seconds(pause))
             }
         }
     }
@@ -68,7 +68,9 @@ final class LyricsController {
 
     // MARK: - Following playback
 
-    private func tick() {
+    /// Brings the line and the lock screen up to date. Returns the seconds
+    /// until that is needed again.
+    private func tick() -> Double {
         let current = player.current?.track.id
         if current != trackID {
             failedLookups = 0
@@ -89,10 +91,16 @@ final class LyricsController {
             if currentIndex != nil { currentIndex = nil }
             clearLockScreen()
             updateLiveActivity(line: nil, next: nil)
-            return
+            return LyricsPause.longest
         }
         let now = player.livePosition
         noteIfStuck(now)
+        // Loading, buffering and a seek hold the position in one place.
+        let pause = LyricsPause.seconds(
+            lyrics: lyrics, position: now + offset, lead: settings.lockScreenLyrics == .artwork ? artworkLead : 0,
+            isMoving: player.isPlaying && now != lastTickPosition
+        )
+        lastTickPosition = now
         let index = lyrics.lineIndex(at: now + offset)
         if index != currentIndex { currentIndex = index }
 
@@ -116,7 +124,7 @@ final class LyricsController {
                 clearLockScreen()
             }
             updateLiveActivity(line: nil, next: lyrics.lines.first.map { Self.shown($0.text) }, until: lyrics.lines.first.map(position(of:)))
-            return
+            return pause
         }
         let text = Self.shown(lyrics.lines[index].text)
         let next = lyrics.lines.indices.contains(index + 1) ? Self.shown(lyrics.lines[index + 1].text) : nil
@@ -137,7 +145,10 @@ final class LyricsController {
             let shown = lyrics.lineIndex(at: now + offset + artworkLead) ?? index
             lockArt.showLyrics(artworkContent(lyrics, shown), upcoming: artworkContent(lyrics, shown + 1))
         }
+        return pause
     }
+
+    @ObservationIgnored private var lastTickPosition = -1.0
 
     @ObservationIgnored private var stuckCheck = StuckCheck()
 
