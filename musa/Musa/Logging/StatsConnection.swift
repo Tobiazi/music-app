@@ -64,7 +64,8 @@ final class StatsConnection {
         // from the launch environment there.
         token = TestMode.statsToken ?? Self.clean(Keychain.load(account: Keys.token).map { String(decoding: $0, as: UTF8.self) } ?? "")
         NetworkTap.setStatsAddresses([homeAddress, remoteAddress])
-        if !TestMode.isOn, Keychain.isLocked(account: Keys.token) {
+        // A token that was read says that the Keychain is open.
+        if !TestMode.isOn, token.isEmpty, Keychain.isLocked(account: Keys.token) {
             // Started before the first unlock: the token and the addresses
             // can be read only after it.
             LockedFile.whenUnlocked { [weak self] in self?.loadAfterUnlock() }

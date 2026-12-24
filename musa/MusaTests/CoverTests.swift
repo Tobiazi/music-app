@@ -107,4 +107,15 @@ final class CoverTests: XCTestCase {
         XCTAssertGreaterThan(color[2], 200, "\(color)")
         XCTAssertLessThan(color[0], 60, "\(color)")
     }
+
+    /// Covers saved with downloads by older versions must be found again.
+    func testSavedCoversKeepTheirNames() throws {
+        let url = try XCTUnwrap(URL(string: "https://covers.invalid/a/160x160.jpg"))
+        XCTAssertEqual(ImageStore.localFile(for: url).lastPathComponent, "58d5ec83e2dc6befef6bce6ade809bc0a94a1bfe.jpg")
+        for index in 0..<50 {
+            let other = try XCTUnwrap(URL(string: "https://covers.invalid/\(index)"))
+            let name = Insecure.SHA1.hash(data: Data(other.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+            XCTAssertEqual(ImageStore.localFile(for: other).lastPathComponent, name + ".jpg")
+        }
+    }
 }

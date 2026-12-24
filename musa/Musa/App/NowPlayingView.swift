@@ -284,18 +284,13 @@ private struct LyricsPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(found.lines) { line in
-                        let isCurrent = line.id == lyrics.currentIndex
-                        // Plain bold system text that only changes brightness,
-                        // since scaling text makes it look soft.
-                        Text(line.text.isEmpty ? "♪" : line.text)
-                            .font(lineFont)
-                            .lineSpacing(2)
-                            .multilineTextAlignment(settings.centersLyrics ? .center : .leading)
-                            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.32))
-                            .frame(maxWidth: .infinity, alignment: settings.centersLyrics ? .center : .leading)
-                            .contentShape(Rectangle())
-                            .onTapGesture { player.seek(to: lyrics.position(of: line)) }
-                            .id(line.id)
+                        LyricLineText(
+                            text: line.text, isCurrent: line.id == lyrics.currentIndex,
+                            size: settings.lyricsTextSize.points, isCentered: settings.centersLyrics
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { player.seek(to: lyrics.position(of: line)) }
+                        .id(line.id)
                     }
                 }
                 .padding(.vertical, 40)
@@ -352,6 +347,26 @@ private struct LyricsPanel: View {
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: .capsule)
         }
+    }
+}
+
+/// One line of the synced lyrics. In a view of its own, so only the two
+/// lines that change are drawn again when the song moves on.
+private struct LyricLineText: View {
+    let text: String
+    let isCurrent: Bool
+    let size: CGFloat
+    let isCentered: Bool
+
+    var body: some View {
+        // Plain bold system text that only changes brightness, since scaling
+        // text makes it look soft.
+        Text(text.isEmpty ? "♪" : text)
+            .font(.system(size: size, weight: .bold))
+            .lineSpacing(2)
+            .multilineTextAlignment(isCentered ? .center : .leading)
+            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.32))
+            .frame(maxWidth: .infinity, alignment: isCentered ? .center : .leading)
     }
 }
 

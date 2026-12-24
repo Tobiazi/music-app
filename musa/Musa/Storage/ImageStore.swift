@@ -34,18 +34,33 @@ final class ImageStore {
             }
         )
         // By decoded size: a big cover takes megabytes.
-        memory.totalCostLimit = 150_000_000
+        let openLimit = 150_000_000, backgroundLimit = 20_000_000
+        memory.totalCostLimit = UIApplication.shared.applicationState == .background ? backgroundLimit : openLimit
         // When iOS needs memory it stops the biggest apps in the background
-        // first, and the music with Musa. Covers load again quickly.
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { _ in memory.removeAllObjects() }
+        // first, and the music with Musa. Covers load again quickly. The
+        // limit is lower there, since each track that plays adds its cover.
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            memory.removeAllObjects()
+            memory.totalCostLimit = backgroundLimit
+        }
+        // The second one also comes at a launch.
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in memory.totalCostLimit = openLimit }
+        }
     }
 
     nonisolated static func localFile(for url: URL) -> URL {
-        let hash = Insecure.SHA1.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return coversFolder.appending(path: hash + ".jpg")
+        var name: [UInt8] = []
+        name.reserveCapacity(40)
+        for byte in Insecure.SHA1.hash(data: Data(url.absoluteString.utf8)) {
+            name.append(hexDigits[Int(byte >> 4)])
+            name.append(hexDigits[Int(byte & 15)])
+        }
+        return coversFolder.appending(path: String(decoding: name, as: UTF8.self) + ".jpg")
     }
+
+    nonisolated private static let hexDigits = Array("0123456789abcdef".utf8)
 
     func cached(_ url: URL) -> UIImage? {
         memory.object(forKey: url as NSURL)
