@@ -42,6 +42,9 @@ final class SessionLog: @unchecked Sendable {
         /// False once the recording stopped. The id stays, so a stopped
         /// recording can still be sent after Musa was closed.
         static let isRecording = "developer.session.isRecording"
+        /// The number of lines in the file of a stopped recording, so a launch
+        /// doesn't read the file to count them.
+        static let lines = "developer.session.lines"
     }
 
     private init() {
@@ -59,7 +62,11 @@ final class SessionLog: @unchecked Sendable {
         } else {
             try? handle.close()
         }
-        state.withLock { $0 = Status(isRecording: isRecording, id: id, started: started, bytes: bytes) }
+        // A recording that was on is always counted: Musa may have been stopped
+        // before it could save the number.
+        let known = isRecording ? nil : defaults.object(forKey: Keys.lines) as? Int
+        state.withLock { $0 = Status(isRecording: isRecording, id: id, started: started, lines: known ?? 0, bytes: bytes) }
+        guard known == nil else { return }
         queue.async { [self] in
             // Counted a megabyte at a time: the file can be 150 MB.
             var lines = 0
@@ -69,8 +76,20 @@ final class SessionLog: @unchecked Sendable {
                 }
                 try? reader.close()
             }
-            state.withLock { $0.lines += lines }
+            let isRecording = state.withLock {
+                $0.lines += lines
+                return $0.isRecording
+            }
+            if !isRecording { saveLines() }
         }
+    }
+
+    /// Called on `queue`, after the last line of a recording. Not for one that
+    /// was discarded or replaced meanwhile.
+    private func saveLines() {
+        let status = state.withLock { $0 }
+        guard !status.isRecording, status.id != nil else { return }
+        UserDefaults.standard.set(status.lines, forKey: Keys.lines)
     }
 
     static let stoppedBySizeNotification = Notification.Name("io.github.tobiazi.musa.sessionLogFull")
@@ -94,6 +113,7 @@ final class SessionLog: @unchecked Sendable {
         UserDefaults.standard.set(id, forKey: Keys.id)
         UserDefaults.standard.set(started, forKey: Keys.started)
         UserDefaults.standard.set(true, forKey: Keys.isRecording)
+        UserDefaults.standard.removeObject(forKey: Keys.lines)
         write("start", header.merging(["id": id], uniquingKeysWith: { $1 }))
     }
 
@@ -108,6 +128,7 @@ final class SessionLog: @unchecked Sendable {
             $0.stopReason = reason
         }
         UserDefaults.standard.set(false, forKey: Keys.isRecording)
+        queue.sync { saveLines() }
     }
 
     /// Stops recording and deletes the file.
@@ -115,7 +136,7 @@ final class SessionLog: @unchecked Sendable {
         stop()
         queue.sync { try? FileManager.default.removeItem(at: Self.fileURL) }
         state.withLock { $0 = Status() }
-        for key in [Keys.id, Keys.started, Keys.isRecording] {
+        for key in [Keys.id, Keys.started, Keys.isRecording, Keys.lines] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -146,6 +167,7 @@ final class SessionLog: @unchecked Sendable {
                     $0.stopReason = "The recording reached 150 MB and stopped. Send it, then start a new one."
                 }
                 UserDefaults.standard.set(false, forKey: Keys.isRecording)
+                saveLines()
                 // So the red dot and Settings show it stopped.
                 DispatchQueue.main.async { NotificationCenter.default.post(name: Self.stoppedBySizeNotification, object: nil) }
                 return
@@ -188,6 +210,7 @@ final class SessionLog: @unchecked Sendable {
 
 private extension Data {
     func count(of byte: UInt8) -> Int {
-        reduce(0) { $0 + ($1 == byte ? 1 : 0) }
+        // Several times quicker than going through the Data itself.
+        withUnsafeBytes { $0.reduce(0) { $0 + ($1 == byte ? 1 : 0) } }
     }
 }
