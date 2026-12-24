@@ -102,6 +102,8 @@ final class PerfTests: XCTestCase {
                 times.append(Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
             }
             print("BENCH make a clip, \(style.rawValue): \(String(format: "%.0f", times.sorted()[2])) ms")
+            // Where the last one's time went, from the app's own log.
+            if let line = AppLog.entries.map(\.line).last(where: { $0.contains("Part 2:") }) { print("BENCH log, \(style.rawValue): \(line)") }
         }
     }
 }
