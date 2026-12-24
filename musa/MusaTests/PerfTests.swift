@@ -84,4 +84,24 @@ final class PerfTests: XCTestCase {
         let song = timeline(.record)
         bench("timeline key", rounds: 31) { _ = song.key }
     }
+
+    /// A whole part as the app makes it, with the encoder and the file.
+    func testMakingClips() async throws {
+        let look = look()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for style in LyricArtworkStyle.allCases {
+            var times: [Double] = []
+            for round in 0..<5 {
+                let started = DispatchTime.now().uptimeNanoseconds
+                _ = try await LyricTimeline.makeClip(
+                    timeline(style), chunk: 2, look: look, title: "T", artist: "A", size: size,
+                    at: folder.appendingPathComponent("\(style.rawValue)-\(round)")
+                )
+                times.append(Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000)
+            }
+            print("BENCH make a clip, \(style.rawValue): \(String(format: "%.0f", times.sorted()[2])) ms")
+        }
+    }
 }
