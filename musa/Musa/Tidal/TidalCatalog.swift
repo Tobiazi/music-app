@@ -336,6 +336,17 @@ final class TidalCatalog {
         return Page(items: tracks, nextCursor: document.nextCursor)
     }
 
+    /// The same tracks, each with Tidal's id for its place in the playlist.
+    func listedTracks(playlistID id: String, cursor: String?) async throws -> Page<ListedTrack> {
+        let document = try await get("playlists/\(id)/relationships/items", [
+            ("include", Include.trackDetails),
+        ], cursor: cursor)
+        let tracks: [ListedTrack] = document.primaryResources(ofType: "tracks").compactMap { entry in
+            document.track(entry.resource).map { ListedTrack(track: $0, itemID: entry.meta?["itemId"] as? String) }
+        }
+        return Page(items: tracks, nextCursor: document.nextCursor)
+    }
+
     // MARK: - Account
 
     /// The profile from v2 users/me and the subscription from v1. When only

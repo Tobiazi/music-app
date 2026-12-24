@@ -232,6 +232,9 @@ struct CachedPlaylist: Codable {
     let tracks: [Track]
     /// False when only the first pages were loaded.
     let isComplete: Bool
+    /// Tidal's id for each track's place in the playlist, in the order of
+    /// `tracks`. Nil in files from 0.14.3 and earlier.
+    var itemIDs: [String?]?
 }
 
 extension URLSession {

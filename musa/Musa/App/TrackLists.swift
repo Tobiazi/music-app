@@ -51,6 +51,48 @@ extension Album {
     var typeName: String? { albumType.map { $0 == "EP" ? $0 : $0.capitalized } }
 }
 
+/// A track in a playlist, with Tidal's id for its place there. Removing it
+/// needs the id, since a playlist can hold a track twice.
+struct ListedTrack: Hashable {
+    let track: Track
+    let itemID: String?
+
+    var item: PlaylistItem? { itemID.map { PlaylistItem(itemID: $0, track: track) } }
+}
+
+extension [ListedTrack] {
+    /// True when each picked track is still in its place.
+    func holds(_ picked: [Int: Track]) -> Bool {
+        picked.allSatisfy { indices.contains($0.key) && self[$0.key].track.id == $0.value.id }
+    }
+
+    /// Tidal's items for the picked rows, in the order of the list. Nil when
+    /// a row holds another track now or has no id.
+    func items(for picked: [Int: Track]) -> [PlaylistItem]? {
+        guard holds(picked) else { return nil }
+        let items = picked.keys.sorted().compactMap { self[$0].item }
+        return items.count == picked.count ? items : nil
+    }
+
+    /// Every row as Tidal's item, or nil when one has no id.
+    var allItems: [PlaylistItem]? {
+        let items = compactMap(\.item)
+        return items.count == count ? items : nil
+    }
+}
+
+extension CachedPlaylist {
+    init(playlist: Playlist, listed: [ListedTrack], isComplete: Bool) {
+        self.init(playlist: playlist, tracks: listed.map(\.track), isComplete: isComplete, itemIDs: listed.map(\.itemID))
+    }
+
+    /// The tracks with their ids, or without them when the file has none.
+    var listed: [ListedTrack] {
+        guard let itemIDs, itemIDs.count == tracks.count else { return tracks.map { ListedTrack(track: $0, itemID: nil) } }
+        return zip(tracks, itemIDs).map { ListedTrack(track: $0, itemID: $1) }
+    }
+}
+
 /// The order of a playlist's tracks on its page. Sorting happens on the
 /// phone, since Tidal sorts only the user's collections.
 enum TrackOrder: String, CaseIterable, Identifiable {
@@ -98,6 +140,17 @@ final class RowCache {
     private var order = TrackOrder.original
     private var liked: Set<String>?
     private var rows: [(index: Int, track: Track)] = []
+    private var listed: [ListedTrack] = []
+    private var listedTracks: [Track] = []
+
+    /// The tracks of a playlist's list, taken out of it once.
+    func tracks(of listed: [ListedTrack]) -> [Track] {
+        if listed != self.listed {
+            self.listed = listed
+            listedTracks = listed.map(\.track)
+        }
+        return listedTracks
+    }
 
     /// The rows to show of `tracks`, each with its place in it. `liked`
     /// leaves out every other track.

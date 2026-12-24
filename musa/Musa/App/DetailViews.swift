@@ -882,8 +882,10 @@ struct PlaylistView: View {
     @State private var datesMatch = true
     /// The login this page belongs to.
     @State private var account = DiskCache.account
-    @State private var loader: PagedLoader<Track>
+    @State private var loader: PagedLoader<ListedTrack>
     @State private var showsEditor = false
+    /// True once the open editor has sent a change of the tracks.
+    @State private var editorChangedTracks = false
     @State private var confirmsDelete = false
     @State private var query = ""
     @State private var order: TrackOrder = .original
@@ -894,18 +896,21 @@ struct PlaylistView: View {
         self.summary = summary
         let id = summary.id
         _loader = State(initialValue: PagedLoader { catalog, cursor in
-            try await catalog.playlistTracks(id: id, cursor: cursor)
+            try await catalog.listedTracks(playlistID: id, cursor: cursor)
         })
     }
 
     private var shown: Playlist { playlist ?? summary }
+
+    /// Every track that has come, in the playlist's order.
+    private var tracks: [Track] { rowCache.tracks(of: loader.items) }
 
     /// True while the rows are searched or sorted, which needs every track.
     private var isNarrowed: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty || order != .original }
 
     /// The rows on screen, each with its place in the playlist.
     private var rows: [(index: Int, track: Track)] {
-        rowCache.rows(of: loader.items, query: query, order: order)
+        rowCache.rows(of: tracks, query: query, order: order)
     }
 
     private var isOwn: Bool { library.isOwn(summary.id) }
@@ -942,7 +947,7 @@ struct PlaylistView: View {
             } menuItems: {
                 QueueMenuItems(context: context) {
                     await loadEverything()
-                    return loader.items
+                    return tracks
                 }
                 Button {
                     selection.context = context
@@ -953,7 +958,7 @@ struct PlaylistView: View {
                 Button {
                     Task {
                         await loadEverything()
-                        navigation.addToPlaylist = AddToPlaylistRequest(tracks: loader.items, title: shown.name)
+                        navigation.addToPlaylist = AddToPlaylistRequest(tracks: tracks, title: shown.name)
                     }
                 } label: {
                     Label("Add to playlist", systemImage: "text.badge.plus")
@@ -963,7 +968,7 @@ struct PlaylistView: View {
                     // say which tracks left the playlist.
                     if loader.isFromCache, !tracksAreCurrent { await reload() }
                     await loader.loadAll(catalog)
-                    return loader.isComplete && (!loader.isFromCache || tracksAreCurrent) ? loader.items : nil
+                    return loader.isComplete && (!loader.isFromCache || tracksAreCurrent) ? tracks : nil
                 }
                 if let url = URL(string: "https://tidal.com/playlist/\(summary.id)") {
                     ShareLink(item: url) { Label("Share", systemImage: "square.and.arrow.up") }
@@ -971,6 +976,7 @@ struct PlaylistView: View {
                 if isOwn {
                     Divider()
                     Button {
+                        editorChangedTracks = false
                         showsEditor = true
                     } label: {
                         Label("Edit", systemImage: "pencil")
@@ -998,15 +1004,15 @@ struct PlaylistView: View {
                 Task { await remove(track, at: index) }
             } : nil) { index in
                 player.play(shownRows.map(\.track), context: context, startAt: index)
-                let ids = loader.items.map(\.id)
+                let ids = tracks.map(\.id)
                 // Offline, `play` may have refused the row and kept the old queue.
                 guard !isNarrowed, !loader.isComplete || loader.isFromCache, let started = player.current,
                       started.track.id == shownRows[index].track.id else { return }
                 Task {
                     await loadEverything()
                     // A saved list may have changed in Tidal since.
-                    guard loader.items.count > ids.count, loader.items.map(\.id).starts(with: ids) else { return }
-                    player.append(Array(loader.items[ids.count...]), context: context, after: started.id)
+                    guard tracks.count > ids.count, tracks.map(\.id).starts(with: ids) else { return }
+                    player.append(Array(tracks[ids.count...]), context: context, after: started.id)
                 }
             }
             if isNarrowed, shownRows.isEmpty, !loader.isLoading {
@@ -1021,7 +1027,7 @@ struct PlaylistView: View {
         }
         .trackSelection(selection)
         // The checkmarks are kept by row. Later pages only add rows.
-        .onChange(of: loader.items.map(\.id)) { old, new in
+        .onChange(of: tracks.map(\.id)) { old, new in
             if selection.isActive, !new.starts(with: old) { selection.end() }
         }
         .task {
@@ -1040,8 +1046,8 @@ struct PlaylistView: View {
             if complete { saveCache() }
         }
         .refreshable { await reload() }
-        .sheet(isPresented: $showsEditor, onDismiss: { Task { await reload() } }) {
-            EditPlaylistView(playlist: shown)
+        .sheet(isPresented: $showsEditor, onDismiss: { Task { await editorClosed() } }) {
+            EditPlaylistView(playlist: shown, rows: editorRows, changedTracks: $editorChangedTracks)
                 .musaTheme()
         }
         .confirmationDialog("Delete \(shown.name)?", isPresented: $confirmsDelete, titleVisibility: .visible) {
@@ -1066,7 +1072,7 @@ struct PlaylistView: View {
         // Play loaded the real list meanwhile.
         guard needsLoading else { return }
         if let cached {
-            loader.show(cached: cached.tracks)
+            loader.show(cached: cached.listed)
             if playlist == nil { playlist = cached.playlist }
         } else if let listed = summary.lastModifiedAt {
             // The first visit, from a list that knows the details: they load
@@ -1107,11 +1113,11 @@ struct PlaylistView: View {
         // tracks that Tidal doesn't send never matches, and its tracks load
         // again at each visit.
         let isWhole = datesMatch && loader.isComplete && loader.items.count == playlist.numberOfItems
-        DiskCache.saveLater(CachedPlaylist(playlist: playlist, tracks: loader.items, isComplete: isWhole), key: cacheKey, account: account)
+        DiskCache.saveLater(CachedPlaylist(playlist: playlist, listed: loader.items, isComplete: isWhole), key: cacheKey, account: account)
         // A downloaded playlist follows changes made in Tidal.
         if tracksAreCurrent, loader.isComplete, let downloaded = downloads.collection(.playlist, id: summary.id) {
             let removed = Set(downloaded.removedIDs ?? [])
-            let wanted = loader.items.filter { !removed.contains($0.id) }
+            let wanted = tracks.filter { !removed.contains($0.id) }
             if downloaded.trackIDs != wanted.filter(\.isStreamable).map(\.id) {
                 downloads.download(
                     .playlist, id: summary.id, name: playlist.name, cover: playlist.cover, tracks: wanted, keepsRemoved: true
@@ -1131,6 +1137,26 @@ struct PlaylistView: View {
         saveCache()
     }
 
+    /// The rows for the editor to start with, when they are every track and
+    /// match Tidal as far as this page knows.
+    private var editorRows: [PlaylistItem]? {
+        tracksAreCurrent && datesMatch && loader.isComplete ? loader.items.allItems : nil
+    }
+
+    /// After a change of the tracks they load again. Without one, only when
+    /// Tidal's date says that the playlist changed. The date can be late
+    /// right after a change, so it isn't asked then.
+    private func editorClosed() async {
+        if !editorChangedTracks, tracksAreCurrent, datesMatch,
+           let fresh = try? await catalog.playlist(id: summary.id),
+           fresh.lastModifiedAt != nil, fresh.lastModifiedAt == playlist?.lastModifiedAt {
+            playlist = fresh
+            saveCache()
+            return
+        }
+        await reload()
+    }
+
     /// Every track. A saved list may be only its first pages.
     private func loadEverything() async {
         if loader.isFromCache, !tracksAreCurrent, network.kind != .offline { await reload() }
@@ -1140,14 +1166,16 @@ struct PlaylistView: View {
     /// Removes one row from the playlist in Tidal, then from the page.
     private func remove(_ track: Track, at index: Int) async {
         do {
-            guard let item = try await playlistItem(for: track, at: index) else {
-                navigation.showToast("\(track.title) isn't in \(shown.name) anymore")
-                await reload()
-                return
+            if try await !removeKnown([index: track]) {
+                guard let item = try await playlistItem(for: track, at: index) else {
+                    navigation.showToast("\(track.title) isn't in \(shown.name) anymore")
+                    await reload()
+                    return
+                }
+                try await catalog.removeItems([item], fromPlaylist: summary.id)
             }
-            try await catalog.removeItems([item], fromPlaylist: summary.id)
             navigation.showToast("Removed \(track.title) from \(shown.name)")
-            guard loader.items.indices.contains(index), loader.items[index].id == track.id else {
+            guard loader.items.indices.contains(index), loader.items[index].track.id == track.id else {
                 // The list changed while Tidal worked, so load it again.
                 await reload()
                 return
@@ -1161,8 +1189,43 @@ struct PlaylistView: View {
         }
     }
 
-    /// Tidal's item for the row at `index`. Rows know only their track, and a
-    /// track can be in a playlist twice, so the item at the same place wins.
+    /// Removes rows with the ids that came with them. False when nothing was
+    /// removed, because an id is missing or the playlist has changed, and the
+    /// items have to be looked up.
+    private func removeKnown(_ picked: [Int: Track]) async throws -> Bool {
+        guard !loader.isFromCache || tracksAreCurrent, let items = loader.items.items(for: picked), !items.isEmpty else { return false }
+        do {
+            try await removeInTurn(items)
+        } catch let refused as RefusedRemoval {
+            // Once some are gone, another look could find the second copy of
+            // a removed track.
+            guard refused.removed == 0, case let TidalError.http(status, _) = refused.error, [400, 404, 409].contains(status) else {
+                throw refused.error
+            }
+            return false
+        }
+        return true
+    }
+
+    private struct RefusedRemoval: Error {
+        /// How many were removed before the failure.
+        let removed: Int
+        let error: Error
+    }
+
+    /// Tidal takes at most 20 items per request.
+    private func removeInTurn(_ items: [PlaylistItem]) async throws {
+        for start in stride(from: 0, to: items.count, by: 20) {
+            do {
+                try await catalog.removeItems(Array(items[start..<min(start + 20, items.count)]), fromPlaylist: summary.id)
+            } catch {
+                throw RefusedRemoval(removed: start, error: error)
+            }
+        }
+    }
+
+    /// Tidal's item for the row at `index`. A track can be in a playlist
+    /// twice, so the item at the same place wins.
     private func playlistItem(for track: Track, at index: Int) async throws -> PlaylistItem? {
         var items: [PlaylistItem] = []
         var cursor: String?
@@ -1192,7 +1255,7 @@ struct PlaylistView: View {
         await loadEverything()
         // Something else started while the pages loaded.
         guard player.queue.entries.first?.id == queueStart else { return }
-        let tracks = isNarrowed ? rows.map(\.track) : loader.items
+        let tracks = isNarrowed ? rows.map(\.track) : self.tracks
         player.play(tracks, context: context, startAt: shuffle ? nil : 0, shuffle: shuffle)
     }
 
@@ -1200,37 +1263,19 @@ struct PlaylistView: View {
     /// so one copy of a track that's in the playlist twice stays.
     private func remove(_ picked: [Int: Track]) async {
         do {
-            var items: [PlaylistItem] = []
-            var cursor: String?
-            for _ in 0..<1000 {
-                let page = try await catalog.playlistItems(id: summary.id, cursor: cursor)
-                items += page.items
-                guard let next = page.nextCursor else { break }
-                cursor = next
-            }
-            var chosen: [PlaylistItem] = []
-            var used = Set<String>()
-            for (index, track) in picked.sorted(by: { $0.key < $1.key }) {
-                let item = items.indices.contains(index) && items[index].track.id == track.id && !used.contains(items[index].itemID)
-                    ? items[index]
-                    : items.first { $0.track.id == track.id && !used.contains($0.itemID) }
-                if let item {
-                    chosen.append(item)
-                    used.insert(item.itemID)
+            var removed = picked.count
+            if try await !removeKnown(picked) {
+                let chosen = try await playlistItems(for: picked)
+                guard !chosen.isEmpty else {
+                    navigation.showToast("Those tracks aren't in \(shown.name) anymore")
+                    await reload()
+                    return
                 }
+                do { try await removeInTurn(chosen) } catch let refused as RefusedRemoval { throw refused.error }
+                removed = chosen.count
             }
-            guard !chosen.isEmpty else {
-                navigation.showToast("Those tracks aren't in \(shown.name) anymore")
-                await reload()
-                return
-            }
-            // Tidal takes at most 20 items per request.
-            for start in stride(from: 0, to: chosen.count, by: 20) {
-                try await catalog.removeItems(Array(chosen[start..<min(start + 20, chosen.count)]), fromPlaylist: summary.id)
-            }
-            navigation.showToast("Removed \(trackCount(chosen.count)) from \(shown.name)")
-            let matches = picked.allSatisfy { loader.items.indices.contains($0.key) && loader.items[$0.key].id == $0.value.id }
-            if matches, chosen.count == picked.count {
+            navigation.showToast("Removed \(trackCount(removed)) from \(shown.name)")
+            if removed == picked.count, loader.items.holds(picked) {
                 for index in picked.keys.sorted(by: >) { loader.remove(at: index) }
                 if let fresh = try? await catalog.playlist(id: summary.id) { playlist = fresh }
                 saveCache()
@@ -1242,6 +1287,30 @@ struct PlaylistView: View {
             // Some may have gone before the failure.
             await reload()
         }
+    }
+
+    /// Tidal's items for the picked rows, looked up in the whole playlist.
+    private func playlistItems(for picked: [Int: Track]) async throws -> [PlaylistItem] {
+        var items: [PlaylistItem] = []
+        var cursor: String?
+        for _ in 0..<1000 {
+            let page = try await catalog.playlistItems(id: summary.id, cursor: cursor)
+            items += page.items
+            guard let next = page.nextCursor else { break }
+            cursor = next
+        }
+        var chosen: [PlaylistItem] = []
+        var used = Set<String>()
+        for (index, track) in picked.sorted(by: { $0.key < $1.key }) {
+            let item = items.indices.contains(index) && items[index].track.id == track.id && !used.contains(items[index].itemID)
+                ? items[index]
+                : items.first { $0.track.id == track.id && !used.contains($0.itemID) }
+            if let item {
+                chosen.append(item)
+                used.insert(item.itemID)
+            }
+        }
+        return chosen
     }
 }
 

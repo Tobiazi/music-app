@@ -324,4 +324,46 @@ final class SavedListTests: XCTestCase {
         XCTAssertEqual(cache.rows(of: Array(tracks.dropFirst()), query: "", liked: ["1", "3"]).map(\.index), [0, 2])
         XCTAssertEqual(cache.rows(of: Array(tracks.dropFirst()), query: "", liked: nil).map(\.track.id), ["1", "2", "3", "4"])
     }
+
+    // MARK: - Playlists
+
+    private func track(_ id: String) throws -> Track {
+        try JSONDecoder().decode(Track.self, from: Data(#"{"id":"\#(id)","title":"Title \#(id)","artists":[],"duration":60,"explicit":false,"mediaTags":[],"isStreamable":true}"#.utf8))
+    }
+
+    func testAPlaylistSavedBeforeThisVersionStillOpens() throws {
+        let file = Data(#"{"playlist":{"id":"p","name":"Mix","numberOfItems":2,"duration":120,"lastModifiedAt":"2026-01-01"},"tracks":[{"id":"a","title":"A","artists":[],"duration":60,"explicit":false,"mediaTags":[],"isStreamable":true},{"id":"a","title":"A","artists":[],"duration":60,"explicit":false,"mediaTags":[],"isStreamable":true}],"isComplete":true}"#.utf8)
+        let old = try JSONDecoder().decode(CachedPlaylist.self, from: file)
+        XCTAssertTrue(old.isComplete)
+        XCTAssertEqual(old.listed.map(\.track.id), ["a", "a"])
+        XCTAssertNil(old.listed.allItems, "without ids they are looked up in Tidal")
+        XCTAssertNil(old.listed.items(for: [0: old.tracks[0]]))
+    }
+
+    func testPlaylistRowsKeepTheirItemIDs() throws {
+        let old = try JSONDecoder().decode(
+            Playlist.self, from: Data(#"{"id":"p","name":"Mix","numberOfItems":3,"duration":180}"#.utf8))
+        let listed = try [
+            ListedTrack(track: track("a"), itemID: "1"), ListedTrack(track: track("b"), itemID: nil), ListedTrack(track: track("a"), itemID: "3"),
+        ]
+        let saved = CachedPlaylist(playlist: old, listed: listed, isComplete: false)
+        var read = try JSONDecoder().decode(CachedPlaylist.self, from: JSONEncoder().encode(saved))
+        XCTAssertEqual(read.listed, listed)
+        read.itemIDs?.removeLast()
+        XCTAssertEqual(read.listed.map(\.itemID), [nil, nil, nil], "ids that don't line up with the tracks aren't used")
+    }
+
+    /// The second copy of a track has its own id. A row that moved, or has no
+    /// id, is looked up in Tidal.
+    func testPickedRowsGiveTheirOwnItems() throws {
+        let (a, b) = (try track("a"), try track("b"))
+        let listed = [ListedTrack(track: a, itemID: "1"), ListedTrack(track: b, itemID: nil), ListedTrack(track: a, itemID: "3")]
+        XCTAssertEqual(listed.items(for: [2: a])?.map(\.itemID), ["3"])
+        XCTAssertEqual(listed.items(for: [2: a, 0: a])?.map(\.itemID), ["1", "3"])
+        XCTAssertNil(listed.items(for: [0: a, 1: b]))
+        XCTAssertNil(listed.items(for: [0: b]))
+        XCTAssertNil(listed.items(for: [3: a]))
+        XCTAssertNil(listed.allItems)
+        XCTAssertEqual([listed[0], listed[2]].allItems?.map(\.itemID), ["1", "3"])
+    }
 }
