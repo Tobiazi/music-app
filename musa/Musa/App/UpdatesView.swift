@@ -90,29 +90,16 @@ final class UpdatesStore {
             var found: [String: Album] = [:]
             var failures = 0
             // Four artists at a time, to stay well under Tidal's rate limit.
-            for chunk in stride(from: 0, to: artists.count, by: 4).map({ Array(artists[$0..<min($0 + 4, artists.count)]) }) {
-                await withTaskGroup(of: [Album]?.self) { group in
-                    for artist in chunk {
-                        group.addTask { @MainActor [catalog] in
-                            do {
-                                return try await catalog.artistAlbums(id: artist.id, cursor: nil).items
-                            } catch TidalError.http(404, _) {
-                                // Gone from Tidal: no releases, not a failure.
-                                return []
-                            } catch {
-                                return nil
-                            }
-                        }
-                    }
-                    for await albums in group {
-                        guard let albums else {
-                            failures += 1
-                            continue
-                        }
-                        for album in albums where (album.releaseDate ?? "") >= cutoff {
-                            found[album.id] = album
-                        }
-                    }
+            let answers = await Self.answers(for: artists, atOnce: 4) { [catalog] artist in
+                await Self.albums(of: artist, in: catalog)
+            }
+            for albums in answers {
+                guard let albums else {
+                    failures += 1
+                    continue
+                }
+                for album in albums where (album.releaseDate ?? "") >= cutoff {
+                    found[album.id] = album
                 }
             }
             if failures == artists.count, !artists.isEmpty {
@@ -136,9 +123,48 @@ final class UpdatesStore {
             // doesn't start with a pile of old releases.
             if firstCheck, failures == 0 { markAllSeen() }
             unseenCount = firstCheck ? 0 : releases.filter { !seenIDs.contains($0.id) }.count
-            DiskCache.save(Saved(releases: releases, checked: lastChecked ?? .distantPast), key: Self.cacheKey)
+            let saved = Saved(releases: releases, checked: lastChecked ?? .distantPast)
+            Self.saves.async { DiskCache.save(saved, key: Self.cacheKey) }
         } catch {
             if !PagedLoader<Album>.isCancellation(error) { self.error = error.localizedDescription }
+        }
+    }
+
+    /// Runs one after another, off the main thread.
+    private static let saves = DispatchQueue(label: "io.github.tobiazi.musa.updates", qos: .utility)
+
+    /// The first page of an artist's albums. Nil when it couldn't be read.
+    private static func albums(of artist: ArtistRef, in catalog: TidalCatalog) async -> [Album]? {
+        do {
+            return try await catalog.artistAlbums(id: artist.id, cursor: nil).items
+        } catch TidalError.http(404, _) {
+            // Gone from Tidal: no releases, not a failure.
+            return []
+        } catch {
+            return nil
+        }
+    }
+
+    /// Asks for each item with at most `limit` questions under way. The next
+    /// one starts as soon as any of them has its answer. The answers come in
+    /// no fixed order.
+    static func answers<Item: Sendable, Answer: Sendable>(
+        for items: [Item], atOnce limit: Int, ask: @escaping @MainActor (Item) async -> Answer
+    ) async -> [Answer] {
+        await withTaskGroup(of: Answer.self) { group in
+            var answers: [Answer] = []
+            var waiting = items[...]
+            for item in waiting.prefix(limit) {
+                group.addTask { await ask(item) }
+            }
+            waiting = waiting.dropFirst(limit)
+            while let answer = await group.next() {
+                answers.append(answer)
+                if let item = waiting.popFirst() {
+                    group.addTask { await ask(item) }
+                }
+            }
+            return answers
         }
     }
 
@@ -160,12 +186,19 @@ final class UpdatesStore {
         unseenCount = 0
     }
 
-    static func dayString(_ date: Date) -> String {
+    /// Made once, since making one takes longer than using it.
+    private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    static func dayString(_ date: Date, in zone: TimeZone = .current) -> String {
+        // The phone may be in another time zone than at the last call.
+        if dayFormatter.timeZone != zone { dayFormatter.timeZone = zone }
+        return dayFormatter.string(from: date)
     }
 }
 

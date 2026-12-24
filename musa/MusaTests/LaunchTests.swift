@@ -62,4 +62,45 @@ final class LaunchTests: XCTestCase {
             XCTAssertEqual(shared, AppLog.text(part))
         }
     }
+
+    // MARK: - New releases
+
+    private actor Counter {
+        private(set) var running = 0
+        private(set) var most = 0
+
+        func start() {
+            running += 1
+            most = max(most, running)
+        }
+
+        func end() { running -= 1 }
+    }
+
+    func testFourArtistsAtATimeAndEachOnce() async {
+        for count in [0, 1, 3, 4, 5, 41] {
+            let counter = Counter()
+            let answers = await UpdatesStore.answers(for: Array(0..<count), atOnce: 4) { item -> Int? in
+                await counter.start()
+                // The first one is slow and mustn't hold up the others.
+                try? await Task.sleep(for: .milliseconds(item == 0 ? 60 : 2))
+                await counter.end()
+                return item == 3 ? nil : item
+            }
+            XCTAssertEqual(answers.count, count)
+            XCTAssertEqual(answers.compactMap { $0 }.sorted(), (0..<count).filter { $0 != 3 })
+            let most = await counter.most
+            XCTAssertLessThanOrEqual(most, 4)
+        }
+    }
+
+    func testDayStringFollowsTheTimeZone() throws {
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        // 2027-01-15 08:00 in Greenwich.
+        let ahead = try XCTUnwrap(TimeZone(secondsFromGMT: 14 * 3600)), behind = try XCTUnwrap(TimeZone(secondsFromGMT: -11 * 3600))
+        XCTAssertEqual(UpdatesStore.dayString(date, in: .gmt), "2027-01-15")
+        XCTAssertEqual(UpdatesStore.dayString(date, in: ahead), "2027-01-15")
+        XCTAssertEqual(UpdatesStore.dayString(date, in: behind), "2027-01-14")
+        XCTAssertEqual(UpdatesStore.dayString(date, in: .gmt), "2027-01-15")
+    }
 }
