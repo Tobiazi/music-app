@@ -47,4 +47,19 @@ final class LaunchTests: XCTestCase {
         DiskCache.remove(key: colorsKey)
         XCTAssertNil(ArtworkColors(early: ArtworkColors.startLoading()).color(for: url))
     }
+
+    // MARK: - Logs page
+
+    func testTheSharedLogTextIsTheSameAsTheCopiedOne() async {
+        let entries = (1...20).map { id in
+            AppLog.Entry(
+                id: id, date: Date(timeIntervalSince1970: 1_800_000_000 + Double(id)), category: id.isMultiple(of: 2) ? .app : .network,
+                text: "Entry \(id)\nsecond line", isError: id.isMultiple(of: 5)
+            )
+        }
+        for part in [entries, Array(entries.prefix(1)), []] {
+            let shared = await LogsView.text(of: part)
+            XCTAssertEqual(shared, AppLog.text(part))
+        }
+    }
 }

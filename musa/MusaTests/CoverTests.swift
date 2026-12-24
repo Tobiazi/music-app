@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class CoverTests: XCTestCase {
     /// Answers for the made-up host standin.invalid. The start of the path
-    /// says what comes: "blue" at once, "red" after 3 seconds, "gone" never.
+    /// says what comes: "blue" at once, "red" after 5 seconds, "gone" never.
     fileprivate final class Covers: URLProtocol {
         override class func canInit(with request: URLRequest) -> Bool { request.url?.host() == "standin.invalid" }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -26,7 +26,7 @@ final class CoverTests: XCTestCase {
                 (isRed ? UIColor.red : UIColor.blue).setFill()
                 context.fill(bounds)
             }
-            DispatchQueue.global().asyncAfter(deadline: .now() + (isRed ? 3 : 0)) {
+            DispatchQueue.global().asyncAfter(deadline: .now() + (isRed ? 5 : 0)) {
                 self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
                 self.client?.urlProtocol(self, didLoad: isGone ? Data() : data)
                 self.client?.urlProtocolDidFinishLoading(self)
@@ -102,7 +102,7 @@ final class CoverTests: XCTestCase {
         let window = try show(cover: "blue", standIn: "red")
         defer { window.isHidden = true }
         try await waitFor(2, in: window, "The cover didn't show")
-        try await Task.sleep(for: .seconds(3.5))
+        try await Task.sleep(for: .seconds(5.5))
         let color = try middle(of: window)
         XCTAssertGreaterThan(color[2], 200, "\(color)")
         XCTAssertLessThan(color[0], 60, "\(color)")

@@ -7,17 +7,53 @@ struct LogsView: View {
     /// Filled when the page appears, before its first frame. Nil until then.
     /// A starting value would be read again each time Settings redraws.
     @State private var entries: [AppLog.Entry]?
+    /// The entries that the filters let through, oldest first.
+    @State private var shown: [AppLog.Entry] = []
+    /// `shown` as text for the share sheet, which wants it before anyone
+    /// opens it. Written off the main thread, since 2000 lines take a while.
+    /// Nil until it's there.
+    @State private var shareText: String?
     @State private var category: AppLog.Category?
     @State private var errorsOnly = false
     @State private var copied = false
     @State private var confirmsClear = false
 
-    private var shown: [AppLog.Entry] {
-        (entries ?? []).filter { (category == nil || $0.category == category) && (!errorsOnly || $0.isError) }
+    /// What the shared text was made from.
+    private struct TextKey: Hashable {
+        let first, last: Int?
+        let count: Int
+        let category: AppLog.Category?
+        let errorsOnly: Bool
+    }
+
+    private var textKey: TextKey {
+        TextKey(first: shown.first?.id, last: shown.last?.id, count: shown.count, category: category, errorsOnly: errorsOnly)
+    }
+
+    private func show(_ latest: [AppLog.Entry]) {
+        entries = latest
+        shown = latest.filter { (category == nil || $0.category == category) && (!errorsOnly || $0.isError) }
+    }
+
+    private func filterChanged() {
+        copied = false
+        // The old filter's lines must not be shared.
+        shareText = nil
+        show(entries ?? [])
+    }
+
+    /// The same as `AppLog.text`, with the lines written off the main thread.
+    static func text(of entries: [AppLog.Entry]) async -> String {
+        // The first line has the number of entries at its end.
+        let empty = AppLog.text([])
+        let header = String(empty.dropLast("0 entries".count)) + "\(entries.count) entries"
+        let lines = await Task.detached(priority: .userInitiated) {
+            entries.map { "\n" + $0.line }.joined()
+        }.value
+        return header + lines
     }
 
     var body: some View {
-        let shown = shown
         MusaList {
             Section {
                 Picker("Show", selection: $category) {
@@ -66,7 +102,8 @@ struct LogsView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    ShareLink(item: AppLog.text(shown)) { Label("Share", systemImage: "square.and.arrow.up") }
+                    ShareLink(item: shareText ?? "") { Label("Share", systemImage: "square.and.arrow.up") }
+                        .disabled(shareText == nil)
                     Button("Clear logs", systemImage: "trash", role: .destructive) { confirmsClear = true }
                 } label: {
                     Image(systemName: "ellipsis.circle")
@@ -76,18 +113,27 @@ struct LogsView: View {
         .confirmationDialog("Clear all logs?", isPresented: $confirmsClear, titleVisibility: .visible) {
             Button("Clear logs", role: .destructive) {
                 AppLog.clear()
-                entries = []
+                // Made again only when `shown` changes.
+                if !shown.isEmpty { shareText = nil }
+                show([])
             }
         }
-        .onAppear { entries = AppLog.entries }
-        .onChange(of: category) { copied = false }
-        .onChange(of: errorsOnly) { copied = false }
+        .onAppear { show(AppLog.entries) }
+        .onChange(of: category) { filterChanged() }
+        .onChange(of: errorsOnly) { filterChanged() }
+        .task(id: textKey) {
+            // Not before the entries are there.
+            guard entries != nil else { return }
+            let text = await Self.text(of: shown)
+            // The text from before stays until then.
+            if !Task.isCancelled { shareText = text }
+        }
         .task {
             // New entries come in while the page is open.
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 let latest = AppLog.entries
-                if latest.last?.id != entries?.last?.id { entries = latest }
+                if latest.last?.id != entries?.last?.id { show(latest) }
             }
         }
     }
