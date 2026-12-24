@@ -16,6 +16,9 @@ final class TidalCatalog {
         self.auth = auth
     }
 
+    /// The account whose collection this reads. Nil when nobody is logged in.
+    var userID: Int? { auth.session?.userId }
+
     // MARK: - Search
 
     /// Tracks, albums, artists and playlists mixed in one list, most relevant
@@ -88,8 +91,20 @@ final class TidalCatalog {
         return Page(items: artists, nextCursor: document.nextCursor)
     }
 
-    /// Every followed artist, for the Updates page.
+    /// The read of the followed artists that is running, and its account.
+    @ObservationIgnored private var followedRead: (user: Int?, task: Task<[ArtistRef], Error>)?
+
+    /// Every followed artist, for the Updates page and the library. Both ask
+    /// at launch, and the second one waits for the first one's answer.
     func allFollowedArtists() async throws -> [ArtistRef] {
+        if let followedRead, followedRead.user == userID { return try await followedRead.task.value }
+        let task = Task { try await readFollowedArtists() }
+        followedRead = (user: userID, task: task)
+        defer { if followedRead?.task == task { followedRead = nil } }
+        return try await task.value
+    }
+
+    private func readFollowedArtists() async throws -> [ArtistRef] {
         var artists: [ArtistRef] = []
         var cursor: String?
         for _ in 0..<200 {
@@ -333,6 +348,17 @@ final class TidalCatalog {
         return Page(items: tracks, nextCursor: document.nextCursor)
     }
 
+    /// The same tracks, each with Tidal's id for its place in the playlist.
+    func listedTracks(playlistID id: String, cursor: String?) async throws -> Page<ListedTrack> {
+        let document = try await get("playlists/\(id)/relationships/items", [
+            ("include", Include.trackDetails),
+        ], cursor: cursor)
+        let tracks: [ListedTrack] = document.primaryResources(ofType: "tracks").compactMap { entry in
+            document.track(entry.resource).map { ListedTrack(track: $0, itemID: entry.meta?["itemId"] as? String) }
+        }
+        return Page(items: tracks, nextCursor: document.nextCursor)
+    }
+
     // MARK: - Account
 
     /// The profile from v2 users/me and the subscription from v1. When only
@@ -485,6 +511,9 @@ final class TidalCatalog {
 
     /// Follows or unfollows an artist. Followed artists are the Artists list in Library.
     func setFollowing(_ following: Bool, artistID: String) async throws {
+        // A read from before the change doesn't have it.
+        followedRead = nil
+        defer { followedRead = nil }
         let token = try await auth.validAccessToken()
         try await TidalAPI.send(
             following ? "POST" : "DELETE",
@@ -659,16 +688,26 @@ final class TidalCatalog {
 
     private func get(_ path: String, _ query: [(String, String)], cursor: String? = nil) async throws -> JSONAPIDocument {
         let token = try await auth.validAccessToken()
-        guard let country = auth.session?.countryCode else { throw TidalError.notLoggedIn }
-        var fullQuery = [("countryCode", country)] + query
+        guard let session = auth.session else { throw TidalError.notLoggedIn }
+        var fullQuery = [("countryCode", session.countryCode)] + query
         if let cursor { fullQuery.append(("page[cursor]", cursor)) }
+        let answer: [String: Any]
         do {
-            return JSONAPIDocument(try await TidalAPI.get(path, token: token, query: fullQuery))
+            answer = try await TidalAPI.get(path, token: token, query: fullQuery)
         } catch TidalError.http(401, _) {
             // Tidal refused the token before it expired: once more with a new one.
             auth.invalidate(token: token)
             let fresh = try await auth.validAccessToken()
-            return JSONAPIDocument(try await TidalAPI.get(path, token: fresh, query: fullQuery))
+            try check(session.userId)
+            answer = try await TidalAPI.get(path, token: fresh, query: fullQuery)
         }
+        try check(session.userId)
+        return JSONAPIDocument(answer)
+    }
+
+    /// Throws when the account that asked has logged out meanwhile. Its
+    /// answer mustn't end up in the next account's pages.
+    private func check(_ user: Int) throws {
+        guard userID == user else { throw TidalError.notLoggedIn }
     }
 }

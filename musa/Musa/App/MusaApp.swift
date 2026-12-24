@@ -33,6 +33,7 @@ struct MusaApp: App {
         MusaPlayer.startLoadingQueue()
         let savedColors = ArtworkColors.startLoading()
         let savedUpdates = UpdatesStore.startLoading()
+        let savedBrowse = BrowseStore.startLoading()
         // Before any request, so a recorded session or the replay test sees them all.
         NetworkTap.install()
         AppLog.note(.app, "Musa started")
@@ -103,7 +104,7 @@ struct MusaApp: App {
         // Made here and not as starting values, which are made before the
         // first line of this function.
         _searchHistory = State(initialValue: SearchHistory())
-        _browse = State(initialValue: BrowseStore())
+        _browse = State(initialValue: BrowseStore(early: savedBrowse))
         _artworkColors = State(initialValue: ArtworkColors(early: savedColors))
     }
 

@@ -11,7 +11,7 @@ struct RecentlyPlayedView: View {
     private let context = PlayContext(kind: .queue, id: nil, name: "Recently played")
 
     var body: some View {
-        let days = groupedByDay
+        let days = groupedByDay(history.items, date: \.playedAt)
         MusaList(rows: .page) {
             if !recents.items.isEmpty {
                 Section {
@@ -76,25 +76,6 @@ struct RecentlyPlayedView: View {
         } message: {
             Text("This empties the list on this phone. Your plays stay in Stats.")
         }
-    }
-
-    private struct Day {
-        let day: Date
-        let plays: [PlayedTrack]
-    }
-
-    private var groupedByDay: [Day] {
-        let calendar = Calendar.current
-        var days: [Day] = []
-        for play in history.items {
-            let day = calendar.startOfDay(for: play.playedAt)
-            if let last = days.last, last.day == day {
-                days[days.count - 1] = Day(day: day, plays: last.plays + [play])
-            } else {
-                days.append(Day(day: day, plays: [play]))
-            }
-        }
-        return days
     }
 
     private func dayTitle(_ day: Date) -> String {

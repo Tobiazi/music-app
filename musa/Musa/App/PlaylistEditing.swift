@@ -114,6 +114,8 @@ struct AddToPlaylistView: View {
 /// to Tidal right away.
 struct EditPlaylistView: View {
     let playlist: Playlist
+    /// Set once a change of the tracks is sent.
+    @Binding private var changedTracks: Bool
 
     @Environment(TidalCatalog.self) private var catalog
     @Environment(\.dismiss) private var dismiss
@@ -124,7 +126,9 @@ struct EditPlaylistView: View {
     @State private var savedName: String
     @State private var savedDescription: String
     @State private var savedIsPublic: Bool
-    @State private var items: [PlaylistItem] = []
+    @State private var items: [PlaylistItem]
+    /// True while the rows are the page's, not yet known to match Tidal.
+    @State private var startsWithRows: Bool
     @State private var isLoading = true
     /// True once every track is in the list. Until then the last row isn't
     /// the playlist's last.
@@ -136,8 +140,13 @@ struct EditPlaylistView: View {
     @State private var isSaving = false
     @State private var error: String?
 
-    init(playlist: Playlist) {
+    /// `rows` are every track as the page under the sheet has them, when it
+    /// has them all.
+    init(playlist: Playlist, rows: [PlaylistItem]?, changedTracks: Binding<Bool>) {
         self.playlist = playlist
+        _changedTracks = changedTracks
+        _items = State(initialValue: rows ?? [])
+        _startsWithRows = State(initialValue: rows != nil)
         _name = State(initialValue: playlist.name)
         _description = State(initialValue: playlist.description ?? "")
         _isPublic = State(initialValue: playlist.isPublic)
@@ -194,7 +203,7 @@ struct EditPlaylistView: View {
             }
             .environment(\.editMode, .constant(.active))
             .disabled(isSaving)
-            // The page under it loads the playlist again once this closes.
+            // The page under it loads a changed playlist again once this closes.
             .interactiveDismissDisabled(waitingEdits > 0)
             .navigationTitle("Edit playlist")
             .navigationBarTitleDisplayMode(.inline)
@@ -223,6 +232,18 @@ struct EditPlaylistView: View {
     private func load() async {
         isLoading = true
         isWhole = false
+        let showsPageRows = startsWithRows
+        if startsWithRows {
+            startsWithRows = false
+            // An edit of an old list could move or remove the wrong track, so
+            // the rows stay locked until Tidal's date says they are right.
+            if let known = playlist.lastModifiedAt, let fresh = try? await catalog.playlist(id: playlist.id),
+               fresh.lastModifiedAt == known {
+                isWhole = true
+                isLoading = false
+                return
+            }
+        }
         var all: [PlaylistItem] = []
         var cursor: String?
         do {
@@ -238,6 +259,8 @@ struct EditPlaylistView: View {
             }
         } catch {
             self.error = error.localizedDescription
+            // Rows that Tidal didn't confirm can't be edited.
+            if showsPageRows, all.isEmpty { items = [] }
         }
         isLoading = false
     }
@@ -267,6 +290,7 @@ struct EditPlaylistView: View {
     /// loads again once the last has been sent.
     private func send(orSay failure: String, _ edit: @escaping () async throws -> Void) {
         let previous = lastEdit
+        changedTracks = true
         waitingEdits += 1
         lastEdit = Task {
             await previous?.value

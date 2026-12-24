@@ -11,8 +11,13 @@ struct Artwork: Hashable, Codable {
 
     /// The smallest file at least as wide as asked, or the largest file.
     func url(width: Int) -> URL? {
-        let sorted = files.sorted { $0.width < $1.width }
-        return (sorted.first { $0.width >= width } ?? sorted.last)?.url
+        var fitting: ImageFile?
+        var widest: ImageFile?
+        for file in files {
+            if file.width >= width, file.width < fitting?.width ?? .max { fitting = file }
+            if file.width >= widest?.width ?? .min { widest = file }
+        }
+        return (fitting ?? widest)?.url
     }
 }
 
