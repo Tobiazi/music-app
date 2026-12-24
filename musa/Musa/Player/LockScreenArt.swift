@@ -899,6 +899,11 @@ final class LockScreenArt {
     /// The next song's timeline, to make its clips once the playing song's are done.
     private var upcoming: (timeline: LyricTimeline, track: Track)?
 
+    /// The next song's colours and cover from making its clips. In the
+    /// background covers aren't kept in memory, so they would be read and
+    /// worked out again when the song starts, and its lyrics wait for them.
+    private var nextLook: (url: URL, look: LyricArtwork.Look)?
+
     /// Set by the lyrics with the next song in the queue and its lyrics.
     func prepareUpcoming(_ timeline: LyricTimeline?, track: Track?) {
         guard let timeline, let track else {
@@ -930,6 +935,7 @@ final class LockScreenArt {
                 return
             }
             let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+            if !Task.isCancelled { self?.nextLook = (url, look) }
             let started = Date()
             let count = timeline.chunkCount
             let prefix = Self.timelinePrefix(timeline)
@@ -1056,17 +1062,26 @@ final class LockScreenArt {
     private func loadLook(for track: Track) {
         let url = track.coverURL(width: 640)
         let id = track.id
+        let ready = nextLook.flatMap { $0.url == url ? $0.look : nil }
         Task { [weak self] in
-            let cover: UIImage? = if let url { await ImageStore.shared.image(for: url) } else { nil }
-            let look = if let cover {
-                await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+            let look: LyricArtwork.Look
+            let fromCover: Bool
+            if let ready {
+                look = ready
+                fromCover = true
             } else {
-                LyricArtwork.Look.fallback
+                let cover: UIImage? = if let url { await ImageStore.shared.image(for: url) } else { nil }
+                look = if let cover {
+                    await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+                } else {
+                    LyricArtwork.Look.fallback
+                }
+                fromCover = cover != nil
             }
             guard let self, self.trackID == id else { return }
             // Without a cover, the lyrics go on the fallback colours.
             self.look = look
-            self.lookFromCover = cover != nil
+            self.lookFromCover = fromCover
             // A line that showed before the colours were ready gets them now.
             // A timeline starts over with them on its next update.
             if let content = self.lyric, self.timeline == nil {
