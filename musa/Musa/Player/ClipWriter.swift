@@ -22,6 +22,18 @@ enum ClipWriter {
         case failed(String)
     }
 
+    /// Seconds an H.264 clip took besides drawing its frames, for the log.
+    struct Spent {
+        /// Copying frames into the encoder's buffers.
+        var copying = 0.0
+        /// Handing the buffers to the encoder.
+        var appending = 0.0
+        /// Waiting until the encoder takes the next frame.
+        var waiting = 0.0
+        /// From the last frame until the file is written.
+        var finishing = 0.0
+    }
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var refused = false
 
@@ -48,9 +60,14 @@ enum ClipWriter {
     /// `frameTime` gives each frame its own time in the clip, for clips
     /// whose frame rate changes partway. It must keep rising. Without it,
     /// frames are 1/`fps` apart.
+    /// The context that `draw` gets still holds the frame before, in both
+    /// formats, so a frame may draw only what changed.
+    /// `spent` is told what an H.264 clip took besides drawing, once it's
+    /// written.
     static func write(
         to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
         frameTime: ((Int) -> CMTime)? = nil, bitRate: Int = 5_000_000, keyFrameInterval: Int? = nil,
+        spent: ((Spent) -> Void)? = nil,
         draw: @escaping (Int, CGContext) -> Bool
     ) async throws -> (url: URL, codec: Codec) {
         let time: (Int) -> CMTime = { frame in
@@ -61,7 +78,7 @@ enum ClipWriter {
                 let file = url.deletingPathExtension().appendingPathExtension("mp4")
                 try await writeH264(
                     to: file, size: size, fps: fps, bitRate: bitRate,
-                    keyFrameInterval: keyFrameInterval ?? fps * 2, time: time, draw: draw
+                    keyFrameInterval: keyFrameInterval ?? fps * 2, time: time, spent: spent, draw: draw
                 )
                 return (file, codec)
             } catch {
@@ -91,10 +108,20 @@ enum ClipWriter {
     /// H.264, which needs the hardware encoder.
     private static func writeH264(
         to url: URL, size: CGSize, fps: Int, bitRate: Int, keyFrameInterval: Int,
-        time: @escaping (Int) -> CMTime, draw: @escaping (Int, CGContext) -> Bool
+        time: @escaping (Int) -> CMTime, spent: ((Spent) -> Void)?, draw: @escaping (Int, CGContext) -> Bool
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
+        // Frames are drawn here and copied into the encoder's buffers.
+        // Blending reads the picture back, which may be slow in those.
+        guard let canvas = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { throw Failure.cannotStart("no bitmap context") }
+        // UIKit's top-left origin.
+        canvas.translateBy(x: 0, y: size.height)
+        canvas.scaleBy(x: 1, y: -1)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitRate,
@@ -138,20 +165,35 @@ enum ClipWriter {
         }
         let queue = DispatchQueue(label: "Musa clip frames", qos: qos)
         let frames: Int
+        var took = Spent()
+        // When the last frame was handed over.
+        var handed = Date()
         do {
             frames = try await feed(input, of: writer, on: queue) { frame in
+                took.waiting += Date().timeIntervalSince(handed)
                 // A failed writer has dropped its pool: report why it failed.
                 guard writer.status == .writing else { throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped") }
+                UIGraphicsPushContext(canvas)
+                canvas.saveGState()
+                let more = draw(frame, canvas)
+                canvas.restoreGState()
+                UIGraphicsPopContext()
+                guard more else { return false }
                 guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
                 var buffer: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
                 guard let buffer else { throw Failure.failed("no pixel buffer") }
                 CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
                 CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
-                guard drawInto(buffer, size: size, { draw(frame, $0) }) else { return false }
+                let copyStarted = Date()
+                guard copyFrame(canvas, into: buffer) else { throw Failure.failed("no pixel buffer memory") }
+                let appendStarted = Date()
                 guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
                     throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
                 }
+                handed = Date()
+                took.copying += appendStarted.timeIntervalSince(copyStarted)
+                took.appending += handed.timeIntervalSince(appendStarted)
                 return true
             }
         } catch {
@@ -177,9 +219,12 @@ enum ClipWriter {
         let finishing = Date()
         while writer.status == .writing {
             if Date().timeIntervalSince(finishing) > 10 { throw Failure.failed("the encoder didn't finish the file") }
-            try await Task.sleep(for: .milliseconds(20))
+            // Short, as many parts are written one after another.
+            try await Task.sleep(for: .milliseconds(4))
         }
         guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
+        took.finishing = Date().timeIntervalSince(finishing)
+        spent?(took)
     }
 
     /// Hands `input` frames made by `next` as soon as it takes them, until
@@ -201,7 +246,9 @@ enum ClipWriter {
                     while input.isReadyForMoreMediaData {
                         guard let frame = feeding.frame else { return }
                         do {
-                            if try next(frame) {
+                            // The pictures drawn for a frame go at once. This
+                            // loop runs on while the encoder keeps up.
+                            if try autoreleasepool(invoking: { try next(frame) }) {
                                 feeding.advance()
                             } else {
                                 guard writer.status == .writing else {
@@ -281,26 +328,21 @@ enum ClipWriter {
         }
     }
 
-    /// Draws into a BGRA pixel buffer with UIKit's top-left origin.
-    private static func drawInto(_ buffer: CVPixelBuffer, size: CGSize, _ body: (CGContext) -> Bool) -> Bool {
-        CVPixelBufferLockBaseAddress(buffer, [])
+    /// Copies the drawn frame into a BGRA pixel buffer. False if either has
+    /// no memory to copy.
+    private static func copyFrame(_ canvas: CGContext, into buffer: CVPixelBuffer) -> Bool {
+        guard let from = canvas.data, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(buffer),
-            width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
-            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return false }
-        return drawFlipped(context, height: size.height, body)
-    }
-
-    private static func drawFlipped(_ context: CGContext, height: CGFloat, _ body: (CGContext) -> Bool) -> Bool {
-        context.translateBy(x: 0, y: height)
-        context.scaleBy(x: 1, y: -1)
-        UIGraphicsPushContext(context)
-        defer { UIGraphicsPopContext() }
-        return body(context)
+        guard let to = CVPixelBufferGetBaseAddress(buffer) else { return false }
+        let bytes = min(canvas.width, CVPixelBufferGetWidth(buffer)) * 4
+        let rows = min(canvas.height, CVPixelBufferGetHeight(buffer))
+        let fromRow = canvas.bytesPerRow, toRow = CVPixelBufferGetBytesPerRow(buffer)
+        if fromRow == toRow {
+            memcpy(to, from, fromRow * (rows - 1) + bytes)
+        } else {
+            for row in 0..<rows { memcpy(to + row * toRow, from + row * fromRow, bytes) }
+        }
+        return true
     }
 
     // MARK: - Motion JPEG
@@ -407,6 +449,14 @@ enum ClipWriter {
 }
 
 extension ClipWriter {
+    /// A file opened for joining. The track doesn't hold on to its asset,
+    /// so both are kept.
+    private struct Source: @unchecked Sendable {
+        var asset: AVURLAsset
+        var track: AVAssetTrack
+        var length: CMTime
+    }
+
     /// One clip from parts of others, one after another, without encoding
     /// again. All parts must be in the same format. `ranges` are seconds
     /// into each source; an end past the source's end stops at its end.
@@ -416,20 +466,35 @@ extension ClipWriter {
         guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw Failure.cannotStart("no composition track")
         }
-        var cursor = CMTime.zero
-        for part in parts {
-            let asset = AVURLAsset(url: part.url)
-            guard let source = try await asset.loadTracks(withMediaType: .video).first else {
-                throw Failure.failed("no video in \(part.url.lastPathComponent)")
+        // Opened side by side, and then put in their order.
+        let begun = Date()
+        var sources = [Source?](repeating: nil, count: parts.count)
+        try await withThrowingTaskGroup(of: (Int, Source).self) { group in
+            for (index, part) in parts.enumerated() {
+                let url = part.url
+                group.addTask {
+                    let asset = AVURLAsset(url: url)
+                    guard let found = try await asset.loadTracks(withMediaType: .video).first else {
+                        throw Failure.failed("no video in \(url.lastPathComponent)")
+                    }
+                    let length = try await asset.load(.duration)
+                    return (index, Source(asset: asset, track: found, length: length))
+                }
             }
-            let length = try await asset.load(.duration)
+            for try await (index, source) in group { sources[index] = source }
+        }
+        let loaded = Date()
+        var cursor = CMTime.zero
+        for (part, source) in zip(parts, sources) {
+            guard let source else { continue }
             let start = CMTime(seconds: max(part.from, 0), preferredTimescale: 600)
-            let end = CMTimeMinimum(CMTime(seconds: part.to, preferredTimescale: 600), length)
+            let end = CMTimeMinimum(CMTime(seconds: part.to, preferredTimescale: 600), source.length)
             guard start < end else { continue }
             let range = CMTimeRange(start: start, end: end)
-            try track.insertTimeRange(range, of: source, at: cursor)
+            try track.insertTimeRange(range, of: source.track, at: cursor)
             cursor = cursor + range.duration
         }
+        withExtendedLifetime(sources) {}
         guard cursor > .zero else { throw Failure.failed("joined clip is empty") }
         guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
             throw Failure.cannotStart("no passthrough export")
@@ -437,7 +502,10 @@ extension ClipWriter {
         let isMovie = first.url.pathExtension == "mov"
         let file = target.deletingPathExtension().appendingPathExtension(isMovie ? "mov" : "mp4")
         try? FileManager.default.removeItem(at: file)
+        let exporting = Date()
         try await session.export(to: file, as: isMovie ? .mov : .mp4)
+        let seconds = (loaded: loaded.timeIntervalSince(begun), exported: Date().timeIntervalSince(exporting))
+        LockArtLog.note("Joined \(parts.count) parts: loaded in \(String(format: "%.1f", seconds.loaded)) s, exported in \(String(format: "%.1f", seconds.exported)) s")
         return file
     }
 }

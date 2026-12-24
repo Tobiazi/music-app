@@ -224,7 +224,50 @@ final class LockArtStoreTests: XCTestCase {
         XCTAssertGreaterThan(CPUBudget.used(), 0)
     }
 
+    // MARK: - The order of parts
+
+    func testPartsAreMadeFromWhereTheSongWillBe() {
+        func order(_ position: Double, _ makeTime: Double, _ count: Int = 14) -> [Int] {
+            LockScreenArt.order(position: position, makeTime: makeTime, count: count)
+        }
+        XCTAssertEqual(order(0, 5).first, 0, "quick making starts with the first part")
+        XCTAssertEqual(order(0, 25).first, 1)
+        XCTAssertEqual(order(100, 3).first, 7)
+        XCTAssertEqual(order(400, 3).first, 13, "past the end the last part comes first")
+        XCTAssertEqual(order(0, 5, 1), [0])
+        for position in [0.0, 14, 100, 400] {
+            XCTAssertEqual(order(position, 3).sorted(), Array(0..<14), "every part once")
+        }
+    }
+
     // MARK: - Ids and crops
+
+    func testPartIdsFromThePrefixAreTheSame() {
+        let song = LyricTimeline(trackID: "1", lines: [.init(start: 1, text: "A")], style: .record, duration: 40)
+        let options = LockScreenArt.standardOptions
+        for chunk in 0..<song.chunkCount {
+            for hasLook in [true, false] {
+                XCTAssertEqual(
+                    LockScreenArt.chunkID(prefix: LockScreenArt.timelinePrefix(song), chunk, hasLook: hasLook, options: options),
+                    LockScreenArt.chunkID(song, chunk, hasLook: hasLook, options: options)
+                )
+            }
+        }
+    }
+
+    /// One look into the folder finds what asking for each clip finds.
+    func testMadeClipsAreFoundTogether() async throws {
+        let store = LockArtStore.shared
+        let video = newID("tl"), movie = newID("tl.♪"), missing = newID("tl")
+        let first = await store.clip(id: video, requested: false) { try Self.write("clip", $0) }
+        left.append(try XCTUnwrap(first))
+        let second = await store.clip(id: movie, requested: false) { try Self.write("clip", $0, "mov") }
+        left.append(try XCTUnwrap(second))
+        let found = await store.made(of: [video, movie, missing])
+        XCTAssertEqual(found, [video, movie])
+        let nothing = await store.made(of: [])
+        XCTAssertEqual(nothing, [])
+    }
 
     func testPartIdsStartWithThePinnedPrefix() {
         let line = LyricTimeline(trackID: "1", lines: [.init(start: 1, text: "A")], style: .neon, duration: 40)

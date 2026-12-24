@@ -214,6 +214,19 @@ enum LyricArtwork {
         var spot: CGRect = .zero
         /// The gradient's drifting colours.
         var glows: [UIColor] = []
+        /// The part that differs between two lines, for styles that draw
+        /// the line into `back`.
+        var lineRect: CGRect = .zero
+
+        /// The part that moves between two frames of the same line, on
+        /// whole pixels, or its edges would be blended twice.
+        var moving: CGRect {
+            switch scene.content.style {
+            case .gradient: canvas
+            case .record: spot.insetBy(dx: -2, dy: -2).integral.intersection(canvas)
+            case .neon: frontRect
+            }
+        }
     }
 
     /// The part of the canvas where text and objects go.
@@ -243,7 +256,9 @@ enum LyricArtwork {
         return Stage(visible: square, safe: square.insetBy(dx: side * 0.08, dy: side * 0.08), unit: side)
     }
 
-    static func prepare(_ scene: Scene, canvas: CGRect, tall: Bool) -> Prepared {
+    /// `wall` is the `back` of another line of the same neon song on the
+    /// same canvas, which looks the same.
+    static func prepare(_ scene: Scene, canvas: CGRect, tall: Bool, wall: UIImage? = nil) -> Prepared {
         let stage = Self.stage(for: canvas, tall: tall)
         var prepared = Prepared(scene: scene, canvas: canvas, stage: stage)
         let size = canvas.size
@@ -273,6 +288,10 @@ enum LyricArtwork {
                     cover.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
                 }
             }
+            let top = center.y + radius + u * 0.06
+            let box = CGRect(x: safe.minX, y: top, width: safe.width, height: max(safe.maxY - top, u * 0.1))
+            // With room for accents and tails that reach out of the box.
+            prepared.lineRect = around(box, by: u * 0.1, in: canvas)
             prepared.back = image(size: size) { context in
                 let cg = context.cgContext
                 look.color.setFill()
@@ -287,8 +306,6 @@ enum LyricArtwork {
                     UIColor(white: 1, alpha: step % 4 == 0 ? 0.07 : 0.035).setStroke()
                     cg.strokeEllipse(in: circle(center, radius * (0.42 + CGFloat(step) * 0.036)))
                 }
-                let top = center.y + radius + u * 0.06
-                let box = CGRect(x: safe.minX, y: top, width: safe.width, height: max(safe.maxY - top, u * 0.1))
                 let line = fitted(content.current, width: box.width, maxHeight: box.height, largest: u * 0.085, smallest: u * 0.05, scale: textScale) { size in
                     attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: look.ink, alignment: .center)
                 }
@@ -309,7 +326,7 @@ enum LyricArtwork {
             let tube = Look.isLight(look.color)
                 ? adjusted(look.color, brightness: 0.35, saturation: 1.3)
                 : adjusted(look.palette.first ?? look.color, brightness: 3, saturation: 1.3)
-            prepared.back = image(size: size) { context in
+            prepared.back = wall ?? image(size: size) { context in
                 let cg = context.cgContext
                 look.color.setFill()
                 cg.fill(canvas)
@@ -325,25 +342,32 @@ enum LyricArtwork {
                 }
             }
             prepared.frontRect = around(safe, by: u * 0.2, in: canvas)
-            let sign = { (glow: CGFloat, alpha: CGFloat) in
-                layerImage(prepared.frontRect) { context in
-                    let cg = context.cgContext
-                    let font = { (size: CGFloat) in UIFont(name: "SnellRoundhand-Black", size: size * 1.15) ?? UIFont.systemFont(ofSize: size, weight: .bold) }
-                    let line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06, scale: textScale) { size in
-                        attributes(font(size), color: UIColor(white: 1, alpha: alpha), alignment: .center, lineHeight: 0.95)
-                    }
-                    let lineHeight = min(height(of: line, width: safe.width), safe.height * 0.7)
-                    let rect = CGRect(x: safe.minX, y: safe.midY - lineHeight / 2, width: safe.width, height: lineHeight)
-                    cg.saveGState()
-                    cg.setShadow(offset: .zero, blur: u * 0.05 * glow, color: tube.cgColor)
-                    draw(line, in: rect)
-                    cg.setShadow(offset: .zero, blur: u * 0.015 * glow, color: tube.cgColor)
-                    draw(line, in: rect)
-                    cg.restoreGState()
-                }
+            let sign = { (line: NSAttributedString, rect: CGRect, glow: CGFloat, cg: CGContext) -> Void in
+                cg.saveGState()
+                cg.setShadow(offset: .zero, blur: u * 0.05 * glow, color: tube.cgColor)
+                draw(line, in: rect)
+                cg.setShadow(offset: .zero, blur: u * 0.015 * glow, color: tube.cgColor)
+                draw(line, in: rect)
+                cg.restoreGState()
             }
-            prepared.front = sign(1, 1)
-            prepared.frontAlternate = sign(0.25, 0.55)
+            // The size that fits is searched for once: the dimmed sign has
+            // the same line in the same place, only paler.
+            var line = NSAttributedString()
+            var rect = CGRect.zero
+            prepared.front = layerImage(prepared.frontRect) { context in
+                let font = { (size: CGFloat) in UIFont(name: "SnellRoundhand-Black", size: size * 1.15) ?? UIFont.systemFont(ofSize: size, weight: .bold) }
+                line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06, scale: textScale) { size in
+                    attributes(font(size), color: UIColor(white: 1, alpha: 1), alignment: .center, lineHeight: 0.95)
+                }
+                let lineHeight = min(height(of: line, width: safe.width), safe.height * 0.7)
+                rect = CGRect(x: safe.minX, y: safe.midY - lineHeight / 2, width: safe.width, height: lineHeight)
+                sign(line, rect, 1, context.cgContext)
+            }
+            let dimmed = NSMutableAttributedString(attributedString: line)
+            dimmed.addAttribute(.foregroundColor, value: UIColor(white: 1, alpha: 0.55), range: NSRange(location: 0, length: dimmed.length))
+            prepared.frontAlternate = layerImage(prepared.frontRect) { context in
+                sign(dimmed, rect, 0.25, context.cgContext)
+            }
         }
         return prepared
     }
@@ -377,25 +401,7 @@ enum LyricArtwork {
             }
 
         case .record:
-            let label = prepared.spot
-            let half = label.width / 2
-            cg.saveGState()
-            cg.addEllipse(in: label)
-            cg.clip()
-            cg.translateBy(x: label.midX, y: label.midY)
-            cg.rotate(by: CGFloat(2 * Double.pi * phase(time, 3)))
-            if let cover = prepared.label ?? look.cover {
-                cover.draw(in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
-            } else {
-                adjusted(look.color, brightness: 1.8).setFill()
-                cg.fill(CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
-                UIColor(white: 1, alpha: 0.5).setFill()
-                cg.fill(CGRect(x: -half * 0.1, y: -half, width: half * 0.2, height: half))
-            }
-            cg.restoreGState()
-            // The spindle.
-            look.color.setFill()
-            cg.fillEllipse(in: circle(CGPoint(x: label.midX, y: label.midY), u * 0.018))
+            drawLabel(prepared, time: time, cg)
 
         case .neon:
             guard lines else { return }
@@ -412,6 +418,30 @@ enum LyricArtwork {
         if lines { prepared.front?.draw(in: prepared.frontRect) }
     }
 
+    /// The record's label, turned as far as it is at `time`.
+    private static func drawLabel(_ prepared: Prepared, time: Double, _ cg: CGContext) {
+        let look = prepared.scene.look
+        let label = prepared.spot
+        let half = label.width / 2
+        cg.saveGState()
+        cg.addEllipse(in: label)
+        cg.clip()
+        cg.translateBy(x: label.midX, y: label.midY)
+        cg.rotate(by: CGFloat(2 * Double.pi * phase(time, 3)))
+        if let cover = prepared.label ?? look.cover {
+            cover.draw(in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+        } else {
+            adjusted(look.color, brightness: 1.8).setFill()
+            cg.fill(CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+            UIColor(white: 1, alpha: 0.5).setFill()
+            cg.fill(CGRect(x: -half * 0.1, y: -half, width: half * 0.2, height: half))
+        }
+        cg.restoreGState()
+        // The spindle.
+        look.color.setFill()
+        cg.fillEllipse(in: circle(CGPoint(x: label.midX, y: label.midY), prepared.stage.unit * 0.018))
+    }
+
     // MARK: - Transitions
 
     /// Frames a second while one line gives way to the next.
@@ -419,7 +449,7 @@ enum LyricArtwork {
 
     /// Whether the style keeps its lines in `front`, over the moving parts,
     /// so they can move on their own. The other styles draw the line into
-    /// the picture, so the whole picture cross-fades instead.
+    /// the picture, so the part of the picture around it cross-fades instead.
     static func movesLinesAlone(_ style: LyricArtworkStyle) -> Bool {
         switch style {
         case .gradient, .neon: true
@@ -461,15 +491,18 @@ enum LyricArtwork {
         let p = eased(progress)
         let style = to.scene.content.style
         guard movesLinesAlone(style) else {
-            // The line is part of the picture: the new picture fades in.
-            drawFrame(from, time: time, cg)
-            guard p > 0 else { return }
-            cg.saveGState()
-            cg.setAlpha(p)
-            cg.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawFrame(to, time: time, cg)
-            cg.endTransparencyLayer()
-            cg.restoreGState()
+            // The line is part of the picture. Only the part around it
+            // differs between the two, so only that fades. Fading the whole
+            // frame took 100 ms on the phone.
+            from.back?.draw(in: from.canvas)
+            if p > 0 {
+                cg.saveGState()
+                cg.clip(to: to.lineRect)
+                to.back?.draw(in: to.canvas, blendMode: .normal, alpha: p)
+                cg.restoreGState()
+            }
+            // The label turns the same under both lines.
+            drawLabel(to, time: time, cg)
             return
         }
 
@@ -642,15 +675,17 @@ enum LyricArtwork {
             }
             return breaksAnywhere ? word.map(String.init) : [String(word)]
         }
+        // Choruses repeat words, and each is measured once.
+        let measured = Set(words)
         let floor = max(min(smallest, largest), 1)
         var size = max(largest, floor)
         while true {
             let attributes = make(size)
             let string = NSAttributedString(string: text, attributes: attributes)
-            let widest = words.map { NSAttributedString(string: $0, attributes: attributes).size().width }.max() ?? 0
-            if size <= floor || (widest <= width && height(of: string, width: width) <= maxHeight) {
-                return string
-            }
+            if size <= floor { return string }
+            // One word that is too wide is enough to try a smaller size.
+            let tooWide = measured.contains { NSAttributedString(string: $0, attributes: attributes).size().width > width }
+            if !tooWide, height(of: string, width: width) <= maxHeight { return string }
             size = max(size * 0.93, floor)
         }
     }
