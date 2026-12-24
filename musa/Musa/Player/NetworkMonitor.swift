@@ -23,6 +23,8 @@ final class NetworkMonitor {
     private(set) var kind: NetworkKind = .other
     /// True on cellular and on personal hotspots.
     private(set) var isExpensive = false
+    /// True in Low Data Mode.
+    private(set) var isConstrained = false
     /// Goes up on every change of the network path, such as joining Wi-Fi or
     /// turning a VPN like Tailscale on or off, even when `kind` stays the same.
     private(set) var pathChanges = 0
@@ -33,9 +35,11 @@ final class NetworkMonitor {
         monitor.pathUpdateHandler = { [weak self] path in
             let kind = Self.kind(of: path)
             let expensive = path.isExpensive
+            let constrained = path.isConstrained
             Task { @MainActor in
                 self?.kind = kind
                 self?.isExpensive = expensive
+                self?.isConstrained = constrained
                 self?.pathChanges += 1
             }
         }

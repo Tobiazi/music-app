@@ -9,9 +9,9 @@ struct MusaApp: App {
     @State private var reporter: TidalPlayReporter
     @State private var navigation = AppNavigation()
     @State private var recents: RecentContexts
-    @State private var artworkColors = ArtworkColors()
+    @State private var artworkColors: ArtworkColors
     @State private var library: LibraryState
-    @State private var searchHistory = SearchHistory()
+    @State private var searchHistory: SearchHistory
     @State private var lyrics: LyricsController
     @State private var statsConnection: StatsConnection
     @State private var recorder: PlayRecorder
@@ -22,14 +22,19 @@ struct MusaApp: App {
     @State private var sessionRecorder: SessionRecorder
     @State private var logUploader: LogUploader
     @State private var history: PlayHistory
-    @State private var browse = BrowseStore()
+    @State private var browse: BrowseStore
     @State private var downloadLyricClips: DownloadLyricClips
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        LaunchTime.begin()
+        // Saved files are read on other threads from here on. Each store
+        // below waits only for its own file.
+        MusaPlayer.startLoadingQueue()
+        let savedColors = ArtworkColors.startLoading()
+        let savedUpdates = UpdatesStore.startLoading()
         // Before any request, so a recorded session or the replay test sees them all.
         NetworkTap.install()
-        MusaPlayer.startLoadingQueue()
         AppLog.note(.app, "Musa started")
         DiskCache.configureImageCache()
         let auth = TidalAuth()
@@ -67,7 +72,7 @@ struct MusaApp: App {
         let statsConnection = StatsConnection()
         _history = State(initialValue: PlayHistory(events: player.events))
         _catalog = State(initialValue: catalog)
-        _updates = State(initialValue: UpdatesStore(catalog: catalog))
+        _updates = State(initialValue: UpdatesStore(catalog: catalog, early: savedUpdates))
         _recents = State(initialValue: RecentContexts(events: player.events))
         _library = State(initialValue: LibraryState(catalog: catalog))
         let lockArt = LockScreenArt(player: player, catalog: catalog, settings: settings, network: network)
@@ -89,8 +94,17 @@ struct MusaApp: App {
             downloadLyricClips.start()
         }
         downloadLyricClips.start()
-        // Tracks downloaded before Musa kept details.
-        trackDetails.prefetch(Array(downloads.tracks.keys))
+        // Tracks downloaded before Musa kept details. It can wait until the
+        // first page shows.
+        Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            trackDetails.prefetch(Array(downloads.tracks.keys))
+        }
+        // Made here and not as starting values, which are made before the
+        // first line of this function.
+        _searchHistory = State(initialValue: SearchHistory())
+        _browse = State(initialValue: BrowseStore())
+        _artworkColors = State(initialValue: ArtworkColors(early: savedColors))
     }
 
     var body: some Scene {

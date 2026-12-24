@@ -39,11 +39,7 @@ final class ReplayTests: XCTestCase {
         // stop the replay. The screenshots show what happened.
         continueAfterFailure = true
 
-        app = XCUIApplication()
-        for key in ["MUSA_FAKE_TIDAL", "MUSA_USER_ID", "MUSA_COUNTRY", "MUSA_STATS_ADDRESS", "MUSA_STATS_TOKEN"] {
-            app.launchEnvironment[key] = environment[key]
-        }
-        app.launch()
+        launch()
         pause(4)
         let frame = app.windows.firstMatch.frame
         if frame.width > 0, frame.height > 0 {
@@ -68,6 +64,35 @@ final class ReplayTests: XCTestCase {
             screenshot(String(format: "%04d ", step.index) + "\(step.kind)\(label) on \(step.screen)\(note)")
         }
         print("Replay: \(drifted) of \(replay.events.count) steps started on another screen than recorded.")
+    }
+
+    /// The pages other than Home are built a moment after the launch. One
+    /// that is opened before that, by a tap or a swipe, must be there anyway.
+    func testTabsRightAfterTheLaunch() throws {
+        guard ProcessInfo.processInfo.environment["MUSA_REPLAY_EVENTS"] != nil else {
+            throw XCTSkip("Needs the fake Tidal server of the UI replay workflow.")
+        }
+        for tab in ["settings", "library", "search", "stats"] {
+            launch()
+            let button = app.descendants(matching: .any)["tab.\(tab)"]
+            XCTAssertTrue(button.waitForExistence(timeout: 20))
+            button.tap()
+            let title = app.staticTexts[tab.capitalized]
+            XCTAssertTrue(title.waitForExistence(timeout: 5), "\(tab) is empty after a tap at once")
+            pause(0.6)
+            XCTAssertEqual(currentScreen(), tab)
+            screenshot("0000 at once \(tab)")
+            app.terminate()
+        }
+    }
+
+    private func launch() {
+        let environment = ProcessInfo.processInfo.environment
+        app = XCUIApplication()
+        for key in ["MUSA_FAKE_TIDAL", "MUSA_USER_ID", "MUSA_COUNTRY", "MUSA_STATS_ADDRESS", "MUSA_STATS_TOKEN"] {
+            app.launchEnvironment[key] = environment[key]
+        }
+        app.launch()
     }
 
     /// The screen Musa shows, as ContentView names it in test mode. Nil while

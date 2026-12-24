@@ -31,16 +31,8 @@ struct NowPlayingView: View {
                 colorURL: player.current?.track.coverURL(width: 160)
             )
         }
+        .background { NextCovers() }
         .environment(\.colorScheme, .dark)
-        // The next track's big cover, so a skip shows it at once. Not for
-        // tracks that are skipped quickly.
-        .task(id: player.current?.id) {
-            try? await Task.sleep(for: .seconds(3))
-            // Read here and not in the body, which would then be made again
-            // at every change of the queue.
-            guard !Task.isCancelled, let url = player.queue.nextEntry?.track.coverURL(width: 1080) else { return }
-            _ = await ImageStore.shared.image(for: url)
-        }
         // The main view's own messages are behind this sheet.
         .overlay(alignment: .top) { ToastView() }
         .sheet(isPresented: $showsQueue) {
@@ -79,7 +71,8 @@ struct NowPlayingView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 8)
             } else {
-                ArtworkView(url: track.coverURL(width: 1080))
+                // The player and the background have loaded the smaller one.
+                ArtworkView(url: track.coverURL(width: 1080), standIn: track.coverURL(width: 640))
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                     .scaleEffect(player.isPlaying ? 1 : 0.9)
                     .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
@@ -219,6 +212,26 @@ struct NowPlayingView: View {
     }
 }
 
+/// Loads the next track's covers while Now Playing is open, so a skip shows
+/// them at once. In a view of its own, since it reads the queue: the page
+/// would redraw for each change of it.
+private struct NextCovers: View {
+    @Environment(MusaPlayer.self) private var player
+    @Environment(NetworkMonitor.self) private var network
+
+    var body: some View {
+        let next = player.queue.nextEntry?.track
+        Color.clear
+            .task(id: next?.id) {
+                guard let next, !network.isConstrained else { return }
+                // Not for the tracks that quick skips pass.
+                try? await Task.sleep(for: .seconds(1))
+                guard !Task.isCancelled, let url = next.coverURL(width: 1080) else { return }
+                _ = await ImageStore.shared.image(for: url, inLine: true)
+            }
+    }
+}
+
 /// Synced lyrics that follow the song, with buttons to shift them when they're off.
 private struct LyricsPanel: View {
     /// The sync buttons show after a long press on the lyrics button.
@@ -269,18 +282,13 @@ private struct LyricsPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(found.lines) { line in
-                        let isCurrent = line.id == lyrics.currentIndex
-                        // Plain bold system text that only changes brightness,
-                        // since scaling text makes it look soft.
-                        Text(line.text.isEmpty ? "♪" : line.text)
-                            .font(lineFont)
-                            .lineSpacing(2)
-                            .multilineTextAlignment(settings.centersLyrics ? .center : .leading)
-                            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.32))
-                            .frame(maxWidth: .infinity, alignment: settings.centersLyrics ? .center : .leading)
-                            .contentShape(Rectangle())
-                            .onTapGesture { player.seek(to: lyrics.position(of: line)) }
-                            .id(line.id)
+                        LyricLineText(
+                            text: line.text, isCurrent: line.id == lyrics.currentIndex,
+                            size: settings.lyricsTextSize.points, isCentered: settings.centersLyrics
+                        )
+                        .contentShape(Rectangle())
+                        .onTapGesture { player.seek(to: lyrics.position(of: line)) }
+                        .id(line.id)
                     }
                 }
                 .padding(.vertical, 40)
@@ -340,6 +348,26 @@ private struct LyricsPanel: View {
     }
 }
 
+/// One line of the synced lyrics. In a view of its own, so only the two
+/// lines that change are drawn again when the song moves on.
+private struct LyricLineText: View {
+    let text: String
+    let isCurrent: Bool
+    let size: CGFloat
+    let isCentered: Bool
+
+    var body: some View {
+        // Plain bold system text that only changes brightness, since scaling
+        // text makes it look soft.
+        Text(text.isEmpty ? "♪" : text)
+            .font(.system(size: size, weight: .bold))
+            .lineSpacing(2)
+            .multilineTextAlignment(isCentered ? .center : .leading)
+            .foregroundStyle(isCurrent ? Color.white : Color.white.opacity(0.32))
+            .frame(maxWidth: .infinity, alignment: isCentered ? .center : .leading)
+    }
+}
+
 /// What's behind Now Playing, as picked in Settings: the cover blurred, its
 /// colour, the page colour or black. Dark enough for white text.
 private struct NowPlayingBackground: View {
@@ -381,8 +409,9 @@ private struct NowPlayingBackground: View {
         // so its scaled-to-fill size stays inside the screen.
         Color.black
             .overlay {
-                RemoteImage(url: url) { Color.clear }
-                .blur(radius: 70)
+                GeometryReader { proxy in
+                    BlurredCoverView(url: url, area: proxy.size)
+                }
                 .saturation(1.4)
                 .opacity(0.9)
             }

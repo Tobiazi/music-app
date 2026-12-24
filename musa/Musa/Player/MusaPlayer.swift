@@ -1688,6 +1688,8 @@ final class MusaPlayer {
             }
             self.artwork = Self.makeArtwork(image)
             self.updateNowPlaying()
+            // Only phones without moving artwork draw the lyrics here.
+            guard !LockScreenArt.isSupported else { return }
             let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: image) }.value
             guard self.artworkTrackID == trackID else { return }
             self.lyricLook = look

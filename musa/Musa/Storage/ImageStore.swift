@@ -9,9 +9,10 @@ import UIKit
 final class ImageStore {
     static let shared = ImageStore()
 
-    private let memory = NSCache<NSURL, UIImage>()
-    /// Loads under way, so views showing the same cover share one.
-    private var loading: [URL: Task<UIImage?, Never>] = [:]
+    private let memory: NSCache<NSURL, UIImage>
+    /// The loads, so views showing the same cover share one and a quick
+    /// scroll doesn't start hundreds.
+    private let line: LoadLine<URL, UIImage>
 
     /// Covers saved for downloaded tracks, named by a hash of their URL.
     nonisolated static let coversFolder: URL = {
@@ -21,37 +22,57 @@ final class ImageStore {
     }()
 
     private init() {
+        let memory = NSCache<NSURL, UIImage>()
+        self.memory = memory
+        line = LoadLine(
+            // About a screen of covers.
+            limit: 16,
+            load: { await ImageStore.load($0) },
+            loaded: { url, image in
+                let pixels = image.size.width * image.size.height * image.scale * image.scale
+                memory.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
+            }
+        )
         // By decoded size: a big cover takes megabytes.
-        memory.totalCostLimit = 150_000_000
+        let openLimit = 150_000_000, backgroundLimit = 20_000_000
+        memory.totalCostLimit = UIApplication.shared.applicationState == .background ? backgroundLimit : openLimit
         // When iOS needs memory it stops the biggest apps in the background
-        // first, and the music with Musa. Covers load again quickly.
-        NotificationCenter.default.addObserver(
-            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [memory] _ in memory.removeAllObjects() }
+        // first, and the music with Musa. Covers load again quickly. The
+        // limit is lower there, since each track that plays adds its cover.
+        let center = NotificationCenter.default
+        center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { _ in
+            memory.removeAllObjects()
+            memory.totalCostLimit = backgroundLimit
+        }
+        // The second one also comes at a launch.
+        for name in [UIApplication.willEnterForegroundNotification, UIApplication.didBecomeActiveNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { _ in memory.totalCostLimit = openLimit }
+        }
     }
 
     nonisolated static func localFile(for url: URL) -> URL {
-        let hash = Insecure.SHA1.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return coversFolder.appending(path: hash + ".jpg")
+        var name: [UInt8] = []
+        name.reserveCapacity(40)
+        for byte in Insecure.SHA1.hash(data: Data(url.absoluteString.utf8)) {
+            name.append(hexDigits[Int(byte >> 4)])
+            name.append(hexDigits[Int(byte & 15)])
+        }
+        return coversFolder.appending(path: String(decoding: name, as: UTF8.self) + ".jpg")
     }
+
+    nonisolated private static let hexDigits = Array("0123456789abcdef".utf8)
 
     func cached(_ url: URL) -> UIImage? {
         memory.object(forKey: url as NSURL)
     }
 
-    func image(for url: URL) async -> UIImage? {
+    /// The cover, from memory or loaded. Views ask with `inLine`, so covers
+    /// that scrolled away don't hold up the ones on the screen, and get nil
+    /// when their task is cancelled. Everything else starts its load at once.
+    func image(for url: URL, inLine: Bool = false) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
-        if let running = loading[url] { return await running.value }
-        // Off the main thread: reading the disk and decoding.
-        let task = Task.detached(priority: .userInitiated) { await Self.load(url) }
-        loading[url] = task
-        let image = await task.value
-        loading[url] = nil
-        if let image {
-            let pixels = image.size.width * image.size.height * image.scale * image.scale
-            memory.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
-        }
-        return image
+        if inLine { return await line.valueInLine(for: url) }
+        return await line.valueNow(for: url)
     }
 
     nonisolated private static func load(_ url: URL) async -> UIImage? {
@@ -88,17 +109,24 @@ final class ImageStore {
 /// again as soon as the network comes back.
 struct RemoteImage<Placeholder: View>: View {
     let url: URL?
+    /// A smaller copy of the same cover, shown until the cover is there.
+    let standIn: URL?
     @ViewBuilder let placeholder: Placeholder
 
     /// Optional, so the view also works where the monitor isn't in the
     /// environment, such as a context menu preview.
     @Environment(NetworkMonitor.self) private var network: NetworkMonitor?
     @State private var image: UIImage?
+    /// The URL whose cover `image` is. Not set for a stand-in.
+    @State private var shownURL: URL?
 
-    init(url: URL?, @ViewBuilder placeholder: () -> Placeholder) {
+    init(url: URL?, standIn: URL? = nil, @ViewBuilder placeholder: () -> Placeholder) {
         self.url = url
+        self.standIn = standIn
         self.placeholder = placeholder()
-        _image = State(initialValue: url.flatMap { ImageStore.shared.cached($0) })
+        let hit = url.flatMap { ImageStore.shared.cached($0) }
+        _image = State(initialValue: hit ?? standIn.flatMap { ImageStore.shared.cached($0) })
+        _shownURL = State(initialValue: hit == nil ? nil : url)
     }
 
     var body: some View {
@@ -112,19 +140,49 @@ struct RemoteImage<Placeholder: View>: View {
         .task(id: LoadKey(url: url, isOnline: network?.kind != .offline)) {
             guard let url else {
                 image = nil
+                shownURL = nil
                 return
             }
             if let hit = ImageStore.shared.cached(url) {
                 image = hit
+                shownURL = url
                 return
             }
-            let loaded = await ImageStore.shared.image(for: url)
+            // Loaded beside the cover, and only shown before it. Not over the
+            // cover itself, which may still show after it left the memory.
+            var early: Task<Void, Never>?
+            if let standIn, shownURL != url {
+                if let hit = ImageStore.shared.cached(standIn) {
+                    image = hit
+                    shownURL = nil
+                } else {
+                    early = Task {
+                        let found = await ImageStore.shared.image(for: standIn, inLine: true)
+                        guard let found, !Task.isCancelled else { return }
+                        image = found
+                        shownURL = nil
+                    }
+                }
+            }
+            let loaded = await ImageStore.shared.image(for: url, inLine: true)
             // The view may have moved on to another cover meanwhile.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                early?.cancel()
+                return
+            }
             if let loaded {
+                early?.cancel()
                 image = loaded
-            } else if image != nil, ImageStore.shared.cached(url) == nil {
+                shownURL = url
+                return
+            }
+            // Without the cover, its stand-in stays.
+            await early?.value
+            guard !Task.isCancelled else { return }
+            if let standIn, ImageStore.shared.cached(standIn) != nil { return }
+            if image != nil, ImageStore.shared.cached(url) == nil {
                 image = nil
+                shownURL = nil
             }
         }
     }

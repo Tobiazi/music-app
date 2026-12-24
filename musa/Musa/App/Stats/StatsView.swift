@@ -46,7 +46,7 @@ struct StatsView: View {
     @Environment(AppNavigation.self) private var navigation
     @Environment(\.scenePhase) private var scenePhase
 
-    @State private var layout = StatsLayout()
+    @State private var layout = StatsLayout.shared
     @State private var results = StatsResults()
     /// The page's period, kept between launches. Widgets with their own
     /// timespan ignore it.

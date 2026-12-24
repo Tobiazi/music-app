@@ -37,6 +37,10 @@ private struct MainView: View {
     /// The height of the mini player and tab bar. Every page's scroll views
     /// get this much room at the bottom, so nothing ends up behind them.
     @State private var dockHeight: CGFloat = 140
+    /// The tabs whose pages are built. Only Home is there in the first frame,
+    /// so the launch doesn't wait for the other four. They follow in the next
+    /// moments, or at once when a tab opens. A built page is never taken away.
+    @State private var built: Set<AppTab> = [.home]
 
     var body: some View {
         @Bindable var navigation = navigation
@@ -44,11 +48,17 @@ private struct MainView: View {
             ScrollView(.horizontal) {
                 HStack(spacing: 0) {
                     ForEach(AppTab.allCases) { tab in
-                        page(tab)
-                            .contentMargins(.bottom, dockHeight + 8, for: .scrollContent)
-                            .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
-                            .containerRelativeFrame(.horizontal)
-                            .id(tab)
+                        Group {
+                            if built.contains(tab) {
+                                page(tab).transition(.identity)
+                            } else {
+                                UnbuiltPage()
+                            }
+                        }
+                        .contentMargins(.bottom, dockHeight + 8, for: .scrollContent)
+                        .contentMargins(.bottom, dockHeight, for: .scrollIndicators)
+                        .containerRelativeFrame(.horizontal)
+                        .id(tab)
                     }
                 }
                 .scrollTargetLayout()
@@ -59,6 +69,8 @@ private struct MainView: View {
             .scrollDisabled(!navigation.canSwipeTabs)
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             .onScrollPhaseChange { _, phase in
+                // Every page can come into view while it moves.
+                if phase != .idle { $built.build(AppTab.allCases) }
                 if phase == .idle, navigation.tab != landedTab {
                     landedTab = navigation.tab
                     landTick += 1
@@ -78,7 +90,7 @@ private struct MainView: View {
                 } else {
                     MiniPlayerView()
                 }
-                MusaTabBar()
+                MusaTabBar(built: $built)
             }
             .animation(.snappy, value: navigation.activeSelection == nil)
             .padding(.horizontal, 12)
@@ -122,6 +134,7 @@ private struct MainView: View {
         }
         .onChange(of: scrolledTab) { _, new in
             if let new, new != navigation.tab {
+                $built.build([new])
                 navigation.tab = new
                 swipeTick += 1
             }
@@ -130,6 +143,7 @@ private struct MainView: View {
         .sensoryFeedback(.selection, trigger: swipeTick) { _, _ in settings.tabHaptics == .twice }
         .sensoryFeedback(.selection, trigger: landTick) { _, _ in settings.tabHaptics == .twice }
         .onChange(of: navigation.tab) { _, new in
+            $built.build([new])
             if scrolledTab != new {
                 withAnimation(.snappy) { scrolledTab = new }
             }
@@ -158,8 +172,20 @@ private struct MainView: View {
             }
         }
         // A new login starts on Home, wherever the last one was logged out.
-        .onAppear { navigation.tab = .home }
+        .onAppear {
+            navigation.tab = .home
+            LaunchTime.firstPageAppeared()
+        }
         .task { await library.refresh() }
+        // One page at a time, so none of them holds up a frame for long.
+        .task {
+            try? await Task.sleep(for: .milliseconds(150))
+            for tab in AppTab.allCases where tab != .home {
+                guard !Task.isCancelled else { return }
+                $built.build([tab])
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await library.refreshIfStale() } }
         }
@@ -198,11 +224,35 @@ private struct MainView: View {
     }
 }
 
+/// In place of a tab that isn't built yet, in the pages' colour.
+private struct UnbuiltPage: View {
+    @Environment(\.musaPalette) private var palette
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        (palette?.page(scheme) ?? Color(.systemBackground)).ignoresSafeArea()
+    }
+}
+
+private extension Binding where Value == Set<AppTab> {
+    /// Adds tabs to the built ones without an animation, or a page would
+    /// fade in when the tab bar opens it.
+    func build(_ tabs: [AppTab]) {
+        guard !wrappedValue.isSuperset(of: tabs) else { return }
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { wrappedValue.formUnion(tabs) }
+    }
+}
+
 /// Five icons in a glass capsule. The selected one sits on a tinted pill.
 /// Like the system tab bar, pressing grows the bar a little, and sliding the
 /// finger along it moves the pill; letting go opens the tab under the finger.
 /// Tapping the open tab again goes back to its first screen.
 private struct MusaTabBar: View {
+    /// The tabs whose pages are built. The one that opens is added first.
+    @Binding var built: Set<AppTab>
+
     @Environment(AppNavigation.self) private var navigation
     @Environment(AppSettings.self) private var settings
     @Namespace private var selection
@@ -294,6 +344,7 @@ private struct MusaTabBar: View {
     }
 
     private func open(_ tab: AppTab) {
+        $built.build([tab])
         withAnimation(.snappy) { navigation.tab = tab }
     }
 }
