@@ -63,8 +63,13 @@ CREATE TABLE IF NOT EXISTS plays (
     received_at REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS plays_started_at ON plays(started_at);
-CREATE INDEX IF NOT EXISTS plays_date_track ON plays(local_date, track_id);
-CREATE INDEX IF NOT EXISTS plays_track_date ON plays(track_id, local_date);
+-- These hold every column that most stats read, so SQLite doesn't look up
+-- each play's row. They begin with the same columns as the two before them.
+CREATE INDEX IF NOT EXISTS plays_cover ON plays(
+    local_date, track_id, ms_played, duration_ms, end_reason, local_hour, local_weekday);
+CREATE INDEX IF NOT EXISTS plays_firsts ON plays(track_id, local_date, ms_played, duration_ms);
+DROP INDEX IF EXISTS plays_date_track;
+DROP INDEX IF EXISTS plays_track_date;
 
 CREATE TABLE IF NOT EXISTS tracks (
     id TEXT PRIMARY KEY,
@@ -85,6 +90,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     updated_at REAL
 );
 CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id);
+CREATE INDEX IF NOT EXISTS tracks_cover ON tracks(id, album_id, bpm, key, key_scale, popularity);
 
 CREATE TABLE IF NOT EXISTS albums (
     id TEXT PRIMARY KEY,
@@ -191,6 +197,8 @@ def init_db(path):
             for name, sql_type in added.items():
                 if name not in present:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {sql_type}")
+        # After the loop above, since an older database gets details_at there.
+        conn.execute("CREATE INDEX IF NOT EXISTS tracks_missing ON tracks(id) WHERE details_at IS NULL")
         conn.commit()
     finally:
         conn.close()

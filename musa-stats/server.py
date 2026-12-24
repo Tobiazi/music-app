@@ -32,6 +32,7 @@ from werkzeug.exceptions import HTTPException
 
 import db
 import stats
+from answers import Answers
 
 HERE = Path(__file__).resolve().parent
 DEFAULT_ALLOW = "192.168.1.0/24,100.64.0.0/10,127.0.0.0/8,::1/128"
@@ -109,6 +110,7 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
     today = today or db.local_today
     sessions_dir = Path(sessions_dir or os.environ.get("MUSA_SESSIONS") or HERE / "debug-sessions")
     db.init_db(db_path)
+    answers = Answers(db_path)
 
     def conn():
         if "db" not in g:
@@ -316,11 +318,24 @@ def create_app(db_path=None, token=None, today=None, allow=None, sessions_dir=No
 
     def add_stat_routes(st):
         def api(**path_values):
-            try:
-                body = stats.run(st, conn(), request.args, path_values, today())
-            except stats.ParamError as e:
-                abort(400, description=str(e))
-            return jsonify(body)
+            day = today()
+            version = answers.current_version()
+            key = (request.path, request.query_string, day)
+            found = answers.get(key, version)
+            if found is None:
+                try:
+                    body = stats.run(st, conn(), request.args, path_values, day)
+                except stats.ParamError as e:
+                    abort(400, description=str(e))
+                found = answers.keep(key, version, jsonify(body).get_data())
+            body, packed = found
+            use_gzip = packed is not None and "gzip" in request.accept_encodings
+            response = app.response_class(packed if use_gzip else body, mimetype="application/json")
+            if packed is not None:
+                response.headers["Vary"] = "Accept-Encoding"
+            if use_gzip:
+                response.headers["Content-Encoding"] = "gzip"
+            return response
 
         def page(**path_values):
             return render_template("view.html", stat=st.catalog(), scripts=view_scripts())

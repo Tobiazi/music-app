@@ -8,6 +8,7 @@ listens that have a genre, and shares add up to 1.
 """
 import math
 from collections import defaultdict
+from decimal import ROUND_HALF_UP, Decimal
 
 from .core import Bar, BarList, Donut, Histogram, Line, ParamError, Query, Stack, Tiles, stat
 
@@ -15,15 +16,54 @@ BUCKET_CHOICES = ["auto", "day", "week", "month"]
 TAGS = {"genres": ("track_genres", "genre"), "moods": ("track_moods", "mood")}
 
 
-def tagged(q: Query, table, column, start=None, end=None):
-    """SQL for the counted plays in the period that have a tag, one row per
-    play and tag, with `w` the play's share of the tag (1 / number of tags)."""
-    return f"""SELECT p.local_date, p.ms_played, tg.{column} AS tag, 1.0 / n.n AS w
-               FROM {q.plays} p
-               JOIN {table} tg ON tg.track_id = p.track_id
-               JOIN (SELECT track_id, COUNT(*) AS n FROM {table} GROUP BY track_id) n
-                 ON n.track_id = p.track_id
-               WHERE {q.between(start or q.start, end or q.end)}"""
+def half_up(value, digits):
+    """Rounds like SQLite's ROUND: the exact stored value, halves away from zero."""
+    return float(Decimal(value).quantize(Decimal(1).scaleb(-digits), ROUND_HALF_UP))
+
+
+# A listen's weight is the double 1.0 / n. As a whole number of these units
+# every sum is exact, so it doesn't matter in which order the plays add up.
+UNIT = 2 ** 64
+
+
+class Heard(dict):
+    """The plays of one tag: {number of tags of the track: [plays, ms]}. `ms`
+    is None when no play has a length."""
+
+    def add(self, tags, plays, ms):
+        part = self.setdefault(tags, [0, None])
+        part[0] += plays
+        if ms is not None:
+            part[1] = (part[1] or 0) + ms
+
+    @property
+    def listens(self):
+        """The plays, each split evenly among its track's tags."""
+        return sum(plays * int(1.0 / tags * UNIT) for tags, (plays, _) in self.items()) / UNIT
+
+    @property
+    def minutes(self):
+        parts = [ms / tags for tags, (_, ms) in self.items() if ms is not None]
+        return half_up(math.fsum(parts) / 60000, 1) if parts else None
+
+
+def tag_mix(q: Query, table, column, bucket=None, start=None, end=None):
+    """{bucket: {tag: Heard}}, both in order. Plays are counted per bucket and
+    track first, so each track's tags are read once per bucket and not once
+    per play. Without a bucket the only key is None."""
+    t = q.bucket_sql(bucket) if bucket else "NULL"
+    out = defaultdict(lambda: defaultdict(Heard))
+    for t, tag, tags, plays, ms in q.conn.execute(
+        f"""WITH heard AS MATERIALIZED (
+                SELECT {t} AS t, p.track_id, COUNT(*) AS plays, SUM(p.ms_played) AS ms,
+                       (SELECT COUNT(*) FROM {table} c WHERE c.track_id = p.track_id) AS tags
+                FROM {q.plays} p WHERE {q.between(start or q.start, end or q.end)} GROUP BY 1, 2)
+            SELECT h.t, tg.{column}, h.tags, SUM(h.plays), SUM(h.ms)
+            FROM heard h JOIN {table} tg ON tg.track_id = h.track_id
+            GROUP BY 1, 2, 3 ORDER BY 1, 2, 3"""
+    ):
+        out[t][tag].add(tags, plays, ms)
+    return out
 
 
 def coverage(q: Query, table, start=None, end=None):
@@ -38,8 +78,18 @@ def coverage(q: Query, table, start=None, end=None):
 
 def shares(q: Query, table, column, start=None, end=None):
     """{tag: weighted listens} for a date range."""
-    return {r["tag"]: r["w"] for r in q.rows(
-        f"SELECT tag, SUM(w) AS w FROM ({tagged(q, table, column, start, end)}) GROUP BY tag")}
+    return {tag: heard.listens for tag, heard in tag_mix(q, table, column, None, start, end)[None].items()}
+
+
+def shares_by_bucket(q: Query, bucket):
+    """{bucket: {genre: weighted listens}}, and the same for the whole period."""
+    per_bucket, whole = {}, defaultdict(Heard)
+    for t, mix in tag_mix(q, "track_genres", "genre", bucket).items():
+        per_bucket[t] = {genre: heard.listens for genre, heard in mix.items()}
+        for genre, heard in mix.items():
+            for tags, (plays, ms) in heard.items():
+                whole[genre].add(tags, plays, ms)
+    return per_bucket, {genre: whole[genre].listens for genre in sorted(whole)}
 
 
 def bucket_for(q: Query, bucket):
@@ -53,26 +103,20 @@ def bucket_for(q: Query, bucket):
 def top_tags(q: Query, kind, limit):
     table, column = TAGS[kind]
     q.info["coverage"] = coverage(q, table)
-    rows = q.rows(
-        f"""SELECT tag AS {column}, ROUND(SUM(w), 1) AS weighted_listens, SUM(w) AS exact,
-                   ROUND(SUM(w * ms_played) / 60000.0, 1) AS minutes
-            FROM ({tagged(q, table, column)})
-            GROUP BY tag ORDER BY SUM(w) DESC, tag LIMIT ?""",
-        min(limit, 500),
-    )
-    total = sum(shares(q, table, column).values())
     bucket = q.auto_bucket()
     q.info["series_bucket"] = bucket
-    found = defaultdict(list)
-    for r in q.rows(
-        f"""SELECT tag, {q.bucket_sql(bucket, 'local_date')} AS t, ROUND(SUM(w), 1) AS listens
-            FROM ({tagged(q, table, column)}) GROUP BY 1, 2"""
-    ):
-        found[r["tag"]].append({"t": r["t"], "listens": r["listens"]})
-    for r in rows:
-        r["share"] = round(r.pop("exact") / total, 3)
-        r["series"] = q.fill(found[r[column]], bucket, {"listens": 0})
-    return rows
+    whole, found = defaultdict(Heard), defaultdict(list)
+    for t, mix in tag_mix(q, table, column, bucket).items():
+        for tag, heard in mix.items():
+            found[tag].append({"t": t, "listens": half_up(heard.listens, 1)})
+            for tags, (plays, ms) in heard.items():
+                whole[tag].add(tags, plays, ms)
+    weights = {tag: whole[tag].listens for tag in sorted(whole)}
+    total = sum(weights.values())
+    ranked = sorted(weights.items(), key=lambda kv: (-kv[1], kv[0]))[:min(limit, 500)]
+    return [{column: tag, "weighted_listens": half_up(w, 1), "minutes": whole[tag].minutes,
+             "share": round(w / total, 3), "series": q.fill(found[tag], bucket, {"listens": 0})}
+            for tag, w in ranked]
 
 
 @stat(
@@ -116,15 +160,9 @@ def genre_timeline(q: Query, bucket="auto", top=6):
     bucket = bucket_for(q, bucket)
     q.info["bucket"] = bucket
     q.info["coverage"] = coverage(q, "track_genres")
-    overall = shares(q, "track_genres", "genre")
+    per_bucket, overall = shares_by_bucket(q, bucket)
     names = [g for g, _ in sorted(overall.items(), key=lambda kv: (-kv[1], kv[0]))[:max(top, 1)]]
     q.info["genres"] = names + (["other"] if len(overall) > len(names) else [])
-    per_bucket = defaultdict(dict)
-    for r in q.rows(
-        f"""SELECT {q.bucket_sql(bucket, 'local_date')} AS t, tag, SUM(w) AS w
-            FROM ({tagged(q, 'track_genres', 'genre')}) GROUP BY 1, 2"""
-    ):
-        per_bucket[r["t"]][r["tag"]] = r["w"]
     out = []
     for t in q.buckets(bucket):
         mix = per_bucket.get(t, {})
@@ -207,12 +245,7 @@ def taste_shifts(q: Query, bucket="auto"):
     bucket = bucket_for(q, bucket)
     q.info["bucket"] = bucket
     q.info["coverage"] = coverage(q, "track_genres")
-    per_bucket = defaultdict(dict)
-    for r in q.rows(
-        f"""SELECT {q.bucket_sql(bucket, 'local_date')} AS t, tag, SUM(w) AS w
-            FROM ({tagged(q, 'track_genres', 'genre')}) GROUP BY 1, 2"""
-    ):
-        per_bucket[r["t"]][r["tag"]] = r["w"]
+    per_bucket, _ = shares_by_bucket(q, bucket)
     genres_in_period = len({g for mix in per_bucket.values() for g in mix})
     out, previous, switches = [], None, []
     for t in q.buckets(bucket):
@@ -253,17 +286,21 @@ def release_years(q: Query, by="decade"):
     label = f"({year} / 10 * 10) || 's'" if by == "decade" else f"CAST({year} AS TEXT)"
     base = f"""FROM {q.plays} p JOIN tracks t ON t.id = p.track_id JOIN albums al ON al.id = t.album_id
                WHERE {q.where} AND al.release_date GLOB '[0-9][0-9][0-9][0-9]*'"""
-    rows = q.rows(
-        f"""SELECT {label} AS value, COUNT(*) AS listens,
-                   ROUND(COALESCE(SUM(p.ms_played), 0) / 60000.0, 1) AS minutes
-            {base} GROUP BY 1 ORDER BY MIN({year})"""
-    )
-    total = sum(r["listens"] for r in rows)
-    for r in rows:
-        r["share"] = round(r["listens"] / total, 3)
-    years = [r["y"] for r in q.rows(f"SELECT {year} AS y {base} ORDER BY 1")]
-    q.info["median_year"] = years[len(years) // 2] if years else None
-    return rows
+    years = q.conn.execute(
+        f"SELECT {year}, COUNT(*), COALESCE(SUM(p.ms_played), 0) {base} GROUP BY 1 ORDER BY 1").fetchall()
+    total = sum(n for _, n, _ in years)
+    groups, seen, median = {}, 0, None
+    for y, n, ms in years:
+        value = f"{y // 10 * 10}s" if by == "decade" else str(y)
+        row = groups.setdefault(value, [0, 0])
+        row[0] += n
+        row[1] += ms
+        if median is None and seen + n > total // 2:
+            median = y
+        seen += n
+    q.info["median_year"] = median
+    return [{"value": v, "listens": n, "minutes": half_up(ms / 60000, 1), "share": round(n / total, 3)}
+            for v, (n, ms) in groups.items()]
 
 
 @stat(

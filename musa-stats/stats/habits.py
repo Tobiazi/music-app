@@ -63,7 +63,7 @@ def sessions(q: Query, bucket="auto"):
     """
     bucket = bucket_for(q, bucket)
     q.info["bucket"] = bucket
-    plays = q.rows(
+    plays = q.conn.execute(
         f"""SELECT p.started_at,
                    COALESCE(p.ended_at, p.started_at + (COALESCE(p.ms_played, 0)
                             + COALESCE(p.paused_ms, 0)) / 1000.0) AS ended_at,
@@ -71,12 +71,13 @@ def sessions(q: Query, bucket="auto"):
             FROM {q.plays} p WHERE {q.where} ORDER BY p.started_at"""
     )
     found = []  # [start, end, ms]
-    for p in plays:
-        if found and p["started_at"] - found[-1][1] <= SESSION_GAP_S:
-            found[-1][1] = max(found[-1][1], p["ended_at"])
-            found[-1][2] += p["ms_played"] or 0
+    for started, ended, ms in plays:
+        if found and started - found[-1][1] <= SESSION_GAP_S:
+            last = found[-1]
+            last[1] = max(last[1], ended)
+            last[2] += ms or 0
         else:
-            found.append([p["started_at"], p["ended_at"], p["ms_played"] or 0])
+            found.append([started, ended, ms or 0])
     per_bucket = defaultdict(lambda: {"sessions": 0, "minutes": 0.0})
     for start, _, ms in found:
         t = bucket_start(datetime.fromtimestamp(start, TZ).date(), bucket).isoformat()
