@@ -902,8 +902,10 @@ final class LockScreenArt {
             }
             let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
             let started = Date()
+            let count = timeline.chunkCount
             var made = 0
-            for chunk in 0..<timeline.chunkCount {
+            var left = Array(0..<count)
+            while !left.isEmpty {
                 guard let self else { return }
                 guard !Task.isCancelled, self.upcoming?.timeline == timeline else {
                     if self.status.making?.hasPrefix("Lyric clips of the next") == true { self.status.making = nil }
@@ -917,13 +919,23 @@ final class LockScreenArt {
                     if !Task.isCancelled { self.status.making = nil }
                     return
                 }
-                let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
-                self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
-                let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
-                    try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
-                                                     artist: track.artistNames, size: options.size, at: target)
+                // Three at a time while Musa is open, as for the playing song.
+                let batch = Array(left.prefix(UIApplication.shared.applicationState == .active ? 3 : 1))
+                left.removeFirst(batch.count)
+                self.status.making = "Lyric clips of the next song, \(count - left.count) of \(count)"
+                await withTaskGroup(of: Bool.self) { group in
+                    for chunk in batch {
+                        let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
+                        group.addTask {
+                            let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
+                                try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
+                                                                 artist: track.artistNames, size: options.size, at: target)
+                            }
+                            return url != nil
+                        }
+                    }
+                    for await isMade in group where isMade { made += 1 }
                 }
-                if url != nil { made += 1 }
             }
             self?.status.making = nil
             LockArtLog.note("Next song \(track.displayTitle): \(made) clips made ahead in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
