@@ -57,6 +57,10 @@ final class MusaPlayer {
     /// The entry that `autoplayTask` continues from.
     @ObservationIgnored private var autoplaySeedID: UUID?
     @ObservationIgnored private var queueSaveTask: Task<Void, Never>?
+    /// Set while the rest of the playing list loads. The queue's end isn't
+    /// the list's end then, so Autoplay waits.
+    @ObservationIgnored private var restID: UUID?
+    @ObservationIgnored private var restTask: Task<Void, Never>?
 
     // MARK: - Internals
 
@@ -159,11 +163,33 @@ final class MusaPlayer {
         autoplayTask?.cancel()
         autoplayTask = nil
         autoplaySeedID = nil
+        restID = nil
         endSession(reason: replacementReason)
         errorMessage = nil
         consecutiveFailures = 0
         queue.replace(with: playable, context: context, startAt: start, shuffle: shuffle)
         loadCurrent(at: 0, autoPlay: true)
+    }
+
+    /// Plays the first part of a list at once, and adds what `rest` brings
+    /// later. Nothing is added when something else plays by then, or when the
+    /// user cleared the queue.
+    func play(_ tracks: [Track], context: PlayContext, startAt: Int? = 0, rest: @escaping @MainActor () async -> [Track]) {
+        let before = loadCount
+        play(tracks, context: context, startAt: startAt)
+        // Refused, such as a row that isn't downloaded while offline.
+        guard loadCount != before, let started = queue.current else { return }
+        let id = UUID()
+        restID = id
+        // Never cancelled: the page loads its list in it too.
+        restTask = Task { [weak self] in
+            let more = await rest()
+            guard let self, self.restID == id else { return }
+            self.restID = nil
+            self.append(more, context: context, after: started.id)
+            // Autoplay waited for the list's end.
+            self.prepareNext()
+        }
     }
 
     func playNext(_ tracks: [Track], context: PlayContext) {
@@ -199,7 +225,7 @@ final class MusaPlayer {
     }
 
     /// Streamable tracks, and without a connection only the downloaded ones.
-    private func playableNow(_ tracks: [Track]) -> [Track] { tracks.filter { isPlayableNow($0) } }
+    func playableNow(_ tracks: [Track]) -> [Track] { tracks.filter { isPlayableNow($0) } }
 
     private func isPlayableNow(_ track: Track) -> Bool {
         track.isStreamable && (network.kind != .offline || downloads.fileURL(for: track.id) != nil)
@@ -429,6 +455,8 @@ final class MusaPlayer {
     }
 
     func clearUpNext() {
+        // The rest of a list that still loads was cleared too.
+        restID = nil
         queue.clearUpNext()
         prepareNext()
     }
@@ -469,6 +497,7 @@ final class MusaPlayer {
         loadTask?.cancel()
         prefetchTask?.cancel()
         prefetchEntryID = nil
+        restID = nil
         player.pause()
         player.removeAllItems()
         prepared.removeAll()
@@ -568,6 +597,9 @@ final class MusaPlayer {
                    let next = self.queue.nextIndex(automatic: false), next != self.queue.currentIndex {
                     self.queue.setCurrent(next)
                     self.loadCurrent(at: 0, autoPlay: true)
+                } else if autoPlay, self.consecutiveFailures < 3, self.continueWithRest(autoPlay: true) {
+                    // The next track of the list is still loading.
+                    self.updateNowPlaying()
                 } else {
                     self.isPlaying = false
                     self.updateNowPlaying()
@@ -1216,7 +1248,7 @@ final class MusaPlayer {
 
     /// When the last track of the queue starts, fetches tracks to follow it.
     private func startAutoplayIfNeeded() {
-        guard settings.autoplay, network.kind != .offline, queue.repeatMode == .off,
+        guard restID == nil, settings.autoplay, network.kind != .offline, queue.repeatMode == .off,
               let current = queue.current, queue.entries.last?.id == current.id,
               autoplaySeedID != current.id, let source = autoplaySource
         else { return }
@@ -1241,9 +1273,38 @@ final class MusaPlayer {
         }
     }
 
+    /// Called when the queue has run out while the rest of its list still
+    /// loads. Waits for that and goes on with it, or with Autoplay when
+    /// nothing more came. False when nothing loads.
+    private func continueWithRest(autoPlay: Bool) -> Bool {
+        guard restID != nil, let task = restTask, let last = queue.current else { return false }
+        // The last track may still be loading, and must not start now.
+        loadTask?.cancel()
+        recoveringItemID = nil
+        isLoading = true
+        isPlaying = autoPlay
+        if autoPlay { userPaused = false }
+        let load = loadCount
+        Task { [weak self] in
+            await task.value
+            // Not when the user started something else during the wait.
+            guard let self, self.queue.current?.id == last.id, self.loadCount == load else { return }
+            self.isLoading = false
+            let plays = autoPlay && !self.userPaused
+            if let next = self.queue.nextIndex(automatic: false), next != self.queue.currentIndex {
+                self.queue.setCurrent(next)
+                self.loadCurrent(at: 0, autoPlay: plays)
+            } else if !self.continueWithAutoplay(autoPlay: plays) {
+                self.stopAtEnd()
+            }
+        }
+        return true
+    }
+
     /// Called when the queue has run out. Waits for Autoplay's tracks and
     /// plays the first one. False when Autoplay has nothing to add.
     private func continueWithAutoplay(autoPlay: Bool) -> Bool {
+        if continueWithRest(autoPlay: autoPlay) { return true }
         startAutoplayIfNeeded()
         guard let task = autoplayTask, let seed = autoplaySeedID, seed == queue.current?.id else { return false }
         isLoading = true

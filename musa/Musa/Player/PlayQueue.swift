@@ -395,3 +395,23 @@ extension PlayQueue {
         try saved.encode(to: encoder)
     }
 }
+
+/// The items of a loaded list that come after `played`, its first part. The
+/// list may have changed since, as after a like that put a row on top.
+func rest<Item>(of items: [Item], after played: [String], id: (Item) -> String) -> [Item] {
+    var left: [String: Int] = [:]
+    for id in played { left[id, default: 0] += 1 }
+    var waiting = played.count
+    var others: [Item] = []
+    for (index, item) in items.enumerated() {
+        if waiting == 0 { return Array(items[index...]) }
+        if let count = left[id(item)], count > 0 {
+            left[id(item)] = count - 1
+            waiting -= 1
+        } else {
+            others.append(item)
+        }
+    }
+    // Some of the played ones left the list, so all the others follow.
+    return waiting == 0 ? [] : others
+}

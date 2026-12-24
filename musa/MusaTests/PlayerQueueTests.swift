@@ -178,6 +178,27 @@ final class PlayerQueueTests: XCTestCase {
         XCTAssertNotNil(try? JSONDecoder().decode(PlayQueue.self, from: Data(new.replacingOccurrences(of: #""current":0,"#, with: "").utf8)))
     }
 
+    // MARK: - Lists whose rest loads later
+
+    func testTheRestOfAListComesAfterWhatPlayed() {
+        func left(_ items: String, after played: String) -> String {
+            String(rest(of: Array(items), after: played.map { String($0) }) { String($0) })
+        }
+        XCTAssertEqual(left("abcd", after: "ab"), "cd")
+        XCTAssertEqual(left("ab", after: "ab"), "")
+        XCTAssertEqual(left("", after: "ab"), "")
+        XCTAssertEqual(left("abc", after: ""), "abc")
+        // Liked meanwhile, so a new row is on top.
+        XCTAssertEqual(left("nabcd", after: "ab"), "cd")
+        // A track that is in the list twice.
+        XCTAssertEqual(left("abac", after: "ab"), "ac")
+        XCTAssertEqual(left("nabcbd", after: "ab"), "cbd")
+        // A played one was removed meanwhile, so every other one follows.
+        XCTAssertEqual(left("bc", after: "ab"), "c")
+        XCTAssertEqual(left("acd", after: "ab"), "cd")
+        XCTAssertEqual(left("cab", after: "ba"), "")
+    }
+
     // MARK: - What views are told
 
     /// The same copies as MusaPlayer keeps.
