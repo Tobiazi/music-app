@@ -48,6 +48,8 @@ enum ClipWriter {
     /// `frameTime` gives each frame its own time in the clip, for clips
     /// whose frame rate changes partway. It must keep rising. Without it,
     /// frames are 1/`fps` apart.
+    /// The context that `draw` gets still holds the frame before, in both
+    /// formats, so a frame may draw only what changed.
     static func write(
         to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
         frameTime: ((Int) -> CMTime)? = nil, bitRate: Int = 5_000_000, keyFrameInterval: Int? = nil,
@@ -95,6 +97,16 @@ enum ClipWriter {
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
+        // Frames are drawn here and copied into the encoder's buffers.
+        // Blending reads the picture back, which may be slow in those.
+        guard let canvas = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        ) else { throw Failure.cannotStart("no bitmap context") }
+        // UIKit's top-left origin.
+        canvas.translateBy(x: 0, y: size.height)
+        canvas.scaleBy(x: 1, y: -1)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
         let compression: [String: Any] = [
             AVVideoAverageBitRateKey: bitRate,
@@ -142,13 +154,19 @@ enum ClipWriter {
             frames = try await feed(input, of: writer, on: queue) { frame in
                 // A failed writer has dropped its pool: report why it failed.
                 guard writer.status == .writing else { throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped") }
+                UIGraphicsPushContext(canvas)
+                canvas.saveGState()
+                let more = draw(frame, canvas)
+                canvas.restoreGState()
+                UIGraphicsPopContext()
+                guard more else { return false }
                 guard let pool = adaptor.pixelBufferPool else { throw Failure.failed("no pixel buffer pool") }
                 var buffer: CVPixelBuffer?
                 CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
                 guard let buffer else { throw Failure.failed("no pixel buffer") }
                 CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
                 CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
-                guard drawInto(buffer, size: size, { draw(frame, $0) }) else { return false }
+                guard copyFrame(canvas, into: buffer) else { throw Failure.failed("no pixel buffer memory") }
                 guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
                     throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
                 }
@@ -201,7 +219,9 @@ enum ClipWriter {
                     while input.isReadyForMoreMediaData {
                         guard let frame = feeding.frame else { return }
                         do {
-                            if try next(frame) {
+                            // The pictures drawn for a frame go at once. This
+                            // loop runs on while the encoder keeps up.
+                            if try autoreleasepool(invoking: { try next(frame) }) {
                                 feeding.advance()
                             } else {
                                 guard writer.status == .writing else {
@@ -281,27 +301,23 @@ enum ClipWriter {
         }
     }
 
-    /// Draws into a BGRA pixel buffer with UIKit's top-left origin.
-    private static func drawInto(_ buffer: CVPixelBuffer, size: CGSize, _ body: (CGContext) -> Bool) -> Bool {
-        CVPixelBufferLockBaseAddress(buffer, [])
+    /// Copies the drawn frame into a BGRA pixel buffer. False if either has
+    /// no memory to copy.
+    private static func copyFrame(_ canvas: CGContext, into buffer: CVPixelBuffer) -> Bool {
+        guard let from = canvas.data, CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return false }
         defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-        guard let context = CGContext(
-            data: CVPixelBufferGetBaseAddress(buffer),
-            width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer),
-            bitsPerComponent: 8, bytesPerRow: CVPixelBufferGetBytesPerRow(buffer),
-            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        ) else { return false }
-        return drawFlipped(context, height: size.height, body)
+        guard let to = CVPixelBufferGetBaseAddress(buffer) else { return false }
+        let bytes = min(canvas.width, CVPixelBufferGetWidth(buffer)) * 4
+        let rows = min(canvas.height, CVPixelBufferGetHeight(buffer))
+        let fromRow = canvas.bytesPerRow, toRow = CVPixelBufferGetBytesPerRow(buffer)
+        if fromRow == toRow {
+            memcpy(to, from, fromRow * (rows - 1) + bytes)
+        } else {
+            for row in 0..<rows { memcpy(to + row * toRow, from + row * fromRow, bytes) }
+        }
+        return true
     }
 
-    private static func drawFlipped(_ context: CGContext, height: CGFloat, _ body: (CGContext) -> Bool) -> Bool {
-        context.translateBy(x: 0, y: height)
-        context.scaleBy(x: 1, y: -1)
-        UIGraphicsPushContext(context)
-        defer { UIGraphicsPopContext() }
-        return body(context)
-    }
 
     // MARK: - Motion JPEG
 
