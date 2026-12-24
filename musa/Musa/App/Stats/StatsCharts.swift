@@ -26,7 +26,7 @@ struct RevealOnScroll<Content: View>: View {
     var threshold = 0.5
     @ViewBuilder let content: (Bool) -> Content
 
-    @Environment(\.statsPageVisible) private var pageVisible
+    @State private var pageVisible = false
     @State private var shown = false
     @State private var isVisible = false
     @State private var playedToken: Int?
@@ -37,7 +37,14 @@ struct RevealOnScroll<Content: View>: View {
                 isVisible = visible
                 play()
             }
-            .onChange(of: pageVisible) { _, _ in play() }
+            // Read by a view of its own, so opening or leaving Stats doesn't
+            // build every chart again.
+            .background {
+                PageVisibilityReader { visible in
+                    pageVisible = visible
+                    play()
+                }
+            }
             .onChange(of: token) { _, _ in
                 // Back to the start without animating, then grow again.
                 var transaction = Transaction()
@@ -55,6 +62,16 @@ struct RevealOnScroll<Content: View>: View {
         guard isVisible, pageVisible, playedToken != token else { return }
         playedToken = token
         shown = true
+    }
+}
+
+/// Calls `changed` with whether Stats is the open tab, first when it appears.
+private struct PageVisibilityReader: View {
+    let changed: (Bool) -> Void
+    @Environment(\.statsPageVisible) private var visible
+
+    var body: some View {
+        Color.clear.onChange(of: visible, initial: true) { _, visible in changed(visible) }
     }
 }
 
@@ -136,6 +153,13 @@ struct StatContentView: View {
         default:
             RevealOnScroll(token: token) { shown in EntryColumns(entries: entries, shown: shown) }
         }
+    }
+}
+
+/// `onTap` isn't compared: it opens the entry it gets, whichever body made it.
+extension StatContentView: Equatable {
+    nonisolated static func == (a: StatContentView, b: StatContentView) -> Bool {
+        a.token == b.token && a.style == b.style && a.result == b.result
     }
 }
 
@@ -410,13 +434,14 @@ private struct ShareDonut: View {
         let parts = slices
         let total = usesShares ? 1 : max(parts.reduce(0) { $0 + $1.value }, 0.0001)
         let names = parts.map(\.label)
+        let styles = StatsPalette.styles(for: names, accent: accent)
         HStack(spacing: 16) {
             Chart(parts) { part in
                 SectorMark(angle: .value("Value", part.value), innerRadius: .ratio(hole ? 0.6 : 0), angularInset: 1.5)
                     .foregroundStyle(by: .value("Name", part.label))
                     .cornerRadius(4)
             }
-            .chartForegroundStyleScale(domain: names, range: StatsPalette.styles(for: names, accent: accent))
+            .chartForegroundStyleScale(domain: names, range: styles)
             .chartLegend(.hidden)
             .frame(width: 130, height: 130)
             .rotationEffect(.degrees(shown ? 0 : -160))
@@ -426,7 +451,7 @@ private struct ShareDonut: View {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
                     HStack(spacing: 6) {
-                        Circle().fill(StatsPalette.styles(for: names, accent: accent)[index]).frame(width: 8, height: 8)
+                        Circle().fill(styles[index]).frame(width: 8, height: 8)
                         Text(part.label).lineLimit(1)
                         Spacer()
                         Text(StatsFormat.percent(part.value / total))

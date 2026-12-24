@@ -240,10 +240,16 @@ struct StatResult: Hashable {
 
 // MARK: - Loading
 
-/// Fetches and reads the musa-stats endpoints behind each widget.
-@MainActor
+/// Fetches and reads the musa-stats endpoints behind each widget. Not on the
+/// main actor, so reading an answer never holds up a frame.
 struct StatsLoader {
     let connection: StatsConnection
+    /// Where answers are kept for the next time.
+    var answers: StatsAnswers?
+    /// Reads kept answers only and asks the server nothing.
+    var readsKept = false
+
+    private struct NothingKept: Error {}
 
     typealias JSON = [String: Any]
 
@@ -286,12 +292,23 @@ struct StatsLoader {
     }
 
     private func fetch(_ name: String, _ period: StatsPeriod, _ params: [String: String] = [:]) async throws -> JSON {
-        var query = period.queryItems()
-        query += params.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+        let params = params.sorted { $0.key < $1.key }
+        // The period's name, not its dates, so "2 weeks" is found again tomorrow.
+        let id = ([name, period.rawValue] + params.map { "\($0.key)=\($0.value)" }).joined(separator: "|")
+        let server = await connection.addresses
+        if readsKept {
+            guard let data = await answers?.answer(id, server: server),
+                  let json = try JSONSerialization.jsonObject(with: data) as? JSON
+            else { throw NothingKept() }
+            return json
+        }
+        let asked = await answers?.currentOrigin(server: server)
+        let query = period.queryItems() + params.map { URLQueryItem(name: $0.key, value: $0.value) }
         let data = try await connection.data("api/stats/\(name)", query: query)
         guard let json = try JSONSerialization.jsonObject(with: data) as? JSON else {
             throw StatsError.http(200, "The answer was not a JSON object.")
         }
+        if let asked { await answers?.keep(data, for: id, asked: asked) }
         return json
     }
 

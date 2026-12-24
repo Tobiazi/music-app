@@ -1,50 +1,20 @@
 import SwiftUI
 
-/// The loaded result of each widget, kept while the page scrolls, so a
-/// widget that comes back into view doesn't load again.
-@MainActor
-@Observable
-final class StatsResults {
-    struct Entry {
-        var result: StatResult?
-        var error: String?
-        /// The load this entry answers: refresh token, period and the widget's data key.
-        var key: String
-        /// Goes up when the numbers change, which replays the widget's animation.
-        var version: Int
-    }
-
-    private(set) var entries: [UUID: Entry] = [:]
-
-    func store(_ result: StatResult, key: String, for id: UUID) {
-        let old = entries[id]
-        let changed = old?.result != result
-        entries[id] = Entry(result: result, error: nil, key: key, version: (old?.version ?? 0) + (changed ? 1 : 0))
-    }
-
-    func fail(_ message: String, key: String, for id: UUID) {
-        var entry = entries[id] ?? Entry(result: nil, error: nil, key: key, version: 0)
-        entry.error = message
-        // Numbers for another period or setting would show under this one.
-        if Self.numbers(entry.key) != Self.numbers(key) { entry.result = nil }
-        entry.key = key
-        entries[id] = entry
-    }
-
-    /// The key without the refresh token: the period and the widget's data key.
-    private static func numbers(_ key: String) -> Substring { key.drop { $0 != "|" } }
-}
-
 // MARK: - Screen
 
 /// Listening stats from musa-stats, drawn on the phone as widgets that the
 /// user picks, orders and draws with the chart of their choice.
+///
+/// It holds nothing itself, so a redraw of the tabs around it stops here.
 struct StatsView: View {
+    var body: some View { StatsPage() }
+}
+
+private struct StatsPage: View {
     @Environment(StatsConnection.self) private var connection
     @Environment(PlayRecorder.self) private var recorder
     @Environment(NetworkMonitor.self) private var network
     @Environment(AppNavigation.self) private var navigation
-    @Environment(\.scenePhase) private var scenePhase
 
     @State private var layout = StatsLayout.shared
     @State private var results = StatsResults()
@@ -60,6 +30,13 @@ struct StatsView: View {
     @State private var lastRefresh: Date?
     @State private var isRefreshing = false
     @State private var refreshAgain = false
+    /// The network changed while a refresh ran.
+    @State private var pathChanged = false
+    /// Set when a period was picked without asking for `health` first. The
+    /// first card that can't reach the server then checks the connection.
+    @State private var checksFailures = false
+    /// False until the first load, which waits a moment after the launch.
+    @State private var hasStarted = false
     @State private var showsEditor = false
     @State private var editingWidget: StatsWidget?
 
@@ -68,7 +45,7 @@ struct StatsView: View {
     /// The page's period for pickers. Never nil: a period that isn't one of
     /// their choices shows no checkmark.
     private var pageChoice: Binding<StatsPeriod?> {
-        Binding(get: { period }, set: { if let new = $0 { periodRaw = new.rawValue } })
+        Binding(get: { period }, set: { if let new = $0 { pick(new) } })
     }
 
     var body: some View {
@@ -120,9 +97,10 @@ struct StatsView: View {
                 }
 
                 ForEach(layout.widgets) { widget in
-                    WidgetCard(widget: widget, period: period, token: token, results: results, isUnreachable: connectionError != nil, layout: layout) {
+                    WidgetCard(widget: widget, period: period, token: token, results: results, isUnreachable: connectionError != nil, layout: layout, onUnreachable: cardFailed) {
                         editingWidget = widget
                     }
+                    .equatable()
                 }
 
                 if layout.widgets.isEmpty {
@@ -155,18 +133,27 @@ struct StatsView: View {
         .overlay {
             if isRefreshing, lastRefresh == nil, connectionError == nil { ProgressView() }
         }
-        .environment(\.statsPageVisible, navigation.tab == .stats)
+        .modifier(StatsPageVisibility())
         .rootTitle("Stats")
-        .task { if lastRefresh == nil { await refreshDetached() } }
+        .task {
+            // The launch goes first. Opening Stats meanwhile loads at once.
+            if navigation.tab != .stats { try? await Task.sleep(for: .seconds(3)) }
+            guard !Task.isCancelled, lastRefresh == nil, !isRefreshing else { return }
+            await refreshDetached()
+        }
         // The refresh runs in its own task: a pull-to-refresh task gets
         // cancelled when the page changes under it, and a cancelled request
         // left the page as it was.
         .refreshable { await refreshDetached() }
-        .onChange(of: periodRaw) { _, _ in Task { await refreshDetached() } }
+        .background {
+            StatsTriggers(failures: failures, loadKey: "\(token)|\(periodRaw)", refresh: refreshDetached, isStale: isStale,
+                          uploaded: { Task { await refreshDetached() } }, pathChanged: networkChanged,
+                          serverChanged: { lastRefresh = nil }, loadRest: loadRest)
+        }
         .sheet(isPresented: $editsPeriod) {
             NavigationStack {
                 MusaForm {
-                    PeriodFields(period: Binding(get: { period }, set: { periodRaw = $0.rawValue }))
+                    PeriodFields(period: Binding(get: { period }, set: { pick($0) }))
                 }
                 .navigationTitle("Period")
                 .navigationBarTitleDisplayMode(.inline)
@@ -176,32 +163,6 @@ struct StatsView: View {
             }
             .presentationDetents([.height(280)])
             .musaTheme()
-        }
-        // Numbers from another server are out of date at once.
-        .onChange(of: [connection.homeAddress, connection.remoteAddress]) { _, _ in lastRefresh = nil }
-        .onChange(of: recorder.lastUpload) { _, _ in
-            if navigation.tab == .stats { Task { await refreshDetached() } }
-        }
-        .onChange(of: network.pathChanges) { _, _ in
-            if connectionError != nil || results.entries.values.contains(where: { $0.error != nil }) || isStale(after: 30) {
-                Task { await refreshDetached() }
-            }
-        }
-        .onChange(of: navigation.tab) { _, tab in
-            if tab == .stats, connectionError != nil || isStale(after: 120) { Task { await refreshDetached() } }
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active, navigation.tab == .stats, connectionError != nil || isStale(after: 120) {
-                Task { await refreshDetached() }
-            }
-        }
-        // Tries again after a failed refresh: 5 s, then 10, 15, up to 30 s apart.
-        .task(id: failures) {
-            guard failures > 0 else { return }
-            try? await Task.sleep(for: .seconds(min(5 * failures, 30)))
-            // Only while Stats shows. Coming back to it, or to Musa, tries again.
-            guard !Task.isCancelled, navigation.tab == .stats, scenePhase == .active else { return }
-            await refreshDetached()
         }
         .sheet(isPresented: $showsEditor) {
             StatsEditor(layout: layout, period: period, token: token, results: results)
@@ -220,8 +181,10 @@ struct StatsView: View {
         }
     }
 
+    /// Whether the page needs new numbers: it couldn't reach the server, or
+    /// its numbers are older than this.
     private func isStale(after seconds: TimeInterval) -> Bool {
-        guard let lastRefresh else { return true }
+        guard connectionError == nil, let lastRefresh else { return true }
         if let sent = recorder.lastUpload, sent > lastRefresh { return true }
         if let reset = recorder.lastReset, reset > lastRefresh { return true }
         return Date().timeIntervalSince(lastRefresh) > seconds
@@ -229,6 +192,54 @@ struct StatsView: View {
 
     private func refreshDetached() async {
         await Task { await refresh() }.value
+    }
+
+    /// Shows another period. Every widget loads again, as after a refresh,
+    /// but without waiting for `health` first.
+    private func pick(_ new: StatsPeriod) {
+        guard new.rawValue != periodRaw else { return }
+        periodRaw = new.rawValue
+        if token == 0 { Task { await results.showKept(layout.widgets, period: new, from: connection) } }
+        // A running refresh has them load when it's done.
+        guard !isRefreshing else { return }
+        guard connectionError == nil, token > 0 else {
+            Task { await refreshDetached() }
+            return
+        }
+        recorder.flush()
+        lastRefresh = Date()
+        checksFailures = true
+        token += 1
+    }
+
+    /// Shows the error card when a picked period couldn't be loaded. Only
+    /// once for each period, or a server that answers `health` and nothing
+    /// else would be asked without end.
+    private func cardFailed(_ error: Error) {
+        guard checksFailures, !(error is StatsError) else { return }
+        checksFailures = false
+        Task { await refreshDetached() }
+    }
+
+    private func networkChanged() {
+        // Stats loads for the first time by itself, soon after the launch.
+        guard hasStarted else { return }
+        if isRefreshing {
+            pathChanged = true
+        } else if isStale(after: 30) || results.entries.values.contains(where: { $0.error != nil }) {
+            Task { await refreshDetached() }
+        }
+    }
+
+    /// Loads the widgets further down the page, one after another, so they
+    /// have their numbers when they scroll into view.
+    private func loadRest() async {
+        // The cards on the screen go first.
+        try? await Task.sleep(for: .milliseconds(300))
+        for widget in layout.widgets {
+            guard !Task.isCancelled, !network.usesCellularQuality else { return }
+            if let error = await results.load(widget, period: period, token: token, from: connection), !(error is StatsError) { return }
+        }
     }
 
     /// Checks that musa-stats answers, then has every widget load again. A
@@ -240,8 +251,14 @@ struct StatsView: View {
         }
         isRefreshing = true
         defer { isRefreshing = false }
+        if !hasStarted {
+            hasStarted = true
+            Task { await results.showKept(layout.widgets, period: period, from: connection) }
+        }
         repeat {
             refreshAgain = false
+            pathChanged = false
+            checksFailures = false
             recorder.flush()
             do {
                 _ = try await connection.data("health")
@@ -250,6 +267,12 @@ struct StatsView: View {
                 lastRefresh = Date()
                 token += 1
             } catch {
+                // Joining Wi-Fi or a VPN broke this request, so the next one
+                // may get through.
+                if pathChanged {
+                    refreshAgain = true
+                    continue
+                }
                 connectionError = error.localizedDescription
                 failures += 1
                 return
@@ -287,6 +310,64 @@ struct StatsView: View {
     }
 }
 
+/// Watches everything that makes the page load again. A view of its own, so
+/// a tab switch or a play that ends doesn't redraw the page.
+private struct StatsTriggers: View {
+    let failures: Int
+    /// Changes when the widgets have to load.
+    let loadKey: String
+    let refresh: () async -> Void
+    let isStale: (TimeInterval) -> Bool
+    let uploaded: () -> Void
+    let pathChanged: () -> Void
+    let serverChanged: () -> Void
+    let loadRest: () async -> Void
+
+    @Environment(StatsConnection.self) private var connection
+    @Environment(PlayRecorder.self) private var recorder
+    @Environment(NetworkMonitor.self) private var network
+    @Environment(AppNavigation.self) private var navigation
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        Color.clear
+            // Numbers from another server are out of date at once.
+            .onChange(of: [connection.homeAddress, connection.remoteAddress]) { _, _ in serverChanged() }
+            .onChange(of: recorder.lastUpload) { _, _ in
+                if navigation.tab == .stats { uploaded() }
+            }
+            .onChange(of: recorder.lastReset) { _, _ in StatsAnswers.forget() }
+            .onChange(of: network.pathChanges) { _, _ in pathChanged() }
+            .onChange(of: navigation.tab) { _, tab in
+                if tab == .stats, isStale(120) { Task { await refresh() } }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active, navigation.tab == .stats, isStale(120) { Task { await refresh() } }
+            }
+            // Tries again after a failed refresh: 5 s, then 10, 15, up to 30 s apart.
+            .task(id: failures) {
+                guard failures > 0 else { return }
+                try? await Task.sleep(for: .seconds(min(5 * failures, 30)))
+                // Only while Stats shows. Coming back to it, or to Musa, tries again.
+                guard !Task.isCancelled, navigation.tab == .stats, scenePhase == .active else { return }
+                await refresh()
+            }
+            .task(id: navigation.tab == .stats ? loadKey : "") {
+                if navigation.tab == .stats { await loadRest() }
+            }
+    }
+}
+
+/// Tells the charts whether Stats is the open tab. A modifier, so a tab
+/// switch doesn't redraw the page it is on.
+private struct StatsPageVisibility: ViewModifier {
+    @Environment(AppNavigation.self) private var navigation
+
+    func body(content: Content) -> some View {
+        content.environment(\.statsPageVisible, navigation.tab == .stats)
+    }
+}
+
 // MARK: - Widget card
 
 /// One widget: its title, a line of detail and the chart. It loads its own
@@ -300,6 +381,8 @@ struct WidgetCard: View {
     var isUnreachable = false
     /// Nil in the editor's preview, which has no menu.
     var layout: StatsLayout?
+    /// Called when the numbers couldn't be loaded.
+    var onUnreachable: ((Error) -> Void)?
     var onEdit: (() -> Void)?
 
     @Environment(StatsConnection.self) private var connection
@@ -310,10 +393,10 @@ struct WidgetCard: View {
     /// The widget's own timespan, or the page's.
     private var shownPeriod: StatsPeriod { widget.period ?? period }
 
-    private var loadKey: String { "\(token)|\(shownPeriod.rawValue)|\(widget.dataKey)" }
+    private var loadKey: String { StatsResults.key(widget, period: period, token: token) }
 
     var body: some View {
-        let entry = results.entries[widget.id]
+        let entry = results.slot(for: widget.id).entry
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -338,8 +421,9 @@ struct WidgetCard: View {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                 } else {
                     StatContentView(result: result, style: widget.style, token: entry?.version ?? 0, onTap: layout == nil ? { _ in } : open)
-                        // Numbers of the period before, until the new ones come.
-                        .opacity(entry?.key.hasSuffix("|\(shownPeriod.rawValue)|\(widget.dataKey)") == true ? 1 : 0.4)
+                        .equatable()
+                        // Numbers of the period before, or kept ones, until the new ones come.
+                        .opacity(isCurrent(entry) ? 1 : 0.4)
                 }
             } else if let error = entry?.error {
                 Text("Couldn't load this: \(error)").font(.footnote).foregroundStyle(.secondary)
@@ -355,7 +439,14 @@ struct WidgetCard: View {
         .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 22))
         .contextMenu { menu }
         .padding(.horizontal, 20)
-        .task(id: loadKey) { await load() }
+        .task(id: loadKey) {
+            if let error = await results.load(widget, period: period, token: token, from: connection) { onUnreachable?(error) }
+        }
+    }
+
+    private func isCurrent(_ entry: StatsResults.Entry?) -> Bool {
+        guard let entry, !entry.isKept else { return false }
+        return entry.key.hasSuffix("|\(shownPeriod.rawValue)|\(widget.dataKey)")
     }
 
     @ViewBuilder private var menu: some View {
@@ -379,22 +470,6 @@ struct WidgetCard: View {
             Button("Move up", systemImage: "arrow.up") { withAnimation { layout.move(widget, by: -1) } }
             Button("Move down", systemImage: "arrow.down") { withAnimation { layout.move(widget, by: 1) } }
             Button("Remove", systemImage: "trash", role: .destructive) { withAnimation { layout.remove(widget) } }
-        }
-    }
-
-    private func load() async {
-        // Token 0 means the page hasn't reached musa-stats yet.
-        guard token > 0 else { return }
-        let key = loadKey
-        let known = results.entries[widget.id]
-        guard known?.key != key || known?.error != nil else { return }
-        do {
-            let result = try await StatsLoader(connection: connection).load(widget, period: shownPeriod)
-            results.store(result, key: key, for: widget.id)
-        } catch {
-            // A widget scrolled away mid-load loads again when it comes back.
-            guard !PagedLoader<Track>.isCancellation(error) else { return }
-            results.fail(error.localizedDescription, key: key, for: widget.id)
         }
     }
 
@@ -422,6 +497,15 @@ struct WidgetCard: View {
         case nil:
             break
         }
+    }
+}
+
+/// The closures aren't compared. They do the same for the same widget, and
+/// comparing the rest keeps a redraw of the page away from the cards.
+extension WidgetCard: Equatable {
+    nonisolated static func == (a: WidgetCard, b: WidgetCard) -> Bool {
+        a.widget == b.widget && a.period == b.period && a.token == b.token && a.results === b.results
+            && a.isUnreachable == b.isUnreachable && a.layout === b.layout
     }
 }
 

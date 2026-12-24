@@ -484,6 +484,7 @@ private struct AccountSettingsView: View {
                         Button("Log out", role: .destructive) {
                             player.stop()
                             auth.logout()
+                            StatsAnswers.forget()
                         }
                     }
             } footer: {

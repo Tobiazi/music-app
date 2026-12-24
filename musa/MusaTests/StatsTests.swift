@@ -198,6 +198,39 @@ final class StatsTests: XCTestCase {
         XCTAssertEqual(results.entries[id]?.result, result(1))
     }
 
+    /// An answer redraws only the card that reads it.
+    func testAnAnswerReachesOnlyItsOwnCard() {
+        let results = StatsResults(), first = UUID(), second = UUID()
+        let changed = expectation(description: "the other card is told")
+        changed.isInverted = true
+        withObservationTracking { _ = results.slot(for: first).entry } onChange: { changed.fulfill() }
+        results.store(result(1), key: "1|30d|summary||0", for: second)
+        wait(for: [changed], timeout: 0.1)
+        let own = expectation(description: "its own card is told")
+        withObservationTracking { _ = results.slot(for: first).entry } onChange: { own.fulfill() }
+        results.store(result(1), key: "1|30d|summary||0", for: first)
+        wait(for: [own], timeout: 0.1)
+    }
+
+    /// Answers of another server, or from before a reset, are never shown.
+    func testKeptAnswersBelongToOneServerAndEndWithAReset() {
+        let answers = StatsAnswers(), data = Data("{}".utf8)
+        let asked = answers.currentOrigin(server: "a")
+        answers.keep(data, for: "summary|30d", asked: asked)
+        XCTAssertEqual(answers.answer("summary|30d", server: "a"), data)
+        XCTAssertNil(answers.answer("summary|30d", server: "b"))
+        // The one that was on its way to the first server.
+        answers.keep(data, for: "summary|30d", asked: asked)
+        XCTAssertNil(answers.answer("summary|30d", server: "b"))
+
+        let before = answers.currentOrigin(server: "b")
+        answers.keep(data, for: "summary|30d", asked: before)
+        StatsAnswers.forget()
+        XCTAssertNil(answers.answer("summary|30d", server: "b"))
+        answers.keep(data, for: "summary|30d", asked: before)
+        XCTAssertNil(answers.answer("summary|30d", server: "b"))
+    }
+
     // MARK: - Reading the answers
 
     func testReadingJSON() throws {

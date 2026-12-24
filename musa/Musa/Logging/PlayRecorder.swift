@@ -133,6 +133,9 @@ final class PlayRecorder {
     @ObservationIgnored private let connection: StatsConnection
     @ObservationIgnored private let details: TrackDetailsStore
     @ObservationIgnored private var isSendingDetails = false
+    /// When the server at these addresses last said that no track misses its
+    /// details. Nil once more plays were sent.
+    @ObservationIgnored private var nothingMissing: (at: Date, addresses: String)?
     /// When sending last failed, such as away from home. Plays ending soon
     /// after don't try again; the five-minute retry does.
     @ObservationIgnored private var failedAt: Date?
@@ -337,12 +340,19 @@ final class PlayRecorder {
     private func uploadUncancelled() async {
         await Task {
             await self.upload()
-            if self.pending.isEmpty { await self.sendTrackDetails() }
+            if self.pending.isEmpty, !self.knowsNothingIsMissing { await self.sendTrackDetails() }
             // Sent plays took their details along. Keep those of plays still
             // waiting and of the tracks playing now.
             let keep = Set(self.pending.map(\.trackID)).union(self.open.values.map(\.start.track.id))
             self.details.prune(keeping: keep)
         }.value
+    }
+
+    /// Each refresh of Stats comes by here, and only new plays can bring
+    /// tracks without details. Ten minutes, for plays that another client sent.
+    private var knowsNothingIsMissing: Bool {
+        guard let nothingMissing else { return false }
+        return nothingMissing.addresses == connection.addresses && (0..<600).contains(Date().timeIntervalSince(nothingMissing.at))
     }
 
     private func upload() async {
@@ -374,6 +384,7 @@ final class PlayRecorder {
                 pending.removeAll { stored.contains($0.id) }
                 save()
                 lastUpload = Date()
+                nothingMissing = nil
             }
             var result = pending.isEmpty ? "Sent. Nothing is waiting." : "musa-stats stored only part of the plays. \(pending.count) wait."
             if dropped > 0 { result += " Left out \(dropped) play\(dropped == 1 ? "" : "s") that musa-stats refused." }
@@ -414,11 +425,16 @@ final class PlayRecorder {
         isSendingDetails = true
         defer { isSendingDetails = false }
         var sent = 0
+        let addresses = connection.addresses
+        nothingMissing = nil
         do {
             for _ in 0..<10 {
                 let data = try await connection.data("api/tracks/missing-details", query: [URLQueryItem(name: "limit", value: "20")])
-                let ids = (try? JSONDecoder().decode([String: [String]].self, from: data))?["ids"] ?? []
-                guard !ids.isEmpty else { break }
+                let missing = (try? JSONDecoder().decode([String: [String]].self, from: data))?["ids"]
+                guard let ids = missing, !ids.isEmpty else {
+                    if missing != nil { nothingMissing = (Date(), addresses) }
+                    break
+                }
                 let found = try await details.lookUp(ids)
                 // Tracks whose lookup another task is running come next time.
                 guard !found.isEmpty else { break }

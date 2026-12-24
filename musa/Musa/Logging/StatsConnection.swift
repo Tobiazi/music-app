@@ -86,6 +86,9 @@ final class StatsConnection {
     /// The stats web page, at the address that answered last.
     var pageURL: URL? { activeBase ?? URL(string: homeAddress) }
 
+    /// Both addresses as one text, to tell the answers of two servers apart.
+    var addresses: String { homeAddress + " " + remoteAddress }
+
     private var candidates: [URL] {
         var list: [URL] = []
         for url in [activeBase, URL(string: homeAddress), URL(string: remoteAddress)].compactMap({ $0 }) where !list.contains(url) {
@@ -141,7 +144,7 @@ final class StatsConnection {
                 continue
             }
             // Not one that was changed while it answered.
-            if candidates.contains(base) { activeBase = base }
+            if candidates.contains(base), activeBase != base { activeBase = base }
             guard (200..<300).contains(status) else {
                 throw StatsError.http(status, String(decoding: data, as: UTF8.self))
             }
