@@ -449,6 +449,14 @@ enum ClipWriter {
 }
 
 extension ClipWriter {
+    /// A file opened for joining. The track doesn't hold on to its asset,
+    /// so both are kept.
+    private struct Source: @unchecked Sendable {
+        var asset: AVURLAsset
+        var track: AVAssetTrack
+        var length: CMTime
+    }
+
     /// One clip from parts of others, one after another, without encoding
     /// again. All parts must be in the same format. `ranges` are seconds
     /// into each source; an end past the source's end stops at its end.
@@ -458,20 +466,35 @@ extension ClipWriter {
         guard let track = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw Failure.cannotStart("no composition track")
         }
-        var cursor = CMTime.zero
-        for part in parts {
-            let asset = AVURLAsset(url: part.url)
-            guard let source = try await asset.loadTracks(withMediaType: .video).first else {
-                throw Failure.failed("no video in \(part.url.lastPathComponent)")
+        // Opened side by side, and then put in their order.
+        let begun = Date()
+        var sources = [Source?](repeating: nil, count: parts.count)
+        try await withThrowingTaskGroup(of: (Int, Source).self) { group in
+            for (index, part) in parts.enumerated() {
+                let url = part.url
+                group.addTask {
+                    let asset = AVURLAsset(url: url)
+                    guard let found = try await asset.loadTracks(withMediaType: .video).first else {
+                        throw Failure.failed("no video in \(url.lastPathComponent)")
+                    }
+                    let length = try await asset.load(.duration)
+                    return (index, Source(asset: asset, track: found, length: length))
+                }
             }
-            let length = try await asset.load(.duration)
+            for try await (index, source) in group { sources[index] = source }
+        }
+        let loaded = Date()
+        var cursor = CMTime.zero
+        for (part, source) in zip(parts, sources) {
+            guard let source else { continue }
             let start = CMTime(seconds: max(part.from, 0), preferredTimescale: 600)
-            let end = CMTimeMinimum(CMTime(seconds: part.to, preferredTimescale: 600), length)
+            let end = CMTimeMinimum(CMTime(seconds: part.to, preferredTimescale: 600), source.length)
             guard start < end else { continue }
             let range = CMTimeRange(start: start, end: end)
-            try track.insertTimeRange(range, of: source, at: cursor)
+            try track.insertTimeRange(range, of: source.track, at: cursor)
             cursor = cursor + range.duration
         }
+        withExtendedLifetime(sources) {}
         guard cursor > .zero else { throw Failure.failed("joined clip is empty") }
         guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetPassthrough) else {
             throw Failure.cannotStart("no passthrough export")
@@ -479,7 +502,10 @@ extension ClipWriter {
         let isMovie = first.url.pathExtension == "mov"
         let file = target.deletingPathExtension().appendingPathExtension(isMovie ? "mov" : "mp4")
         try? FileManager.default.removeItem(at: file)
+        let exporting = Date()
         try await session.export(to: file, as: isMovie ? .mov : .mp4)
+        let seconds = (loaded: loaded.timeIntervalSince(begun), exported: Date().timeIntervalSince(exporting))
+        LockArtLog.note("Joined \(parts.count) parts: loaded in \(String(format: "%.1f", seconds.loaded)) s, exported in \(String(format: "%.1f", seconds.exported)) s")
         return file
     }
 }

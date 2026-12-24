@@ -103,6 +103,37 @@ final class ClipTests: XCTestCase {
         } catch {}
     }
 
+    /// The parts are opened side by side, in any order, and joined in theirs.
+    func testManyPartsKeepTheirOrder() async throws {
+        let colours: [UIColor] = [.red, .green, .blue, .white, .black, .red]
+        var parts: [(url: URL, from: Double, to: Double)] = []
+        for (index, colour) in colours.enumerated() {
+            let made = try await ClipWriter.write(to: folder.appendingPathComponent("part\(index)"), size: small, fps: 10, fallback: false, keyFrameInterval: 1) { frame, context in
+                guard frame < 10 else { return false }
+                context.setFillColor(colour.cgColor)
+                context.fill(CGRect(x: 0, y: 0, width: 160, height: 120))
+                return true
+            }
+            parts.append((made.url, 0, 100))
+        }
+        let joined = try await ClipWriter.join(parts, to: folder.appendingPathComponent("joined"))
+        let asset = AVURLAsset(url: joined)
+        let seconds = try await asset.load(.duration).seconds
+        XCTAssertEqual(seconds, 6, accuracy: 0.2)
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        for (index, colour) in colours.enumerated() {
+            let frame = try await generator.image(at: CMTime(seconds: Double(index) + 0.5, preferredTimescale: 600)).image
+            let bytes = try pixels(UIImage(cgImage: frame)).bytes
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0
+            colour.getRed(&red, green: &green, blue: &blue, alpha: nil)
+            for (value, wanted) in zip(bytes.prefix(3), [red, green, blue]) {
+                XCTAssertEqual(Double(value) / 255, Double(wanted), accuracy: 0.25, "part \(index)")
+            }
+        }
+    }
+
     // MARK: - MPEG-TS
 
     private func packet(_ pid: Int, start: Bool, _ body: [UInt8]) -> [UInt8] {

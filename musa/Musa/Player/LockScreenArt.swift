@@ -79,12 +79,28 @@ actor LockArtStore {
     private var kept: [String] = UserDefaults.standard.stringArray(forKey: "lockScreen.keptClips") ?? []
 
     func keep(_ prefixes: [String]) {
-        kept = prefixes.map(Self.fileName)
+        let names = prefixes.map(Self.fileName)
+        // Mostly the same as last time.
+        guard names != kept else { return }
+        kept = names
         UserDefaults.standard.set(kept, forKey: "lockScreen.keptClips")
     }
 
     /// Whether the clip for `id` is made and waiting.
     func has(_ id: String) -> Bool { existing(id) != nil }
+
+    /// The ids of `ids` whose clips are made, from one look into the folder.
+    /// Not on the actor: with many downloaded songs it takes a while, and
+    /// the lock screen would wait for its clip.
+    nonisolated func made(of ids: [String]) async -> Set<String> {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        // Both endings are four letters, and names have no other dots.
+        let names = Set(files.filter { $0.hasSuffix(".mp4") || $0.hasSuffix(".mov") }.map { String($0.dropLast(4)) })
+        return Set(ids.filter { names.contains(Self.fileName($0)) })
+    }
+
+    /// How often `removeAll` ran, which makes an answer of `made(of:)` old.
+    private(set) var removals = 0
 
     /// The made clip for `id`, if there is one.
     func existing(_ id: String) -> URL? {
@@ -255,6 +271,7 @@ actor LockArtStore {
     /// The playing and next songs' parts stay: the timeline counts them as
     /// made and wouldn't make them again.
     func removeAll() {
+        removals += 1
         for file in files() where !running.keys.contains(where: { Self.fileName($0) == (file.name as NSString).deletingPathExtension })
             && !shown.contains((file.name as NSString).deletingPathExtension)
             && !pinned.contains(where: { file.name.hasPrefix($0) }) {
@@ -290,7 +307,12 @@ final class LockScreenArt {
     }
     private var lyricTask: Task<Void, Never>?
     private var lineEngine: LineEngine?
-    private var timeline: LyricTimeline?
+    private var timeline: LyricTimeline? {
+        didSet { partPrefix = timeline.map(Self.timelinePrefix) ?? "" }
+    }
+    /// The start of the ids of `timeline`'s parts. Kept, as it's asked for
+    /// again for every part while the song plays.
+    private var partPrefix = ""
     private var timelineOptions = LockScreenArt.standardOptions
     private var timelineHasLook = false
     /// The timeline clip on show: the song time it starts at, when that
@@ -741,12 +763,18 @@ final class LockScreenArt {
     }
 
     private func chunkID(_ chunk: Int) -> String {
-        guard let timeline else { return "" }
-        return Self.chunkID(timeline, chunk, hasLook: timelineHasLook, options: timelineOptions)
+        guard timeline != nil else { return "" }
+        return Self.chunkID(prefix: partPrefix, chunk, hasLook: timelineHasLook, options: timelineOptions)
     }
 
     nonisolated static func chunkID(_ timeline: LyricTimeline, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
-        "\(timelinePrefix(timeline))-\(chunk)-\(hasLook ? "c" : "f")-\(options.tag)"
+        chunkID(prefix: timelinePrefix(timeline), chunk, hasLook: hasLook, options: options)
+    }
+
+    /// The same from the `timelinePrefix`, which goes through all the lines,
+    /// so it's worked out once for the parts of one timeline.
+    nonisolated static func chunkID(prefix: String, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
+        "\(prefix)-\(chunk)-\(hasLook ? "c" : "f")-\(options.tag)"
     }
 
     nonisolated static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }
@@ -776,7 +804,8 @@ final class LockScreenArt {
         let options = timelineOptions
         let hasLook = timelineHasLook
         let count = timeline.chunkCount
-        let pins = [Self.timelinePrefix(timeline)] + (upcoming.map { [Self.timelinePrefix($0.timeline)] } ?? [])
+        let prefix = Self.timelinePrefix(timeline)
+        let pins = [prefix] + (upcoming.map { [Self.timelinePrefix($0.timeline)] } ?? [])
         aheadTask = Task { [weak self] in
             await LockArtStore.shared.pin(pins)
             let started = Date()
@@ -806,7 +835,7 @@ final class LockScreenArt {
                 var madeNew = false
                 await withTaskGroup(of: (String, Bool, Bool).self) { group in
                     for chunk in batch {
-                        let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
+                        let id = Self.chunkID(prefix: prefix, chunk, hasLook: hasLook, options: options)
                         group.addTask {
                             let isNew = await !LockArtStore.shared.has(id)
                             let url = await LockArtStore.shared.clip(id: id, requested: false, priority: priority) { target in
@@ -822,7 +851,7 @@ final class LockScreenArt {
                             if isNew { madeNew = true }
                             self.readyChunks.insert(id)
                             self.status.partsMade = self.readyChunks.count
-                        } else if let chunk = batch.first(where: { Self.chunkID(timeline, $0, hasLook: hasLook, options: options) == id }) {
+                        } else if let chunk = batch.first(where: { Self.chunkID(prefix: prefix, $0, hasLook: hasLook, options: options) == id }) {
                             // Tried again in a moment.
                             done.remove(chunk)
                             failed = true
@@ -870,6 +899,11 @@ final class LockScreenArt {
     /// The next song's timeline, to make its clips once the playing song's are done.
     private var upcoming: (timeline: LyricTimeline, track: Track)?
 
+    /// The next song's colours and cover from making its clips. In the
+    /// background covers aren't kept in memory, so they would be read and
+    /// worked out again when the song starts, and its lyrics wait for them.
+    private var nextLook: (url: URL, look: LyricArtwork.Look)?
+
     /// Set by the lyrics with the next song in the queue and its lyrics.
     func prepareUpcoming(_ timeline: LyricTimeline?, track: Track?) {
         guard let timeline, let track else {
@@ -901,9 +935,13 @@ final class LockScreenArt {
                 return
             }
             let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+            if !Task.isCancelled { self?.nextLook = (url, look) }
             let started = Date()
+            let count = timeline.chunkCount
+            let prefix = Self.timelinePrefix(timeline)
             var made = 0
-            for chunk in 0..<timeline.chunkCount {
+            var left = Array(0..<count)
+            while !left.isEmpty {
                 guard let self else { return }
                 guard !Task.isCancelled, self.upcoming?.timeline == timeline else {
                     if self.status.making?.hasPrefix("Lyric clips of the next") == true { self.status.making = nil }
@@ -917,13 +955,23 @@ final class LockScreenArt {
                     if !Task.isCancelled { self.status.making = nil }
                     return
                 }
-                let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
-                self.status.making = "Lyric clips of the next song, \(chunk + 1) of \(timeline.chunkCount)"
-                let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
-                    try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
-                                                     artist: track.artistNames, size: options.size, at: target)
+                // Three at a time while Musa is open, as for the playing song.
+                let batch = Array(left.prefix(UIApplication.shared.applicationState == .active ? 3 : 1))
+                left.removeFirst(batch.count)
+                self.status.making = "Lyric clips of the next song, \(count - left.count) of \(count)"
+                await withTaskGroup(of: Bool.self) { group in
+                    for chunk in batch {
+                        let id = Self.chunkID(prefix: prefix, chunk, hasLook: true, options: options)
+                        group.addTask {
+                            let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
+                                try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
+                                                                 artist: track.artistNames, size: options.size, at: target)
+                            }
+                            return url != nil
+                        }
+                    }
+                    for await isMade in group where isMade { made += 1 }
                 }
-                if url != nil { made += 1 }
             }
             self?.status.making = nil
             LockArtLog.note("Next song \(track.displayTitle): \(made) clips made ahead in \(String(format: "%.0f", Date().timeIntervalSince(started))) s")
@@ -1014,17 +1062,26 @@ final class LockScreenArt {
     private func loadLook(for track: Track) {
         let url = track.coverURL(width: 640)
         let id = track.id
+        let ready = nextLook.flatMap { $0.url == url ? $0.look : nil }
         Task { [weak self] in
-            let cover: UIImage? = if let url { await ImageStore.shared.image(for: url) } else { nil }
-            let look = if let cover {
-                await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+            let look: LyricArtwork.Look
+            let fromCover: Bool
+            if let ready {
+                look = ready
+                fromCover = true
             } else {
-                LyricArtwork.Look.fallback
+                let cover: UIImage? = if let url { await ImageStore.shared.image(for: url) } else { nil }
+                look = if let cover {
+                    await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
+                } else {
+                    LyricArtwork.Look.fallback
+                }
+                fromCover = cover != nil
             }
             guard let self, self.trackID == id else { return }
             // Without a cover, the lyrics go on the fallback colours.
             self.look = look
-            self.lookFromCover = cover != nil
+            self.lookFromCover = fromCover
             // A line that showed before the colours were ready gets them now.
             // A timeline starts over with them on its next update.
             if let content = self.lyric, self.timeline == nil {

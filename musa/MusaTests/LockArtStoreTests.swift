@@ -242,6 +242,33 @@ final class LockArtStoreTests: XCTestCase {
 
     // MARK: - Ids and crops
 
+    func testPartIdsFromThePrefixAreTheSame() {
+        let song = LyricTimeline(trackID: "1", lines: [.init(start: 1, text: "A")], style: .record, duration: 40)
+        let options = LockScreenArt.standardOptions
+        for chunk in 0..<song.chunkCount {
+            for hasLook in [true, false] {
+                XCTAssertEqual(
+                    LockScreenArt.chunkID(prefix: LockScreenArt.timelinePrefix(song), chunk, hasLook: hasLook, options: options),
+                    LockScreenArt.chunkID(song, chunk, hasLook: hasLook, options: options)
+                )
+            }
+        }
+    }
+
+    /// One look into the folder finds what asking for each clip finds.
+    func testMadeClipsAreFoundTogether() async throws {
+        let store = LockArtStore.shared
+        let video = newID("tl"), movie = newID("tl.♪"), missing = newID("tl")
+        let first = await store.clip(id: video, requested: false) { try Self.write("clip", $0) }
+        left.append(try XCTUnwrap(first))
+        let second = await store.clip(id: movie, requested: false) { try Self.write("clip", $0, "mov") }
+        left.append(try XCTUnwrap(second))
+        let found = await store.made(of: [video, movie, missing])
+        XCTAssertEqual(found, [video, movie])
+        let nothing = await store.made(of: [])
+        XCTAssertEqual(nothing, [])
+    }
+
     func testPartIdsStartWithThePinnedPrefix() {
         let line = LyricTimeline(trackID: "1", lines: [.init(start: 1, text: "A")], style: .neon, duration: 40)
         let options = LockScreenArt.standardOptions
