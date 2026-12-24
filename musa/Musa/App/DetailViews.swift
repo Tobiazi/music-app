@@ -1004,17 +1004,7 @@ struct PlaylistView: View {
             }, removeFromPlaylist: isOwn ? { track, index in
                 Task { await remove(track, at: index) }
             } : nil) { index in
-                player.play(shownRows.map(\.track), context: context, startAt: index)
-                let ids = tracks.map(\.id)
-                // Offline, `play` may have refused the row and kept the old queue.
-                guard !isNarrowed, !loader.isComplete || loader.isFromCache, let started = player.current,
-                      started.track.id == shownRows[index].track.id else { return }
-                Task {
-                    await loadEverything()
-                    // A saved list may have changed in Tidal since.
-                    guard tracks.count > ids.count, tracks.map(\.id).starts(with: ids) else { return }
-                    player.append(Array(tracks[ids.count...]), context: context, after: started.id)
-                }
+                play(shownRows.map(\.track), startAt: index, addsRest: !isNarrowed && (!loader.isComplete || needsReload))
             }
             if isNarrowed, shownRows.isEmpty, !loader.isLoading {
                 Text("No tracks match \"\(query)\".")
@@ -1063,7 +1053,7 @@ struct PlaylistView: View {
     private var cacheKey: String { "playlist-\(summary.id)" }
 
     /// False once the list on screen is known to match Tidal.
-    private var needsLoading: Bool { loader.items.isEmpty || (loader.isFromCache && !tracksAreCurrent) }
+    private var needsLoading: Bool { loader.items.isEmpty || needsReload }
 
     /// Shows the saved track list at once. Tidal's lastModifiedAt tells
     /// whether the playlist changed since; only then do the tracks load again.
@@ -1158,10 +1148,26 @@ struct PlaylistView: View {
         await reload()
     }
 
-    /// Every track. A saved list may be only its first pages.
+    /// True while a saved list, which may be only its first pages, is on
+    /// screen and Tidal hasn't confirmed it.
+    private var needsReload: Bool { loader.isFromCache && !tracksAreCurrent }
+
+    /// Every track.
     private func loadEverything() async {
-        if loader.isFromCache, !tracksAreCurrent, network.kind != .offline { await reload() }
+        if needsReload, network.kind != .offline { await reload() }
         await loader.loadAll(catalog)
+    }
+
+    /// Plays rows at once. With `addsRest` the tracks that haven't loaded
+    /// follow when they have.
+    private func play(_ rows: [Track], startAt index: Int, addsRest: Bool) {
+        guard addsRest else { return player.play(rows, context: context, startAt: index) }
+        let ids = rows.map(\.id)
+        let loader = self.loader
+        player.play(rows, context: context, startAt: index, rest: {
+            await loadEverything()
+            return rest(of: loader.items.map(\.track), after: ids, id: { $0.id })
+        })
     }
 
     /// Removes one row from the playlist in Tidal, then from the page.
@@ -1253,8 +1259,15 @@ struct PlaylistView: View {
 
     private func playAll(shuffle: Bool) async {
         let queueStart = player.queue.entries.first?.id
-        await loadEverything()
+        if needsReload, network.kind != .offline { await reload() }
         // Something else started while the pages loaded.
+        guard player.queue.entries.first?.id == queueStart else { return }
+        // The first page is enough to start, when something in it can play.
+        if !shuffle, !isNarrowed, !loader.isComplete, !player.playableNow(self.tracks).isEmpty {
+            play(self.tracks, startAt: 0, addsRest: true)
+            return
+        }
+        await loader.loadAll(catalog)
         guard player.queue.entries.first?.id == queueStart else { return }
         let tracks = isNarrowed ? rows.map(\.track) : self.tracks
         player.play(tracks, context: context, startAt: shuffle ? nil : 0, shuffle: shuffle)
@@ -1397,17 +1410,7 @@ struct FavoriteTracksView: View {
             TrackRows(rows: shownRows, context: .favorites, onAppear: { index in
                 if !isSearching { loader.loadMoreIfNeeded(at: index, catalog) }
             }) { index in
-                player.play(shownRows.map(\.track), context: .favorites, startAt: index)
-                let ids = loader.items.map(\.id)
-                // Offline, `play` may have refused the row and kept the old queue.
-                guard !isSearching, !loader.isComplete || loader.isFromCache, let started = player.current,
-                      started.track.id == shownRows[index].track.id else { return }
-                Task {
-                    await loadEverything(list)
-                    // A saved list may have changed in Tidal since.
-                    guard loader.items.count > ids.count, loader.items.map(\.id).starts(with: ids) else { return }
-                    player.append(loader.items[ids.count...].filter(isStillLiked), context: .favorites, after: started.id)
-                }
+                play(shownRows.map(\.track), of: list, startAt: index, addsRest: !isSearching && (!loader.isComplete || loader.isFromCache))
             }
             if isSearching, shownRows.isEmpty, !loader.isLoading {
                 Text("No liked tracks match \"\(query)\".")
@@ -1505,6 +1508,18 @@ struct FavoriteTracksView: View {
         if !isWhole(list) { await list.loader.loadAll(catalog) }
     }
 
+    /// Plays rows of `list` at once. With `addsRest` the tracks that haven't
+    /// loaded follow when they have. The page can have another list by then,
+    /// after a change of the sort order.
+    private func play(_ rows: [Track], of list: SavedLoader<Track>, startAt index: Int, addsRest: Bool) {
+        guard addsRest else { return player.play(rows, context: .favorites, startAt: index) }
+        let ids = rows.map(\.id)
+        player.play(rows, context: .favorites, startAt: index, rest: {
+            await loadEverything(list)
+            return rest(of: tracks(of: list), after: ids, id: { $0.id }).filter(isStillLiked)
+        })
+    }
+
     /// Without the saved rows that a failed page left behind, unless they are
     /// known to be right.
     private func tracks(of list: SavedLoader<Track>) -> [Track] {
@@ -1518,9 +1533,19 @@ struct FavoriteTracksView: View {
     private func playAll(shuffle: Bool) async {
         let list = self.list
         let queueStart = player.queue.entries.first?.id
-        await loadEverything(list)
+        if network.kind != .offline { await list.loader.reloadIfSaved(catalog) }
         // Something else started while the pages loaded.
         guard player.queue.entries.first?.id == queueStart else { return }
+        if !isWhole(list) {
+            // The first page is enough to start, when something in it can play.
+            let first = list.loader.confirmed.filter(isStillLiked)
+            if !shuffle, !isSearching, !list.loader.isComplete, !player.playableNow(first).isEmpty {
+                play(first, of: list, startAt: 0, addsRest: true)
+                return
+            }
+            await list.loader.loadAll(catalog)
+            guard player.queue.entries.first?.id == queueStart else { return }
+        }
         let wanted = isSearching ? rows.map(\.track) : tracks(of: list).filter(isStillLiked)
         player.play(wanted, context: .favorites, startAt: shuffle ? nil : 0, shuffle: shuffle)
     }

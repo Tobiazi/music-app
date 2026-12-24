@@ -325,6 +325,35 @@ final class SavedListTests: XCTestCase {
         XCTAssertEqual(cache.rows(of: Array(tracks.dropFirst()), query: "", liked: nil).map(\.track.id), ["1", "2", "3", "4"])
     }
 
+    // MARK: - Playing before every page has come
+
+    /// Play starts with the first page, and what the loader brings later goes
+    /// after it, also when a like puts a new row on top meanwhile.
+    func testTheFirstPageAndTheRestAreTheWholeList() async throws {
+        for likesMeanwhile in [false, true] {
+            let whole = (0..<500).map { "\($0)" }
+            let source = Pages(whole)
+            let loader = source.loader()
+            loader.rowID = { $0 }
+            await loader.reload(catalog)
+            let played = loader.confirmed
+            XCTAssertEqual(source.requests.count, 1, "one request before the music starts")
+            XCTAssertEqual(played, Array(whole.prefix(20)))
+
+            source.isHeld = true
+            let everything = Task { await loader.loadAll(catalog) }
+            try await settle { source.requests.count == 2 }
+            if likesMeanwhile { source.pages = Pages(["new"] + whole).pages }
+            let again = likesMeanwhile ? Task { await loader.reload(catalog) } : nil
+            source.isHeld = false
+            await again?.value
+            await everything.value
+            await loader.loadAll(catalog)
+            XCTAssertEqual(loader.items.count, likesMeanwhile ? 501 : 500)
+            XCTAssertEqual(played + rest(of: loader.items, after: played, id: { $0 }), whole)
+        }
+    }
+
     // MARK: - Playlists
 
     private func track(_ id: String) throws -> Track {
