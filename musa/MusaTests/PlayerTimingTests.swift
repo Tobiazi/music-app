@@ -7,6 +7,18 @@ import XCTest
 final class PlayerTimingTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_800_000_000)
 
+    // MARK: - Loading at launch
+
+    func testAnEarlyLoadIsWaitedFor() {
+        let early = EarlyLoad<Int> {
+            Thread.sleep(forTimeInterval: 0.05)
+            return 7
+        }
+        XCTAssertEqual(early.wait(), 7)
+        XCTAssertEqual(early.wait(), 7)
+        XCTAssertNil(EarlyLoad<Int> { nil }.wait())
+    }
+
     // MARK: - A position that stands still
 
     func testAPauseIsNotAStuckPosition() {

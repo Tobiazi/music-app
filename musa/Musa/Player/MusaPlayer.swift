@@ -1349,6 +1349,15 @@ final class MusaPlayer {
         )))
     }
 
+    /// The saved queue, read while the rest of the launch goes on.
+    private static var earlyQueue: EarlyLoad<PlayQueue>?
+
+    /// Starts reading the saved queue. MusaApp calls it first of all, and
+    /// the player waits for the result when it's made.
+    static func startLoadingQueue() {
+        earlyQueue = EarlyLoad { MusaPlayer.readQueue() }
+    }
+
     nonisolated private static func readQueue() -> PlayQueue? {
         guard let data = try? Data(contentsOf: queueFile) else { return nil }
         return try? JSONDecoder().decode(PlayQueue.self, from: data)
@@ -1356,7 +1365,10 @@ final class MusaPlayer {
 
     /// Puts back the queue of the last launch, paused where it was.
     private func restoreQueue() {
-        guard let saved = Self.readQueue(), let entry = saved.current else { return }
+        // Without an early one, as after the first unlock, it's read here.
+        let found = Self.earlyQueue?.wait() ?? Self.readQueue()
+        Self.earlyQueue = nil
+        guard let saved = found, let entry = saved.current else { return }
         isRestoringQueue = true
         queue = saved
         isRestoringQueue = false
