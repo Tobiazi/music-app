@@ -82,6 +82,8 @@ final class MusaPlayer {
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var prefetchEntryID: UUID?
     @ObservationIgnored private var failedPrefetchEntryID: UUID?
+    /// Set after a failed request for the next track's stream.
+    @ObservationIgnored private var prefetchRetry: PrefetchRetry?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
@@ -269,6 +271,8 @@ final class MusaPlayer {
             activateAudioSession()
             player.play()
             isPlaying = true
+            // The next track's stream may have run out during the pause.
+            prepareNext()
         }
     }
 
@@ -497,6 +501,7 @@ final class MusaPlayer {
         loadTask?.cancel()
         prefetchTask?.cancel()
         prefetchEntryID = nil
+        prefetchRetry = nil
         restID = nil
         player.pause()
         player.removeAllItems()
@@ -688,6 +693,7 @@ final class MusaPlayer {
                       self.queue.entries[nextIndex].id == target.id
                 else { return }
                 let item = self.makeItem(entry: target, stream: stream, startPosition: 0)
+                self.prefetchRetry = nil
                 if self.player.canInsert(item.item, after: currentItem) {
                     self.player.insert(item.item, after: currentItem)
                 } else {
@@ -697,8 +703,10 @@ final class MusaPlayer {
                 if self.prefetchEntryID == target.id { self.prefetchEntryID = nil }
                 guard !Task.isCancelled else { return }
                 AppLog.error(.playback, "Loading the next track ahead failed: \(error.localizedDescription)")
-                // The track loads again when its turn comes.
+                // The track loads again when its turn comes, and after a
+                // moment without a connection already before that.
                 self.failedPrefetchEntryID = target.id
+                self.prefetchRetry = error is URLError ? PrefetchRetry(after: self.prefetchRetry) : nil
             }
         }
     }
@@ -710,7 +718,13 @@ final class MusaPlayer {
         }
     }
 
+    /// Called every 15 seconds while playing.
     private func refreshStalePreparedItem() {
+        if let retry = prefetchRetry, retry.isDue(), network.kind != .offline {
+            prefetchRetry?.started()
+            failedPrefetchEntryID = nil
+            prepareNext()
+        }
         let items = player.items()
         guard items.count > 1, let next = prepared[ObjectIdentifier(items[1])],
               next.stream.age > Self.maxPreparedAge
@@ -786,6 +800,7 @@ final class MusaPlayer {
         let newSession = PlaySession(entry: item.entry, stream: item.stream, itemID: ObjectIdentifier(item.item), startPosition: startPosition, startedAt: now)
         session = newSession
         failedPrefetchEntryID = nil
+        prefetchRetry = nil
         stream = item.stream
         duration = item.entry.track.duration
         // An item prepared ahead was ready before it became current, so its
@@ -1204,10 +1219,17 @@ final class MusaPlayer {
                 failCurrent(message: message)
             }
         } else if player.currentItem !== failed.item {
-            // A prepared track failed. It loads again when its turn comes.
             player.remove(failed.item)
             prepared[id] = nil
-            failedPrefetchEntryID = failed.entry.id
+            if failed.stream.age > Self.maxPreparedAge {
+                // Its address ran out during a long pause, so a new one is
+                // fetched, now or when playback goes on. A reload under way
+                // does that itself.
+                if isPlaying, !isLoading { prepareNext() }
+            } else {
+                // It loads again when its turn comes.
+                failedPrefetchEntryID = failed.entry.id
+            }
         }
     }
 

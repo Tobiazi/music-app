@@ -29,3 +29,20 @@ struct StuckCheck {
         return .stuck
     }
 }
+
+/// When a track that couldn't be loaded ahead is asked for again: after 15
+/// seconds, then 30, 60 and every 2 minutes.
+struct PrefetchRetry {
+    private(set) var at: Date
+    let wait: Double
+
+    init(after last: PrefetchRetry?, now: Date = Date()) {
+        wait = last.map { min($0.wait * 2, 120) } ?? 15
+        at = now.addingTimeInterval(wait)
+    }
+
+    func isDue(at now: Date = Date()) -> Bool { now >= at }
+
+    /// The next try has started. It sets a new time when it fails too.
+    mutating func started() { at = .distantFuture }
+}

@@ -19,6 +19,27 @@ final class PlayerTimingTests: XCTestCase {
         XCTAssertNil(EarlyLoad<Int> { nil }.wait())
     }
 
+    // MARK: - Loading the next track ahead
+
+    func testAFailedLoadAheadWaitsLongerEachTime() {
+        var retry: PrefetchRetry?
+        var waits: [Double] = []
+        for _ in 0..<5 {
+            retry = PrefetchRetry(after: retry, now: start)
+            waits.append(retry?.wait ?? 0)
+        }
+        XCTAssertEqual(waits, [15, 30, 60, 120, 120])
+    }
+
+    func testARetryRunsOnceWhenItsTimeComes() {
+        var retry = PrefetchRetry(after: nil, now: start)
+        XCTAssertFalse(retry.isDue(at: start.addingTimeInterval(14)))
+        XCTAssertTrue(retry.isDue(at: start.addingTimeInterval(15)))
+        retry.started()
+        XCTAssertFalse(retry.isDue(at: start.addingTimeInterval(1000)))
+        XCTAssertEqual(PrefetchRetry(after: retry, now: start).wait, 30)
+    }
+
     // MARK: - A position that stands still
 
     func testAPauseIsNotAStuckPosition() {
