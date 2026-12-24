@@ -118,4 +118,35 @@ final class CoverTests: XCTestCase {
             XCTAssertEqual(ImageStore.localFile(for: other).lastPathComponent, name + ".jpg")
         }
     }
+    /// A download asks for the covers it already finds in place. Their date
+    /// keeps them from a sweep that was asked for before the download.
+    func testSavingACoverAgainDatesIt() async throws {
+        let url = try XCTUnwrap(URL(string: "https://covers.invalid/\(UUID().uuidString).jpg"))
+        let file = ImageStore.localFile(for: url)
+        try Data("cover".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_000_000)], ofItemAtPath: file.path)
+        await ImageStore.save(url)
+        let saved = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date)
+        XCTAssertLessThan(abs(saved.timeIntervalSinceNow), 60)
+        XCTAssertEqual(try Data(contentsOf: file), Data("cover".utf8))
+    }
+
+    func testSavedCoversMoveAwayInOneStep() throws {
+        let covers = ImageStore.coversFolder
+        let kept = DownloadStore.folder.appending(path: "covers-kept-by-tests")
+        try FileManager.default.moveItem(at: covers, to: kept)
+        defer {
+            try? FileManager.default.removeItem(at: covers)
+            try? FileManager.default.moveItem(at: kept, to: covers)
+        }
+        try FileManager.default.createDirectory(at: covers, withIntermediateDirectories: true)
+        try Data("cover".utf8).write(to: covers.appending(path: "a.jpg"))
+        let name = try XCTUnwrap(ImageStore.takeAwaySavedCovers())
+        let away = DownloadStore.folder.appending(path: name)
+        defer { try? FileManager.default.removeItem(at: away) }
+        XCTAssertTrue(name.hasPrefix(ImageStore.removedCoversPrefix))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: away.path), ["a.jpg"])
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: covers.path), [])
+    }
 }
