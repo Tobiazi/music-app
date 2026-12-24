@@ -208,6 +208,14 @@ enum TidalAPI {
         return json
     }
 
+    /// GETs a v2 path and makes something of the answer in the background,
+    /// where the answer is parsed too.
+    static func get<T>(
+        _ path: String, token: String, query: [(String, String)], read: @Sendable (JSONAPIDocument) throws -> T
+    ) async throws -> T {
+        try read(JSONAPIDocument(try await get(path, token: token, query: query)))
+    }
+
     /// GETs a path on the older api.tidal.com/v1, which still has data that
     /// v2 lacks, such as the subscription. Uses the same token.
     static func getV1(_ path: String, token: String, query: [(String, String)]) async throws -> [String: Any] {
