@@ -269,6 +269,10 @@ struct StatsWidget: Codable, Identifiable, Hashable {
 @MainActor
 @Observable
 final class StatsLayout {
+    /// The page's own. Made once, because reading it from UserDefaults for
+    /// each redraw of the page's parent took time and was thrown away.
+    static let shared = StatsLayout()
+
     var widgets: [StatsWidget] {
         didSet { save() }
     }

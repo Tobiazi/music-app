@@ -9,7 +9,11 @@ struct LockScreenSettingsView: View {
     @State private var status = LockArtStatus.shared
     /// The lyric text size while the slider is dragged. Saved when it's let go.
     @State private var draggedTextScale: Double?
-    @State private var diagnostics = LockScreenDiagnostics.current
+    /// Filled when the page appears, before its first frame. A starting value
+    /// would be worked out again each time the parent page redraws.
+    @State private var diagnostics: LockScreenDiagnostics?
+
+    private var blockers: [String] { diagnostics?.blockers ?? [] }
 
     var body: some View {
         @Bindable var settings = settings
@@ -37,14 +41,14 @@ struct LockScreenSettingsView: View {
                 } else {
                     Text("Nothing is playing.").foregroundStyle(.secondary)
                 }
-                ForEach(diagnostics.blockers, id: \.self) { blocker in
+                ForEach(blockers, id: \.self) { blocker in
                     Label(blocker, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
                 }
             } header: {
                 Text("Now playing")
             } footer: {
-                Text("Musa makes the song's lyrics in parts of 15 seconds, from where the song is, and joins the parts made into one clip as long as the clip length below. Until a clip is on, each line shows as a still.\(diagnostics.blockers.isEmpty ? "" : " Until the warnings above are gone, iOS shows a still picture instead of anything moving.")")
+                Text("Musa makes the song's lyrics in parts of 15 seconds, from where the song is, and joins the parts made into one clip as long as the clip length below. Until a clip is on, each line shows as a still.\(blockers.isEmpty ? "" : " Until the warnings above are gone, iOS shows a still picture instead of anything moving.")")
             }
 
             Section {

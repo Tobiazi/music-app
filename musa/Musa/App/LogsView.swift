@@ -4,14 +4,16 @@ import UIKit
 /// Settings, Logs: everything Musa noted lately, from every part of the
 /// app, newest first, to copy and send when something goes wrong.
 struct LogsView: View {
-    @State private var entries: [AppLog.Entry] = AppLog.entries
+    /// Filled when the page appears, before its first frame. Nil until then.
+    /// A starting value would be read again each time Settings redraws.
+    @State private var entries: [AppLog.Entry]?
     @State private var category: AppLog.Category?
     @State private var errorsOnly = false
     @State private var copied = false
     @State private var confirmsClear = false
 
     private var shown: [AppLog.Entry] {
-        entries.filter { (category == nil || $0.category == category) && (!errorsOnly || $0.isError) }
+        (entries ?? []).filter { (category == nil || $0.category == category) && (!errorsOnly || $0.isError) }
     }
 
     var body: some View {
@@ -35,7 +37,7 @@ struct LogsView: View {
             }
 
             Section {
-                if shown.isEmpty {
+                if entries != nil, shown.isEmpty {
                     Text("Nothing here yet.").foregroundStyle(.secondary)
                 }
                 ForEach(shown.reversed()) { entry in
@@ -77,6 +79,7 @@ struct LogsView: View {
                 entries = []
             }
         }
+        .onAppear { entries = AppLog.entries }
         .onChange(of: category) { copied = false }
         .onChange(of: errorsOnly) { copied = false }
         .task {
@@ -84,7 +87,7 @@ struct LogsView: View {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 let latest = AppLog.entries
-                if latest.last?.id != entries.last?.id { entries = latest }
+                if latest.last?.id != entries?.last?.id { entries = latest }
             }
         }
     }
