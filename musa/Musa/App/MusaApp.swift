@@ -125,6 +125,7 @@ struct MusaApp: App {
                 recorder.flush()
                 logUploader.send()
             } else if phase == .background {
+                player.saveQueueNow()
                 player.savePosition()
                 logUploader.send()
             }

@@ -1268,7 +1268,7 @@ final class MusaPlayer {
 
     // MARK: - Saving the queue
 
-    private static var queueFile: URL {
+    nonisolated private static var queueFile: URL {
         URL.applicationSupportDirectory
             .appending(path: "Musa", directoryHint: .isDirectory)
             .appending(path: "queue.json")
@@ -1277,19 +1277,38 @@ final class MusaPlayer {
     private static let positionKey = "player.position"
     private static let positionEntryKey = "player.positionEntry"
 
+    /// Writes run one after another, off the main thread.
+    private static let queueWrites = DispatchQueue(label: "io.github.tobiazi.musa.queue", qos: .utility)
+    /// True while the queue is set from its file, which holds it already.
+    @ObservationIgnored private var isRestoringQueue = false
+
     /// Writes the queue a moment after it changes, so a burst of changes
     /// writes once.
     private func scheduleQueueSave() {
+        guard !isRestoringQueue else { return }
         queueSaveTask?.cancel()
         queueSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard let self, !Task.isCancelled else { return }
-            guard let data = try? JSONEncoder().encode(self.queue) else { return }
-            let file = Self.queueFile
-            await Task.detached(priority: .utility) {
-                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: file, options: .atomic)
-            }.value
+            self.writeQueue()
+        }
+    }
+
+    /// Writes a change that still waits, before iOS stops Musa in the
+    /// background.
+    func saveQueueNow() {
+        if queueSaveTask != nil { writeQueue() }
+    }
+
+    private func writeQueue() {
+        queueSaveTask?.cancel()
+        queueSaveTask = nil
+        let snapshot = queue
+        let file = Self.queueFile
+        Self.queueWrites.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
         }
     }
 
@@ -1330,13 +1349,17 @@ final class MusaPlayer {
         )))
     }
 
+    nonisolated private static func readQueue() -> PlayQueue? {
+        guard let data = try? Data(contentsOf: queueFile) else { return nil }
+        return try? JSONDecoder().decode(PlayQueue.self, from: data)
+    }
+
     /// Puts back the queue of the last launch, paused where it was.
     private func restoreQueue() {
-        guard let data = try? Data(contentsOf: Self.queueFile),
-              let saved = try? JSONDecoder().decode(PlayQueue.self, from: data),
-              let entry = saved.current
-        else { return }
+        guard let saved = Self.readQueue(), let entry = saved.current else { return }
+        isRestoringQueue = true
         queue = saved
+        isRestoringQueue = false
         let defaults = UserDefaults.standard
         let position = defaults.string(forKey: Self.positionEntryKey) == entry.id.uuidString
             ? defaults.double(forKey: Self.positionKey) : 0

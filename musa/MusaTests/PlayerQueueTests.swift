@@ -69,6 +69,115 @@ final class PlayerQueueTests: XCTestCase {
         XCTAssertEqual(ids(queue), ["a", "x", "b"])
     }
 
+    // MARK: - The saved file
+
+    /// Compares two queues, then once more with shuffle turned off, since
+    /// the order without shuffle shows only then.
+    private func assertSame(_ read: PlayQueue, _ queue: PlayQueue, line: UInt = #line) {
+        XCTAssertEqual(read.entries, queue.entries, line: line)
+        XCTAssertEqual(read.currentIndex, queue.currentIndex, line: line)
+        XCTAssertEqual(read.shuffle, queue.shuffle, line: line)
+        XCTAssertEqual(read.repeatMode, queue.repeatMode, line: line)
+        var read = read, queue = queue
+        read.setShuffle(false)
+        queue.setShuffle(false)
+        XCTAssertEqual(read.entries, queue.entries, line: line)
+        XCTAssertEqual(read.currentIndex, queue.currentIndex, line: line)
+    }
+
+    private func readBack(_ queue: some Encodable) throws -> PlayQueue {
+        try JSONDecoder().decode(PlayQueue.self, from: JSONEncoder().encode(queue))
+    }
+
+    func testSavedQueuesComeBackTheSame() throws {
+        assertSame(try readBack(PlayQueue()), PlayQueue())
+        for _ in 0..<200 {
+            let queue = randomQueue()
+            assertSame(try readBack(queue), queue)
+        }
+    }
+
+    func testEveryPartOfATrackIsSaved() throws {
+        let cover = Artwork(files: [160, 640].map { ImageFile(width: $0, url: URL(string: "https://covers.invalid/a/\($0).jpg?x=1&y=2")!) })
+        let full = Track(
+            id: "1", title: "Näin \"se\" käy 🎵", version: "Live", artists: [ArtistRef(id: "1", name: "A"), ArtistRef(id: "2", name: "B")],
+            album: AlbumRef(id: "9", title: "Album", cover: cover), duration: 201.25, isrc: "FIXXX0000001", explicit: true,
+            mediaTags: ["LOSSLESS", "HIRES_LOSSLESS"], isStreamable: false, trackNumber: 3, volumeNumber: 2
+        )
+        let bare = Track(
+            id: "2", title: "", version: nil, artists: [], album: AlbumRef(id: "9", title: "Album", cover: nil), duration: 0, isrc: nil,
+            explicit: false, mediaTags: [], isStreamable: true, trackNumber: nil, volumeNumber: nil
+        )
+        var queue = PlayQueue()
+        queue.replace(with: [full, bare, full], context: PlayContext(kind: .album, id: "9", name: nil, cover: cover), startAt: 1, shuffle: false)
+        queue.playNext([bare], context: .search)
+        assertSame(try readBack(queue), queue)
+        // Each cover is in the file once.
+        let text = String(decoding: try JSONEncoder().encode(queue), as: UTF8.self)
+        XCTAssertEqual(text.components(separatedBy: "640.jpg").count, 2)
+    }
+
+    /// The form that 0.14.3 and earlier wrote.
+    private struct OldQueue: Codable {
+        var entries: [QueueEntry]
+        var unshuffled: [QueueEntry]
+        var currentIndex: Int?
+        var shuffle: Bool
+        var repeatMode: RepeatMode
+    }
+
+    private func oldEntry(_ id: String, _ track: String, queued: Bool) -> String {
+        """
+        {"id":"\(id)","isUserQueued":\(queued),"context":{"kind":"album","id":"9","name":"Album"},
+         "track":{"id":"\(track)","title":"T","artists":[{"id":"1","name":"A"}],"duration":180,"explicit":false,"mediaTags":["LOSSLESS"],
+                  "isStreamable":true,"album":{"id":"9","title":"Album","cover":{"files":[{"width":160,"url":"https://covers.invalid/160.jpg"}]}}}}
+        """
+    }
+
+    func testAQueueSavedByAnOlderVersionLoads() throws {
+        let a = oldEntry("11111111-1111-1111-1111-111111111111", "a", queued: false)
+        let b = oldEntry("22222222-2222-2222-2222-222222222222", "b", queued: false)
+        let x = oldEntry("33333333-3333-3333-3333-333333333333", "x", queued: true)
+        let old = """
+        {"entries":[\(b),\(x),\(a)],"unshuffled":[\(a),\(b),\(x)],"currentIndex":0,"shuffle":true,"repeatMode":"all"}
+        """
+        var queue = try JSONDecoder().decode(PlayQueue.self, from: Data(old.utf8))
+        XCTAssertEqual(ids(queue), ["b", "x", "a"])
+        XCTAssertEqual(queue.current?.id.uuidString, "22222222-2222-2222-2222-222222222222")
+        XCTAssertEqual(queue.entries.map(\.isUserQueued), [false, true, false])
+        XCTAssertEqual(queue.current?.track.coverURL(width: 160)?.absoluteString, "https://covers.invalid/160.jpg")
+        XCTAssertTrue(queue.shuffle)
+        XCTAssertEqual(queue.repeatMode, .all)
+        // Saved again in the new form, it's still the same queue.
+        assertSame(try readBack(queue), queue)
+        queue.setShuffle(false)
+        XCTAssertEqual(ids(queue), ["a", "b", "x"])
+    }
+
+    func testRandomQueuesInTheOldFormLoad() throws {
+        for _ in 0..<50 {
+            var queue = randomQueue()
+            queue.setShuffle(false)
+            let old = OldQueue(
+                entries: queue.entries, unshuffled: queue.entries, currentIndex: queue.currentIndex, shuffle: false, repeatMode: queue.repeatMode
+            )
+            assertSame(try readBack(old), queue)
+        }
+    }
+
+    func testADamagedFileGivesAnErrorAndNotACrash() throws {
+        let data = try JSONEncoder().encode(randomQueue())
+        for cut in stride(from: 0, to: data.count, by: 29) {
+            XCTAssertNil(try? JSONDecoder().decode(PlayQueue.self, from: data.prefix(cut)))
+        }
+        // A place outside the queue, in both forms.
+        let old = #"{"entries":[],"unshuffled":[],"currentIndex":4,"shuffle":false,"repeatMode":"off"}"#
+        let new = #"{"version":2,"covers":[],"albums":[],"artists":[],"tags":[],"contexts":[],"tracks":[],"ids":[],"track":[],"context":[],"queued":[],"current":0,"shuffle":false,"repeatMode":"off"}"#
+        XCTAssertNil(try? JSONDecoder().decode(PlayQueue.self, from: Data(old.utf8)))
+        XCTAssertNil(try? JSONDecoder().decode(PlayQueue.self, from: Data(new.utf8)))
+        XCTAssertNotNil(try? JSONDecoder().decode(PlayQueue.self, from: Data(new.replacingOccurrences(of: #""current":0,"#, with: "").utf8)))
+    }
+
     // MARK: - What views are told
 
     /// The same copies as MusaPlayer keeps.
