@@ -149,7 +149,9 @@ final class LyricTimelinePainter {
         if let found = prepared[key] { return found }
         let started = Date()
         let scene = LyricArtwork.Scene(look: look, content: timeline.content(index), title: title, artist: artist)
-        let made = LyricArtwork.prepare(scene, canvas: canvas, tall: true)
+        // All lines hang on the same neon wall.
+        let wall = timeline.style == .neon ? prepared.values.first?.back : nil
+        let made = LyricArtwork.prepare(scene, canvas: canvas, tall: true, wall: wall)
         // Lines go by in order, so lines well behind aren't needed again.
         prepared = prepared.filter { $0.key >= key - 2 }
         prepared[key] = made

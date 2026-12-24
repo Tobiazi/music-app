@@ -256,7 +256,9 @@ enum LyricArtwork {
         return Stage(visible: square, safe: square.insetBy(dx: side * 0.08, dy: side * 0.08), unit: side)
     }
 
-    static func prepare(_ scene: Scene, canvas: CGRect, tall: Bool) -> Prepared {
+    /// `wall` is the `back` of another line of the same neon song on the
+    /// same canvas, which looks the same.
+    static func prepare(_ scene: Scene, canvas: CGRect, tall: Bool, wall: UIImage? = nil) -> Prepared {
         let stage = Self.stage(for: canvas, tall: tall)
         var prepared = Prepared(scene: scene, canvas: canvas, stage: stage)
         let size = canvas.size
@@ -324,7 +326,7 @@ enum LyricArtwork {
             let tube = Look.isLight(look.color)
                 ? adjusted(look.color, brightness: 0.35, saturation: 1.3)
                 : adjusted(look.palette.first ?? look.color, brightness: 3, saturation: 1.3)
-            prepared.back = image(size: size) { context in
+            prepared.back = wall ?? image(size: size) { context in
                 let cg = context.cgContext
                 look.color.setFill()
                 cg.fill(canvas)
@@ -340,25 +342,32 @@ enum LyricArtwork {
                 }
             }
             prepared.frontRect = around(safe, by: u * 0.2, in: canvas)
-            let sign = { (glow: CGFloat, alpha: CGFloat) in
-                layerImage(prepared.frontRect) { context in
-                    let cg = context.cgContext
-                    let font = { (size: CGFloat) in UIFont(name: "SnellRoundhand-Black", size: size * 1.15) ?? UIFont.systemFont(ofSize: size, weight: .bold) }
-                    let line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06, scale: textScale) { size in
-                        attributes(font(size), color: UIColor(white: 1, alpha: alpha), alignment: .center, lineHeight: 0.95)
-                    }
-                    let lineHeight = min(height(of: line, width: safe.width), safe.height * 0.7)
-                    let rect = CGRect(x: safe.minX, y: safe.midY - lineHeight / 2, width: safe.width, height: lineHeight)
-                    cg.saveGState()
-                    cg.setShadow(offset: .zero, blur: u * 0.05 * glow, color: tube.cgColor)
-                    draw(line, in: rect)
-                    cg.setShadow(offset: .zero, blur: u * 0.015 * glow, color: tube.cgColor)
-                    draw(line, in: rect)
-                    cg.restoreGState()
-                }
+            let sign = { (line: NSAttributedString, rect: CGRect, glow: CGFloat, cg: CGContext) -> Void in
+                cg.saveGState()
+                cg.setShadow(offset: .zero, blur: u * 0.05 * glow, color: tube.cgColor)
+                draw(line, in: rect)
+                cg.setShadow(offset: .zero, blur: u * 0.015 * glow, color: tube.cgColor)
+                draw(line, in: rect)
+                cg.restoreGState()
             }
-            prepared.front = sign(1, 1)
-            prepared.frontAlternate = sign(0.25, 0.55)
+            // The size that fits is searched for once: the dimmed sign has
+            // the same line in the same place, only paler.
+            var line = NSAttributedString()
+            var rect = CGRect.zero
+            prepared.front = layerImage(prepared.frontRect) { context in
+                let font = { (size: CGFloat) in UIFont(name: "SnellRoundhand-Black", size: size * 1.15) ?? UIFont.systemFont(ofSize: size, weight: .bold) }
+                line = fitted(content.current, width: safe.width, maxHeight: safe.height * 0.7, largest: u * 0.12, smallest: u * 0.06, scale: textScale) { size in
+                    attributes(font(size), color: UIColor(white: 1, alpha: 1), alignment: .center, lineHeight: 0.95)
+                }
+                let lineHeight = min(height(of: line, width: safe.width), safe.height * 0.7)
+                rect = CGRect(x: safe.minX, y: safe.midY - lineHeight / 2, width: safe.width, height: lineHeight)
+                sign(line, rect, 1, context.cgContext)
+            }
+            let dimmed = NSMutableAttributedString(attributedString: line)
+            dimmed.addAttribute(.foregroundColor, value: UIColor(white: 1, alpha: 0.55), range: NSRange(location: 0, length: dimmed.length))
+            prepared.frontAlternate = layerImage(prepared.frontRect) { context in
+                sign(dimmed, rect, 0.25, context.cgContext)
+            }
         }
         return prepared
     }
@@ -666,15 +675,17 @@ enum LyricArtwork {
             }
             return breaksAnywhere ? word.map(String.init) : [String(word)]
         }
+        // Choruses repeat words, and each is measured once.
+        let measured = Set(words)
         let floor = max(min(smallest, largest), 1)
         var size = max(largest, floor)
         while true {
             let attributes = make(size)
             let string = NSAttributedString(string: text, attributes: attributes)
-            let widest = words.map { NSAttributedString(string: $0, attributes: attributes).size().width }.max() ?? 0
-            if size <= floor || (widest <= width && height(of: string, width: width) <= maxHeight) {
-                return string
-            }
+            if size <= floor { return string }
+            // One word that is too wide is enough to try a smaller size.
+            let tooWide = measured.contains { NSAttributedString(string: $0, attributes: attributes).size().width > width }
+            if !tooWide, height(of: string, width: width) <= maxHeight { return string }
             size = max(size * 0.93, floor)
         }
     }
