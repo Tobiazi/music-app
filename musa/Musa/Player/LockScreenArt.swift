@@ -841,7 +841,6 @@ final class LockScreenArt {
                         let took = min(Date().timeIntervalSince(roundStarted), 25)
                         self.makeTime[active] = self.makeTime[active].map { ($0 + took) / 2 } ?? took
                     }
-
                 }
             }
             self?.status.making = nil

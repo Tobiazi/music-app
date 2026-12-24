@@ -242,7 +242,6 @@ final class LockArtStoreTests: XCTestCase {
 
     // MARK: - Ids and crops
 
-
     func testPartIdsStartWithThePinnedPrefix() {
         let line = LyricTimeline(trackID: "1", lines: [.init(start: 1, text: "A")], style: .neon, duration: 40)
         let options = LockScreenArt.standardOptions

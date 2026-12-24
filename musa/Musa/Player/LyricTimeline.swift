@@ -130,6 +130,11 @@ final class LyricTimelinePainter {
     let artist: String
     let canvas: CGRect
     private var prepared: [Int: LyricArtwork.Prepared] = [:]
+    /// Seconds spent so far, for the log: preparing lines, and then in
+    /// `drawNext` on frames while a line stays and on frames of a change.
+    private(set) var preparing = 0.0
+    private(set) var plain = 0.0
+    private(set) var changing = 0.0
 
     init(timeline: LyricTimeline, look: LyricArtwork.Look, title: String, artist: String, size: CGSize) {
         self.timeline = timeline
@@ -142,11 +147,13 @@ final class LyricTimelinePainter {
     private func prepared(_ index: Int?) -> LyricArtwork.Prepared {
         let key = index ?? -1
         if let found = prepared[key] { return found }
+        let started = Date()
         let scene = LyricArtwork.Scene(look: look, content: timeline.content(index), title: title, artist: artist)
         let made = LyricArtwork.prepare(scene, canvas: canvas, tall: true)
         // Lines go by in order, so lines well behind aren't needed again.
         prepared = prepared.filter { $0.key >= key - 2 }
         prepared[key] = made
+        preparing += Date().timeIntervalSince(started)
         return made
     }
 
@@ -172,7 +179,13 @@ final class LyricTimelinePainter {
     /// this drew. While a line stays, only the part that moves is drawn
     /// again.
     func drawNext(at time: Double, _ cg: CGContext) {
-        guard timeline.style != .gradient, !timeline.isChanging(at: time) else {
+        let started = Date(), preparedBefore = preparing
+        let changes = timeline.isChanging(at: time)
+        defer {
+            let took = Date().timeIntervalSince(started) - (preparing - preparedBefore)
+            if changes { changing += took } else { plain += took }
+        }
+        guard timeline.style != .gradient, !changes else {
             onCanvas = nil
             draw(at: time, cg)
             return
@@ -206,8 +219,8 @@ extension LyricTimeline {
         let span = timeline.span(of: chunk)
         let times = timeline.frameTimes(of: chunk)
         let end = Int(((span.upperBound - span.lowerBound) * 600).rounded())
-        // How long the drawing takes of the whole, for the log.
-        var drawing = 0.0
+        // What the encoder takes besides the drawing, for the log.
+        var spent = ClipWriter.Spent()
         let started = Date()
         let url = try await ClipWriter.write(
             to: target, size: size, fps: LyricArtwork.transitionFPS, fallback: false,
@@ -216,16 +229,22 @@ extension LyricTimeline {
             // four minute song, a third of what 2 Mbit/s took. A key frame
             // every 12 frames, under a second apart, lets a copy start close
             // to anywhere.
-            bitRate: size.width >= 1000 ? 1_200_000 : 600_000, keyFrameInterval: 12
+            bitRate: size.width >= 1000 ? 1_200_000 : 600_000, keyFrameInterval: 12,
+            spent: { spent = $0 }
         ) { frame, context in
             guard frame < times.count else { return false }
-            let drawStarted = Date()
             painter.drawNext(at: span.lowerBound + Double(times[frame]) / 600, context)
-
-            drawing += Date().timeIntervalSince(drawStarted)
             return true
         }.url
-        LockArtLog.note("Part \(chunk): \(times.count) frames, drawn in \(String(format: "%.1f", drawing)) s of \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+        let whole = Date().timeIntervalSince(started)
+        let drawing = painter.preparing + painter.plain + painter.changing
+        // A part may take under a second, so the shares have two decimals.
+        let shares: [(String, Double)] = [
+            ("prepared", painter.preparing), ("plain", painter.plain), ("changes", painter.changing),
+            ("copied", spent.copying), ("appended", spent.appending), ("waited", spent.waiting), ("finished", spent.finishing),
+        ]
+        let list = shares.map { "\($0.0) \(String(format: "%.2f", $0.1))" }.joined(separator: ", ")
+        LockArtLog.note("Part \(chunk): \(times.count) frames, drawn in \(String(format: "%.1f", drawing)) s of \(String(format: "%.1f", whole)) s (\(list))")
         return url
     }
 }

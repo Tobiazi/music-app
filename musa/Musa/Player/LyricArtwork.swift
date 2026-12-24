@@ -229,7 +229,6 @@ enum LyricArtwork {
         }
     }
 
-
     /// The part of the canvas where text and objects go.
     struct Stage {
         /// The part of the canvas that shows.

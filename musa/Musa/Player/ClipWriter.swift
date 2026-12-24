@@ -22,6 +22,18 @@ enum ClipWriter {
         case failed(String)
     }
 
+    /// Seconds an H.264 clip took besides drawing its frames, for the log.
+    struct Spent {
+        /// Copying frames into the encoder's buffers.
+        var copying = 0.0
+        /// Handing the buffers to the encoder.
+        var appending = 0.0
+        /// Waiting until the encoder takes the next frame.
+        var waiting = 0.0
+        /// From the last frame until the file is written.
+        var finishing = 0.0
+    }
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var refused = false
 
@@ -50,9 +62,12 @@ enum ClipWriter {
     /// frames are 1/`fps` apart.
     /// The context that `draw` gets still holds the frame before, in both
     /// formats, so a frame may draw only what changed.
+    /// `spent` is told what an H.264 clip took besides drawing, once it's
+    /// written.
     static func write(
         to url: URL, size: CGSize, fps: Int, preferring codec: Codec = .h264, fallback: Bool = true,
         frameTime: ((Int) -> CMTime)? = nil, bitRate: Int = 5_000_000, keyFrameInterval: Int? = nil,
+        spent: ((Spent) -> Void)? = nil,
         draw: @escaping (Int, CGContext) -> Bool
     ) async throws -> (url: URL, codec: Codec) {
         let time: (Int) -> CMTime = { frame in
@@ -63,7 +78,7 @@ enum ClipWriter {
                 let file = url.deletingPathExtension().appendingPathExtension("mp4")
                 try await writeH264(
                     to: file, size: size, fps: fps, bitRate: bitRate,
-                    keyFrameInterval: keyFrameInterval ?? fps * 2, time: time, draw: draw
+                    keyFrameInterval: keyFrameInterval ?? fps * 2, time: time, spent: spent, draw: draw
                 )
                 return (file, codec)
             } catch {
@@ -93,7 +108,7 @@ enum ClipWriter {
     /// H.264, which needs the hardware encoder.
     private static func writeH264(
         to url: URL, size: CGSize, fps: Int, bitRate: Int, keyFrameInterval: Int,
-        time: @escaping (Int) -> CMTime, draw: @escaping (Int, CGContext) -> Bool
+        time: @escaping (Int) -> CMTime, spent: ((Spent) -> Void)?, draw: @escaping (Int, CGContext) -> Bool
     ) async throws {
         try? FileManager.default.removeItem(at: url)
         let width = Int(size.width), height = Int(size.height)
@@ -150,8 +165,12 @@ enum ClipWriter {
         }
         let queue = DispatchQueue(label: "Musa clip frames", qos: qos)
         let frames: Int
+        var took = Spent()
+        // When the last frame was handed over.
+        var handed = Date()
         do {
             frames = try await feed(input, of: writer, on: queue) { frame in
+                took.waiting += Date().timeIntervalSince(handed)
                 // A failed writer has dropped its pool: report why it failed.
                 guard writer.status == .writing else { throw Failure.failed(writer.error?.localizedDescription ?? "the writer stopped") }
                 UIGraphicsPushContext(canvas)
@@ -166,10 +185,15 @@ enum ClipWriter {
                 guard let buffer else { throw Failure.failed("no pixel buffer") }
                 CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
                 CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+                let copyStarted = Date()
                 guard copyFrame(canvas, into: buffer) else { throw Failure.failed("no pixel buffer memory") }
+                let appendStarted = Date()
                 guard adaptor.append(buffer, withPresentationTime: time(frame)) else {
                     throw Failure.failed(writer.error?.localizedDescription ?? "append failed")
                 }
+                handed = Date()
+                took.copying += appendStarted.timeIntervalSince(copyStarted)
+                took.appending += handed.timeIntervalSince(appendStarted)
                 return true
             }
         } catch {
@@ -195,9 +219,12 @@ enum ClipWriter {
         let finishing = Date()
         while writer.status == .writing {
             if Date().timeIntervalSince(finishing) > 10 { throw Failure.failed("the encoder didn't finish the file") }
-            try await Task.sleep(for: .milliseconds(20))
+            // Short, as many parts are written one after another.
+            try await Task.sleep(for: .milliseconds(4))
         }
         guard writer.status == .completed else { throw Failure.failed(writer.error?.localizedDescription ?? "finish failed") }
+        took.finishing = Date().timeIntervalSince(finishing)
+        spent?(took)
     }
 
     /// Hands `input` frames made by `next` as soon as it takes them, until
@@ -317,7 +344,6 @@ enum ClipWriter {
         }
         return true
     }
-
 
     // MARK: - Motion JPEG
 
