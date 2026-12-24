@@ -1,0 +1,42 @@
+name: Musa benchmarks
+
+# Times the work Musa repeats most, in a Release build in the Simulator.
+# Push the same tests on two branches to compare two versions. Nothing
+# here fails on a slow time, since GitHub's Macs vary between runs.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["perf-*"]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Boot a simulator
+        run: python3 musa/uitest/simulator.py "iPhone 16,iPhone 15,iPhone 14" >> "$GITHUB_ENV"
+
+      - name: Measure
+        working-directory: musa
+        run: |
+          xcodegen generate
+          xcodebuild test \
+            -project Musa.xcodeproj -scheme Musa -configuration Release ENABLE_TESTABILITY=YES \
+            -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+            -only-testing:MusaTests/PerfTests \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/bench.log" | grep -E "BENCH|error:|failed|Executed" || true
+          grep -q "\*\* TEST SUCCEEDED \*\*" "$RUNNER_TEMP/bench.log"
