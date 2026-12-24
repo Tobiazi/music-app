@@ -79,12 +79,28 @@ actor LockArtStore {
     private var kept: [String] = UserDefaults.standard.stringArray(forKey: "lockScreen.keptClips") ?? []
 
     func keep(_ prefixes: [String]) {
-        kept = prefixes.map(Self.fileName)
+        let names = prefixes.map(Self.fileName)
+        // Mostly the same as last time.
+        guard names != kept else { return }
+        kept = names
         UserDefaults.standard.set(kept, forKey: "lockScreen.keptClips")
     }
 
     /// Whether the clip for `id` is made and waiting.
     func has(_ id: String) -> Bool { existing(id) != nil }
+
+    /// The ids of `ids` whose clips are made, from one look into the folder.
+    /// Not on the actor: with many downloaded songs it takes a while, and
+    /// the lock screen would wait for its clip.
+    nonisolated func made(of ids: [String]) async -> Set<String> {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        // Both endings are four letters, and names have no other dots.
+        let names = Set(files.filter { $0.hasSuffix(".mp4") || $0.hasSuffix(".mov") }.map { String($0.dropLast(4)) })
+        return Set(ids.filter { names.contains(Self.fileName($0)) })
+    }
+
+    /// How often `removeAll` ran, which makes an answer of `made(of:)` old.
+    private(set) var removals = 0
 
     /// The made clip for `id`, if there is one.
     func existing(_ id: String) -> URL? {
@@ -255,6 +271,7 @@ actor LockArtStore {
     /// The playing and next songs' parts stay: the timeline counts them as
     /// made and wouldn't make them again.
     func removeAll() {
+        removals += 1
         for file in files() where !running.keys.contains(where: { Self.fileName($0) == (file.name as NSString).deletingPathExtension })
             && !shown.contains((file.name as NSString).deletingPathExtension)
             && !pinned.contains(where: { file.name.hasPrefix($0) }) {
@@ -746,7 +763,13 @@ final class LockScreenArt {
     }
 
     nonisolated static func chunkID(_ timeline: LyricTimeline, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
-        "\(timelinePrefix(timeline))-\(chunk)-\(hasLook ? "c" : "f")-\(options.tag)"
+        chunkID(prefix: timelinePrefix(timeline), chunk, hasLook: hasLook, options: options)
+    }
+
+    /// The same from the `timelinePrefix`, which goes through all the lines,
+    /// so it's worked out once for the parts of one timeline.
+    nonisolated static func chunkID(prefix: String, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
+        "\(prefix)-\(chunk)-\(hasLook ? "c" : "f")-\(options.tag)"
     }
 
     nonisolated static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }

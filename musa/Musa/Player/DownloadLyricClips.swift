@@ -52,6 +52,20 @@ final class DownloadLyricClips {
         var timelines: [LyricTimeline]
     }
 
+    /// One timeline with the start of its clips' ids and the id of each part.
+    private struct Clips: Sendable {
+        var timeline: LyricTimeline
+        var prefix: String
+        var ids: [String]
+
+        init(_ timeline: LyricTimeline, options: LockScreenArt.ClipOptions) {
+            let prefix = LockScreenArt.timelinePrefix(timeline)
+            self.timeline = timeline
+            self.prefix = prefix
+            ids = (0..<timeline.chunkCount).map { LockScreenArt.chunkID(prefix: prefix, $0, hasLook: true, options: options) }
+        }
+    }
+
     private func run() async {
         let styles = LyricArtworkStyle.allCases.filter { settings.downloadLyricStyles.contains($0) }
         let tracks = downloads.downloadedTracks.map(\.track)
@@ -71,34 +85,67 @@ final class DownloadLyricClips {
         var jobs: [Job] = []
         var withoutLyrics = 0
         lookupsFail = false
+        if !tracks.isEmpty { status.downloadsMaking = "Getting lyrics, 1 of \(tracks.count)" }
+        // Off the main actor: this runs each time Musa is opened, and reads
+        // a file for each song.
+        let trackIDs = tracks.map(\.id)
+        let saved = await Task.detached(priority: .utility) { trackIDs.map { LyricsDisk.load($0) } }.value
         for (index, track) in tracks.enumerated() {
             // Settings changed: the next round uses them.
             if runAgain { return }
-            // Saved lyrics are read without a pause: let the interface go first.
-            await Task.yield()
-            status.downloadsMaking = "Getting lyrics, \(index + 1) of \(tracks.count)"
-            guard let lyrics = await lyrics(of: track) else {
+            let found: Lyrics?
+            if let onPhone = saved[index] {
+                found = onPhone.isSynced ? onPhone : nil
+            } else {
+                status.downloadsMaking = "Getting lyrics, \(index + 1) of \(tracks.count)"
+                found = await lyrics(of: track)
+            }
+            guard let synced = found else {
                 withoutLyrics += 1
                 continue
             }
             let offset = LyricsController.savedOffset(for: track.id)
             jobs.append(Job(track: track, timelines: styles.map {
-                LyricsController.timeline(for: lyrics, trackID: track.id, offset: offset, duration: track.duration, style: $0, settings: settings)
+                LyricsController.timeline(for: synced, trackID: track.id, offset: offset, duration: track.duration, style: $0, settings: settings)
             }))
         }
-        await LockArtStore.shared.keep(jobs.flatMap { $0.timelines.map(LockScreenArt.timelinePrefix) })
 
         let options = LockScreenArt.standardOptions
+        let timelines = jobs.map(\.timelines)
+        let clips = await Task.detached(priority: .utility) {
+            timelines.map { $0.map { Clips($0, options: options) } }
+        }.value
+        if runAgain { return }
+        let store = LockArtStore.shared
+        await store.keep(clips.flatMap { $0.map(\.prefix) })
+
+        // Mostly all are made, which one look into the folder tells.
+        let allIDs: [String] = clips.flatMap { $0.flatMap(\.ids) }
+        var removals = await store.removals
+        var existing = await store.made(of: allIDs)
+        var mayBeOld = false
         var ready = 0
         var made = 0
         for (index, job) in jobs.enumerated() {
             let track = job.track
             var complete = true
             var look: LyricArtwork.Look?
-            for timeline in job.timelines {
-                for chunk in 0..<timeline.chunkCount {
-                    let id = LockScreenArt.chunkID(timeline, chunk, hasLook: true, options: options)
-                    if await LockArtStore.shared.has(id) { continue }
+            for part in clips[index] {
+                let timeline = part.timeline
+                for (chunk, id) in part.ids.enumerated() {
+                    if mayBeOld {
+                        mayBeOld = false
+                        // Settings may have removed the clips meanwhile.
+                        let now = await store.removals
+                        if now != removals {
+                            removals = now
+                            existing = await store.made(of: allIDs)
+                        }
+                    }
+                    if existing.contains(id) { continue }
+                    mayBeOld = true
+                    // Made meanwhile, such as while the song played.
+                    if await store.has(id) { continue }
                     // Settings changed: parts in the old ones would be thrown away.
                     if runAgain {
                         status.downloadsMaking = nil
@@ -115,7 +162,7 @@ final class DownloadLyricClips {
                     }
                     status.downloadsMaking = "\(timeline.style.title) for \(track.displayTitle), part \(chunk + 1) of \(timeline.chunkCount) (song \(index + 1) of \(jobs.count))"
                     let title = track.displayTitle, artist = track.artistNames
-                    let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
+                    let url = await store.clip(id: id, requested: false) { target in
                         try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: title, artist: artist,
                                                          size: options.size, at: target)
                     }
