@@ -148,5 +148,6 @@ struct MusaApp: App {
                 logUploader.send()
             }
         }
+        .onChange(of: network.pathChanges) { statsConnection.networkChanged() }
     }
 }
