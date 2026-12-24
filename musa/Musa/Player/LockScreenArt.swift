@@ -307,7 +307,12 @@ final class LockScreenArt {
     }
     private var lyricTask: Task<Void, Never>?
     private var lineEngine: LineEngine?
-    private var timeline: LyricTimeline?
+    private var timeline: LyricTimeline? {
+        didSet { partPrefix = timeline.map(Self.timelinePrefix) ?? "" }
+    }
+    /// The start of the ids of `timeline`'s parts. Kept, as it's asked for
+    /// again for every part while the song plays.
+    private var partPrefix = ""
     private var timelineOptions = LockScreenArt.standardOptions
     private var timelineHasLook = false
     /// The timeline clip on show: the song time it starts at, when that
@@ -758,8 +763,8 @@ final class LockScreenArt {
     }
 
     private func chunkID(_ chunk: Int) -> String {
-        guard let timeline else { return "" }
-        return Self.chunkID(timeline, chunk, hasLook: timelineHasLook, options: timelineOptions)
+        guard timeline != nil else { return "" }
+        return Self.chunkID(prefix: partPrefix, chunk, hasLook: timelineHasLook, options: timelineOptions)
     }
 
     nonisolated static func chunkID(_ timeline: LyricTimeline, _ chunk: Int, hasLook: Bool, options: ClipOptions) -> String {
@@ -799,7 +804,8 @@ final class LockScreenArt {
         let options = timelineOptions
         let hasLook = timelineHasLook
         let count = timeline.chunkCount
-        let pins = [Self.timelinePrefix(timeline)] + (upcoming.map { [Self.timelinePrefix($0.timeline)] } ?? [])
+        let prefix = Self.timelinePrefix(timeline)
+        let pins = [prefix] + (upcoming.map { [Self.timelinePrefix($0.timeline)] } ?? [])
         aheadTask = Task { [weak self] in
             await LockArtStore.shared.pin(pins)
             let started = Date()
@@ -829,7 +835,7 @@ final class LockScreenArt {
                 var madeNew = false
                 await withTaskGroup(of: (String, Bool, Bool).self) { group in
                     for chunk in batch {
-                        let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
+                        let id = Self.chunkID(prefix: prefix, chunk, hasLook: hasLook, options: options)
                         group.addTask {
                             let isNew = await !LockArtStore.shared.has(id)
                             let url = await LockArtStore.shared.clip(id: id, requested: false, priority: priority) { target in
@@ -845,7 +851,7 @@ final class LockScreenArt {
                             if isNew { madeNew = true }
                             self.readyChunks.insert(id)
                             self.status.partsMade = self.readyChunks.count
-                        } else if let chunk = batch.first(where: { Self.chunkID(timeline, $0, hasLook: hasLook, options: options) == id }) {
+                        } else if let chunk = batch.first(where: { Self.chunkID(prefix: prefix, $0, hasLook: hasLook, options: options) == id }) {
                             // Tried again in a moment.
                             done.remove(chunk)
                             failed = true
@@ -926,6 +932,7 @@ final class LockScreenArt {
             let look = await Task.detached(priority: .utility) { LyricArtwork.look(from: cover) }.value
             let started = Date()
             let count = timeline.chunkCount
+            let prefix = Self.timelinePrefix(timeline)
             var made = 0
             var left = Array(0..<count)
             while !left.isEmpty {
@@ -948,7 +955,7 @@ final class LockScreenArt {
                 self.status.making = "Lyric clips of the next song, \(count - left.count) of \(count)"
                 await withTaskGroup(of: Bool.self) { group in
                     for chunk in batch {
-                        let id = Self.chunkID(timeline, chunk, hasLook: true, options: options)
+                        let id = Self.chunkID(prefix: prefix, chunk, hasLook: true, options: options)
                         group.addTask {
                             let url = await LockArtStore.shared.clip(id: id, requested: false) { target in
                                 try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: track.displayTitle,
