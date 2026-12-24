@@ -9,9 +9,10 @@ import UIKit
 final class ImageStore {
     static let shared = ImageStore()
 
-    private let memory = NSCache<NSURL, UIImage>()
-    /// Loads under way, so views showing the same cover share one.
-    private var loading: [URL: Task<UIImage?, Never>] = [:]
+    private let memory: NSCache<NSURL, UIImage>
+    /// The loads, so views showing the same cover share one and a quick
+    /// scroll doesn't start hundreds.
+    private let line: LoadLine<URL, UIImage>
 
     /// Covers saved for downloaded tracks, named by a hash of their URL.
     nonisolated static let coversFolder: URL = {
@@ -21,13 +22,24 @@ final class ImageStore {
     }()
 
     private init() {
+        let memory = NSCache<NSURL, UIImage>()
+        self.memory = memory
+        line = LoadLine(
+            // About a screen of covers.
+            limit: 16,
+            load: { await ImageStore.load($0) },
+            loaded: { url, image in
+                let pixels = image.size.width * image.size.height * image.scale * image.scale
+                memory.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
+            }
+        )
         // By decoded size: a big cover takes megabytes.
         memory.totalCostLimit = 150_000_000
         // When iOS needs memory it stops the biggest apps in the background
         // first, and the music with Musa. Covers load again quickly.
         NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
-        ) { [memory] _ in memory.removeAllObjects() }
+        ) { _ in memory.removeAllObjects() }
     }
 
     nonisolated static func localFile(for url: URL) -> URL {
@@ -39,19 +51,13 @@ final class ImageStore {
         memory.object(forKey: url as NSURL)
     }
 
-    func image(for url: URL) async -> UIImage? {
+    /// The cover, from memory or loaded. Views ask with `inLine`, so covers
+    /// that scrolled away don't hold up the ones on the screen, and get nil
+    /// when their task is cancelled. Everything else starts its load at once.
+    func image(for url: URL, inLine: Bool = false) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
-        if let running = loading[url] { return await running.value }
-        // Off the main thread: reading the disk and decoding.
-        let task = Task.detached(priority: .userInitiated) { await Self.load(url) }
-        loading[url] = task
-        let image = await task.value
-        loading[url] = nil
-        if let image {
-            let pixels = image.size.width * image.size.height * image.scale * image.scale
-            memory.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
-        }
-        return image
+        if inLine { return await line.valueInLine(for: url) }
+        return await line.valueNow(for: url)
     }
 
     nonisolated private static func load(_ url: URL) async -> UIImage? {
@@ -118,7 +124,7 @@ struct RemoteImage<Placeholder: View>: View {
                 image = hit
                 return
             }
-            let loaded = await ImageStore.shared.image(for: url)
+            let loaded = await ImageStore.shared.image(for: url, inLine: true)
             // The view may have moved on to another cover meanwhile.
             guard !Task.isCancelled else { return }
             if let loaded {
