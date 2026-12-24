@@ -16,6 +16,8 @@ final class PagedLoader<Item> {
     /// How many of `items`, from the start, Tidal has sent since the last
     /// reload. The rest are saved rows whose page hasn't come yet.
     private(set) var confirmedCount = 0
+    /// How often the last page has come, so how often the whole list was read.
+    @ObservationIgnored private(set) var wholeReads = 0
 
     @ObservationIgnored private var cursor: String?
     @ObservationIgnored private let fetch: Fetch
@@ -117,6 +119,7 @@ final class PagedLoader<Item> {
         confirmedCount = count
         cursor = page.nextCursor
         isComplete = page.nextCursor == nil
+        if isComplete { wholeReads += 1 }
         isFromCache = false
     }
 

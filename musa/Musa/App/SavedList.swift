@@ -41,6 +41,8 @@ final class SavedLoader<Item: Codable & Sendable> {
     private var savedIDs: [String] = []
     private var absent: Set<String> = []
     private var wholeAt: Date?
+    /// The loader's `wholeReads` when `absent` was last worked out.
+    private var savedReads = 0
 
     init(key: String, id: @escaping (Item) -> String, fetch: @escaping PagedLoader<Item>.Fetch) {
         self.key = key
@@ -71,10 +73,15 @@ final class SavedLoader<Item: Codable & Sendable> {
     func save(known: Set<String>? = nil) {
         guard !loader.isFromCache, !loader.items.isEmpty else { return }
         let ids = loader.items.map(id)
-        guard loader.isComplete || ids != savedIDs else { return }
-        if loader.isComplete {
+        // A reload that failed leaves the list complete, but wasn't a new read.
+        let isNewlyWhole = loader.isComplete && loader.wholeReads != savedReads
+        guard isNewlyWhole || ids != savedIDs else { return }
+        if isNewlyWhole {
             wholeAt = Date()
-            if let known { absent = known.subtracting(ids) }
+            if let known {
+                absent = known.subtracting(ids)
+                savedReads = loader.wholeReads
+            }
         }
         savedIDs = ids
         DiskCache.saveLater(SavedList(items: loader.items, absent: Array(absent), wholeAt: wholeAt), key: key, account: account)

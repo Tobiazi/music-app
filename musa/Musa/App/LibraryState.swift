@@ -44,6 +44,9 @@ final class LibraryState {
     /// True once the ids have loaded from Tidal, so lists don't hide
     /// everything before then. The ids saved on the phone don't count.
     private(set) var knowsLikedTracks = false
+    /// Whether the liked ids came from Tidal in the last ten minutes. Older
+    /// ones may lack a like from another device.
+    var likedIDsAreRecent: Bool { knowsLikedTracks && loadedAt[.liked].map { (0..<600).contains(Date().timeIntervalSince($0)) } ?? false }
     private(set) var knowsFollowedArtists = false
     private(set) var knowsSavedAlbums = false
     private(set) var knowsSavedPlaylists = false

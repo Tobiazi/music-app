@@ -230,6 +230,26 @@ final class SavedListTests: XCTestCase {
         XCTAssertFalse(second.isWhole(known: Set((1...51).map(String.init))), "one was liked elsewhere")
     }
 
+    /// 0 was liked in another Tidal app. The pull that finds its id fails to
+    /// load the tracks, which must not make it one that Tidal doesn't send.
+    func testAFailedPullDoesNotMakeAnOldListWhole() async {
+        let source = Pages(artists(1...50))
+        let first = list(source)
+        await first.loader.reload(catalog)
+        await first.loader.loadAll(catalog)
+        first.save(known: Set((1...50).map(String.init)))
+        source.failsNext = true
+        await first.loader.reload(catalog)
+        XCTAssertTrue(first.loader.isComplete)
+        first.save(known: Set((0...50).map(String.init)))
+
+        let second = list(source)
+        await second.showSaved()
+        await second.loader.reload(catalog)
+        XCTAssertTrue(second.isWhole(known: Set((1...50).map(String.init))))
+        XCTAssertFalse(second.isWhole(known: Set((0...50).map(String.init))))
+    }
+
     func testAListWholeLongAgoLoadsEveryPage() async {
         DiskCache.save(SavedList(items: artists(1...50), absent: [], wholeAt: Date().addingTimeInterval(-25 * 3600)), key: key)
         let list = list(Pages(artists(1...50)))

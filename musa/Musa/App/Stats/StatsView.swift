@@ -413,17 +413,21 @@ struct WidgetCard: View {
                     }
                 }
                 if let detail = entry?.result?.detail, entry?.result?.emptyMessage == nil {
-                    Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    Text(detail).font(.footnote).foregroundStyle(.secondary).opacity(isCurrent(entry) ? 1 : 0.4)
                 }
             }
             if let result = entry?.result {
                 if let message = result.emptyMessage {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(.secondary).opacity(isCurrent(entry) ? 1 : 0.4)
                 } else {
                     StatContentView(result: result, style: widget.style, token: entry?.version ?? 0, onTap: layout == nil ? { _ in } : open)
                         .equatable()
                         // Numbers of the period before, or kept ones, until the new ones come.
                         .opacity(isCurrent(entry) ? 1 : 0.4)
+                }
+                // The page itself says so when the server is out of reach.
+                if !isUnreachable, entry?.isKept == true, let error = entry?.error {
+                    Text("Couldn't load this: \(error)").font(.footnote).foregroundStyle(.secondary)
                 }
             } else if let error = entry?.error {
                 Text("Couldn't load this: \(error)").font(.footnote).foregroundStyle(.secondary)

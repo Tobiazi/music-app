@@ -1522,7 +1522,7 @@ struct FavoriteTracksView: View {
     }
 
     private func isWhole(_ list: SavedLoader<Track>) -> Bool {
-        library.knowsLikedTracks && list.isWhole(known: library.likedIDs)
+        library.likedIDsAreRecent && list.isWhole(known: library.likedIDs)
     }
 
     private func playAll(shuffle: Bool) async {
