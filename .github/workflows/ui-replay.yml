@@ -117,6 +117,7 @@ jobs:
             -project Musa.xcodeproj -scheme Musa \
             -destination "id=$SIM_UDID" -derivedDataPath build/derived \
             -only-testing:MusaUITests/ReplayTests/testReplay \
+            -only-testing:MusaUITests/ReplayTests/testTabsRightAfterTheLaunch \
             -resultBundlePath "$RUNNER_TEMP/Replay.xcresult" \
             2>&1 | tee "$OUT/xcodebuild.log" | { grep -E "error|failed|passed|Test Case" || true; }
           # The run fails at the end, after the results are saved.
