@@ -40,6 +40,17 @@ final class PlayerTimingTests: XCTestCase {
         XCTAssertEqual(PrefetchRetry(after: retry, now: start).wait, 30)
     }
 
+    // MARK: - From a tap to the sound
+
+    func testTheStartIsMeasuredFromTheTap() {
+        var timing = StartTiming(from: start)
+        timing.streamArrived(at: start.addingTimeInterval(0.21))
+        timing.streamArrived(at: start.addingTimeInterval(5))
+        XCTAssertEqual(timing.line(at: start.addingTimeInterval(0.5)), "Sound after 0.50 s: stream 0.21, ready unknown")
+        timing.becameReady(at: start.addingTimeInterval(0.35))
+        XCTAssertEqual(timing.line(at: start.addingTimeInterval(0.92)), "Sound after 0.92 s: stream 0.21, ready 0.35")
+    }
+
     // MARK: - A position that stands still
 
     func testAPauseIsNotAStuckPosition() {

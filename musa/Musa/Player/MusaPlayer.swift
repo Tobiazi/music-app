@@ -109,6 +109,8 @@ final class MusaPlayer {
     @ObservationIgnored private var reloadPosition: Double?
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var seekStarted = Date.distantPast
+    /// Set from a tap that starts a track until its first sound.
+    @ObservationIgnored private var startTiming: StartTiming?
     @ObservationIgnored private var userPaused = false
     @ObservationIgnored private var resumePosition: Double = 0
     @ObservationIgnored private var tickCount = 0
@@ -243,6 +245,7 @@ final class MusaPlayer {
     func pause() {
         cancelCrossfade()
         userPaused = true
+        startTiming = nil
         player.pause()
         if isLoading {
             loadTask?.cancel()
@@ -538,6 +541,9 @@ final class MusaPlayer {
             isLoading = false
             recoveringItemID = nil
             userPaused = false
+            startTiming = StartTiming()
+            startTiming?.streamArrived()
+            startTiming?.becameReady()
             activateAudioSession()
             player.advanceToNextItem()
             player.play()
@@ -565,6 +571,7 @@ final class MusaPlayer {
         prepared.removeAll()
         guard let entry = queue.current else { return }
 
+        startTiming = autoPlay ? StartTiming() : nil
         isLoading = true
         reloadPosition = nil
         stream = nil
@@ -581,6 +588,7 @@ final class MusaPlayer {
             do {
                 let stream = try await self.fetchStream(for: entry.track)
                 guard !Task.isCancelled, self.queue.current?.id == entry.id else { return }
+                self.startTiming?.streamArrived()
                 let start = self.reloadPosition ?? position
                 self.reloadPosition = nil
                 let item = self.makeItem(entry: entry, stream: stream, startPosition: start)
@@ -840,12 +848,17 @@ final class MusaPlayer {
     }
 
     private func markPlaying(_ session: PlaySession, at now: Date) {
-        if session.firstAudioAt == nil { session.firstAudioAt = now }
+        if session.firstAudioAt == nil {
+            session.firstAudioAt = now
+            if let startTiming { AppLog.note(.playback, startTiming.line(at: now)) }
+            startTiming = nil
+        }
         if session.playingSince == nil { session.playingSince = now }
         session.state = .playing
     }
 
     private func endSession(reason: PlaybackEndReason, position: Double? = nil, errorMessage: String? = nil) {
+        startTiming = nil
         guard let session else { return }
         let now = Date()
         session.stopClocks(at: now)
@@ -1199,6 +1212,7 @@ final class MusaPlayer {
                 item.pendingSeek = nil
                 item.item.seek(to: CMTime(seconds: seek, preferredTimescale: 600), completionHandler: nil)
             }
+            if session?.itemID == id { startTiming?.becameReady() }
             if session?.itemID == id, itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
                 updateNowPlaying()

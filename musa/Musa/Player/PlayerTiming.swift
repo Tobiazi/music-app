@@ -46,3 +46,23 @@ struct PrefetchRetry {
     /// The next try has started. It sets a new time when it fails too.
     mutating func started() { at = .distantFuture }
 }
+
+/// Measures the time from a tap to the first sound, for the log.
+struct StartTiming {
+    let from: Date
+    /// Seconds from the tap until the stream's address was there, and until
+    /// the player was ready to play it.
+    var stream: Double?
+    var ready: Double?
+
+    init(from: Date = Date()) { self.from = from }
+
+    mutating func streamArrived(at now: Date = Date()) { stream = stream ?? now.timeIntervalSince(from) }
+    mutating func becameReady(at now: Date = Date()) { ready = ready ?? now.timeIntervalSince(from) }
+
+    /// "Sound after 0.92 s: stream 0.21, ready 0.35".
+    func line(at now: Date = Date()) -> String {
+        func text(_ seconds: Double?) -> String { seconds.map { String(format: "%.2f", $0) } ?? "unknown" }
+        return "Sound after \(text(now.timeIntervalSince(from))) s: stream \(text(stream)), ready \(text(ready))"
+    }
+}
