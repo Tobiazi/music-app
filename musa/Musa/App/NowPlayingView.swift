@@ -32,6 +32,15 @@ struct NowPlayingView: View {
             )
         }
         .environment(\.colorScheme, .dark)
+        // The next track's big cover, so a skip shows it at once. Not for
+        // tracks that are skipped quickly.
+        .task(id: player.current?.id) {
+            try? await Task.sleep(for: .seconds(3))
+            // Read here and not in the body, which would then be made again
+            // at every change of the queue.
+            guard !Task.isCancelled, let url = player.queue.nextEntry?.track.coverURL(width: 1080) else { return }
+            _ = await ImageStore.shared.image(for: url)
+        }
         // The main view's own messages are behind this sheet.
         .overlay(alignment: .top) { ToastView() }
         .sheet(isPresented: $showsQueue) {
@@ -655,6 +664,8 @@ struct QueueView: View {
     @Environment(MusaPlayer.self) private var player
 
     var body: some View {
+        // Read once: each read copies the rest of the queue.
+        let upNext = player.queue.upNext
         NavigationStack {
             List {
                 if let current = player.current {
@@ -679,7 +690,7 @@ struct QueueView: View {
                     }
                 }
                 Section {
-                    ForEach(player.queue.upNext) { entry in
+                    ForEach(upNext) { entry in
                         Button {
                             player.jump(to: entry.id)
                         } label: {
@@ -696,7 +707,7 @@ struct QueueView: View {
                 } header: {
                     Text("Next up")
                 } footer: {
-                    if player.queue.upNext.isEmpty {
+                    if upNext.isEmpty {
                         Text(player.repeatMode == .all ? "Repeat all starts the queue again." : "Nothing is queued after this track.")
                     }
                 }
@@ -708,7 +719,7 @@ struct QueueView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Clear", role: .destructive) { player.clearUpNext() }
-                        .disabled(player.queue.upNext.isEmpty)
+                        .disabled(upNext.isEmpty)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     EditButton()

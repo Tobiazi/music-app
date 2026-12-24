@@ -12,8 +12,19 @@ final class MusaPlayer {
     // MARK: - State for the UI
 
     private(set) var queue = PlayQueue() {
-        didSet { scheduleQueueSave() }
+        // Don't name oldValue here. It would copy every entry at each change.
+        didSet {
+            if current != queue.current { current = queue.current }
+            if shuffle != queue.shuffle { shuffle = queue.shuffle }
+            if repeatMode != queue.repeatMode { repeatMode = queue.repeatMode }
+            scheduleQueueSave()
+        }
     }
+    /// These three copy a part of the queue, so a view that shows them isn't
+    /// drawn again for every change of the queue.
+    private(set) var current: QueueEntry?
+    private(set) var shuffle = false
+    private(set) var repeatMode: RepeatMode = .off
     /// The stream of the current track. Nil while it loads.
     private(set) var stream: StreamInfo?
     /// True while playback is wanted, including loading and buffering.
@@ -27,9 +38,6 @@ final class MusaPlayer {
     }
     private(set) var outputRoute = OutputRoute.current
 
-    var current: QueueEntry? { queue.current }
-    var shuffle: Bool { queue.shuffle }
-    var repeatMode: RepeatMode { queue.repeatMode }
 
     /// When the sleep timer pauses playback. Nil when no timed sleep is set.
     private(set) var sleepTimerEnd: Date?
@@ -49,6 +57,10 @@ final class MusaPlayer {
     /// The entry that `autoplayTask` continues from.
     @ObservationIgnored private var autoplaySeedID: UUID?
     @ObservationIgnored private var queueSaveTask: Task<Void, Never>?
+    /// Set while the rest of the playing list loads. The queue's end isn't
+    /// the list's end then, so Autoplay waits.
+    @ObservationIgnored private var restID: UUID?
+    @ObservationIgnored private var restTask: Task<Void, Never>?
 
     // MARK: - Internals
 
@@ -62,6 +74,7 @@ final class MusaPlayer {
     @ObservationIgnored private let downloads: DownloadStore
     @ObservationIgnored private var player = AVQueuePlayer()
     @ObservationIgnored private var prepared: [ObjectIdentifier: PreparedItem] = [:]
+    @ObservationIgnored private let streams = StreamCache<StreamKey, StreamInfo>(limit: 20) { $0.age < MusaPlayer.maxPreparedAge }
     @ObservationIgnored private var session: PlaySession?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Goes up with every load, so a wait for Autoplay can tell that the
@@ -70,6 +83,8 @@ final class MusaPlayer {
     @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     @ObservationIgnored private var prefetchEntryID: UUID?
     @ObservationIgnored private var failedPrefetchEntryID: UUID?
+    /// Set after a failed request for the next track's stream.
+    @ObservationIgnored private var prefetchRetry: PrefetchRetry?
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var artwork: MPMediaItemArtwork?
@@ -94,6 +109,8 @@ final class MusaPlayer {
     @ObservationIgnored private var reloadPosition: Double?
     @ObservationIgnored private var isSeeking = false
     @ObservationIgnored private var seekStarted = Date.distantPast
+    /// Set from a tap that starts a track until its first sound.
+    @ObservationIgnored private var startTiming: StartTiming?
     @ObservationIgnored private var userPaused = false
     @ObservationIgnored private var resumePosition: Double = 0
     @ObservationIgnored private var tickCount = 0
@@ -125,7 +142,14 @@ final class MusaPlayer {
     /// Replaces the queue with `tracks` and plays from `startAt`. With
     /// `shuffle` and a nil `startAt`, playback starts from a random track.
     func play(_ tracks: [Track], context: PlayContext, startAt: Int? = 0, shuffle: Bool = false) {
-        let playable = playableNow(tracks)
+        var playable: [Track] = []
+        // Counted by position, so a track that is in the list twice starts
+        // at the copy that was picked.
+        var playableBeforeStart = 0
+        for (index, track) in tracks.enumerated() where isPlayableNow(track) {
+            if let startAt, index < startAt { playableBeforeStart += 1 }
+            playable.append(track)
+        }
         guard !playable.isEmpty else {
             if network.kind == .offline { errorMessage = "You're offline, and none of these tracks are downloaded." }
             return
@@ -133,24 +157,44 @@ final class MusaPlayer {
         var start = startAt
         if let startAt, tracks.indices.contains(startAt) {
             // Play on a whole list starts from the first track that can play.
-            guard startAt == 0 || !playableNow([tracks[startAt]]).isEmpty else {
+            guard startAt == 0 || isPlayableNow(tracks[startAt]) else {
                 errorMessage = network.kind == .offline
                     ? "You're offline, and \(tracks[startAt].title) isn't downloaded."
                     : "\(tracks[startAt].title) can't be streamed."
                 return
             }
-            // Counted by position, so a track that is in the list twice
-            // starts at the copy that was picked.
-            start = playableNow(Array(tracks[..<startAt])).count
+            start = playableBeforeStart
         }
         autoplayTask?.cancel()
         autoplayTask = nil
         autoplaySeedID = nil
+        restID = nil
         endSession(reason: replacementReason)
         errorMessage = nil
         consecutiveFailures = 0
         queue.replace(with: playable, context: context, startAt: start, shuffle: shuffle)
         loadCurrent(at: 0, autoPlay: true)
+    }
+
+    /// Plays the first part of a list at once, and adds what `rest` brings
+    /// later. Nothing is added when something else plays by then, or when the
+    /// user cleared the queue.
+    func play(_ tracks: [Track], context: PlayContext, startAt: Int? = 0, rest: @escaping @MainActor () async -> [Track]) {
+        let before = loadCount
+        play(tracks, context: context, startAt: startAt)
+        // Refused, such as a row that isn't downloaded while offline.
+        guard loadCount != before, let started = queue.current else { return }
+        let id = UUID()
+        restID = id
+        // Never cancelled: the page loads its list in it too.
+        restTask = Task { [weak self] in
+            let more = await rest()
+            guard let self, self.restID == id else { return }
+            self.restID = nil
+            self.append(more, context: context, after: started.id)
+            // Autoplay waited for the list's end.
+            self.prepareNext()
+        }
     }
 
     func playNext(_ tracks: [Track], context: PlayContext) {
@@ -186,10 +230,10 @@ final class MusaPlayer {
     }
 
     /// Streamable tracks, and without a connection only the downloaded ones.
-    private func playableNow(_ tracks: [Track]) -> [Track] {
-        let streamable = tracks.filter(\.isStreamable)
-        guard network.kind == .offline else { return streamable }
-        return streamable.filter { downloads.fileURL(for: $0.id) != nil }
+    func playableNow(_ tracks: [Track]) -> [Track] { tracks.filter { isPlayableNow($0) } }
+
+    private func isPlayableNow(_ track: Track) -> Bool {
+        track.isStreamable && (network.kind != .offline || downloads.fileURL(for: track.id) != nil)
     }
 
     // MARK: - Controls
@@ -201,6 +245,7 @@ final class MusaPlayer {
     func pause() {
         cancelCrossfade()
         userPaused = true
+        startTiming = nil
         player.pause()
         if isLoading {
             loadTask?.cancel()
@@ -230,6 +275,8 @@ final class MusaPlayer {
             activateAudioSession()
             player.play()
             isPlaying = true
+            // The next track's stream may have run out during the pause.
+            prepareNext()
         }
     }
 
@@ -416,6 +463,8 @@ final class MusaPlayer {
     }
 
     func clearUpNext() {
+        // The rest of a list that still loads was cleared too.
+        restID = nil
         queue.clearUpNext()
         prepareNext()
     }
@@ -456,6 +505,9 @@ final class MusaPlayer {
         loadTask?.cancel()
         prefetchTask?.cancel()
         prefetchEntryID = nil
+        prefetchRetry = nil
+        restID = nil
+        streams.removeAll()
         player.pause()
         player.removeAllItems()
         prepared.removeAll()
@@ -489,6 +541,9 @@ final class MusaPlayer {
             isLoading = false
             recoveringItemID = nil
             userPaused = false
+            startTiming = StartTiming()
+            startTiming?.streamArrived()
+            startTiming?.becameReady()
             activateAudioSession()
             player.advanceToNextItem()
             player.play()
@@ -516,6 +571,7 @@ final class MusaPlayer {
         prepared.removeAll()
         guard let entry = queue.current else { return }
 
+        startTiming = autoPlay ? StartTiming() : nil
         isLoading = true
         reloadPosition = nil
         stream = nil
@@ -532,6 +588,7 @@ final class MusaPlayer {
             do {
                 let stream = try await self.fetchStream(for: entry.track)
                 guard !Task.isCancelled, self.queue.current?.id == entry.id else { return }
+                self.startTiming?.streamArrived()
                 let start = self.reloadPosition ?? position
                 self.reloadPosition = nil
                 let item = self.makeItem(entry: entry, stream: stream, startPosition: start)
@@ -555,6 +612,9 @@ final class MusaPlayer {
                    let next = self.queue.nextIndex(automatic: false), next != self.queue.currentIndex {
                     self.queue.setCurrent(next)
                     self.loadCurrent(at: 0, autoPlay: true)
+                } else if autoPlay, self.consecutiveFailures < 3, self.continueWithRest(autoPlay: true) {
+                    // The next track of the list is still loading.
+                    self.updateNowPlaying()
                 } else {
                     self.isPlaying = false
                     self.updateNowPlaying()
@@ -643,8 +703,10 @@ final class MusaPlayer {
                       self.queue.entries[nextIndex].id == target.id
                 else { return }
                 let item = self.makeItem(entry: target, stream: stream, startPosition: 0)
+                self.prefetchRetry = nil
                 if self.player.canInsert(item.item, after: currentItem) {
                     self.player.insert(item.item, after: currentItem)
+                    UpcomingCovers.load(for: target.track)
                 } else {
                     self.prepared[ObjectIdentifier(item.item)] = nil
                 }
@@ -652,8 +714,10 @@ final class MusaPlayer {
                 if self.prefetchEntryID == target.id { self.prefetchEntryID = nil }
                 guard !Task.isCancelled else { return }
                 AppLog.error(.playback, "Loading the next track ahead failed: \(error.localizedDescription)")
-                // The track loads again when its turn comes.
+                // The track loads again when its turn comes, and after a
+                // moment without a connection already before that.
                 self.failedPrefetchEntryID = target.id
+                self.prefetchRetry = error is URLError ? PrefetchRetry(after: self.prefetchRetry) : nil
             }
         }
     }
@@ -665,7 +729,13 @@ final class MusaPlayer {
         }
     }
 
+    /// Called every 15 seconds while playing.
     private func refreshStalePreparedItem() {
+        if let retry = prefetchRetry, retry.isDue(), network.kind != .offline {
+            prefetchRetry?.started()
+            failedPrefetchEntryID = nil
+            prepareNext()
+        }
         let items = player.items()
         guard items.count > 1, let next = prepared[ObjectIdentifier(items[1])],
               next.stream.age > Self.maxPreparedAge
@@ -684,16 +754,19 @@ final class MusaPlayer {
                 loudness: downloads.tracks[track.id]?.loudness ?? Loudness()
             )
         }
-        let token = try await auth.validAccessToken()
         let quality = settings.quality(cellular: network.usesCellularQuality)
-        do {
-            return try await TidalAPI.stream(id: track.id, quality: quality, token: token)
-        } catch TidalError.http(401, _) {
-            // Tidal can revoke a token before it expires. Tried once more
-            // with a new one.
-            auth.invalidate(token: token)
-            let fresh = try await auth.validAccessToken()
-            return try await TidalAPI.stream(id: track.id, quality: quality, token: fresh)
+        let key = StreamKey(trackID: track.id, quality: quality, network: network.kind)
+        return try await streams.stream(for: key) { [auth] in
+            let token = try await auth.validAccessToken()
+            do {
+                return try await TidalAPI.stream(id: track.id, quality: quality, token: token)
+            } catch TidalError.http(401, _) {
+                // Tidal can revoke a token before it expires. Tried once more
+                // with a new one.
+                auth.invalidate(token: token)
+                let fresh = try await auth.validAccessToken()
+                return try await TidalAPI.stream(id: track.id, quality: quality, token: fresh)
+            }
         }
     }
 
@@ -741,6 +814,7 @@ final class MusaPlayer {
         let newSession = PlaySession(entry: item.entry, stream: item.stream, itemID: ObjectIdentifier(item.item), startPosition: startPosition, startedAt: now)
         session = newSession
         failedPrefetchEntryID = nil
+        prefetchRetry = nil
         stream = item.stream
         duration = item.entry.track.duration
         // An item prepared ahead was ready before it became current, so its
@@ -774,12 +848,17 @@ final class MusaPlayer {
     }
 
     private func markPlaying(_ session: PlaySession, at now: Date) {
-        if session.firstAudioAt == nil { session.firstAudioAt = now }
+        if session.firstAudioAt == nil {
+            session.firstAudioAt = now
+            if let startTiming { AppLog.note(.playback, startTiming.line(at: now)) }
+            startTiming = nil
+        }
         if session.playingSince == nil { session.playingSince = now }
         session.state = .playing
     }
 
     private func endSession(reason: PlaybackEndReason, position: Double? = nil, errorMessage: String? = nil) {
+        startTiming = nil
         guard let session else { return }
         let now = Date()
         session.stopClocks(at: now)
@@ -1133,6 +1212,7 @@ final class MusaPlayer {
                 item.pendingSeek = nil
                 item.item.seek(to: CMTime(seconds: seek, preferredTimescale: 600), completionHandler: nil)
             }
+            if session?.itemID == id { startTiming?.becameReady() }
             if session?.itemID == id, itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
                 updateNowPlaying()
@@ -1148,6 +1228,8 @@ final class MusaPlayer {
         guard id != recoveringItemID else { return }
         AppLog.error(.playback, "The player stopped a track: \(message ?? "no reason given")")
         guard let failed = prepared[id] else { return }
+        // Or the address that failed would be used again.
+        streams.removeAll { $0.trackID == failed.entry.track.id }
         if session?.itemID == id {
             // Expired stream URLs are the usual cause, so fetch a new stream once.
             let now = Date()
@@ -1159,10 +1241,17 @@ final class MusaPlayer {
                 failCurrent(message: message)
             }
         } else if player.currentItem !== failed.item {
-            // A prepared track failed. It loads again when its turn comes.
             player.remove(failed.item)
             prepared[id] = nil
-            failedPrefetchEntryID = failed.entry.id
+            if failed.stream.age > Self.maxPreparedAge {
+                // Its address ran out during a long pause, so a new one is
+                // fetched, now or when playback goes on. A reload under way
+                // does that itself.
+                if isPlaying, !isLoading { prepareNext() }
+            } else {
+                // It loads again when its turn comes.
+                failedPrefetchEntryID = failed.entry.id
+            }
         }
     }
 
@@ -1203,7 +1292,7 @@ final class MusaPlayer {
 
     /// When the last track of the queue starts, fetches tracks to follow it.
     private func startAutoplayIfNeeded() {
-        guard settings.autoplay, network.kind != .offline, queue.repeatMode == .off,
+        guard restID == nil, settings.autoplay, network.kind != .offline, queue.repeatMode == .off,
               let current = queue.current, queue.entries.last?.id == current.id,
               autoplaySeedID != current.id, let source = autoplaySource
         else { return }
@@ -1228,9 +1317,38 @@ final class MusaPlayer {
         }
     }
 
+    /// Called when the queue has run out while the rest of its list still
+    /// loads. Waits for that and goes on with it, or with Autoplay when
+    /// nothing more came. False when nothing loads.
+    private func continueWithRest(autoPlay: Bool) -> Bool {
+        guard restID != nil, let task = restTask, let last = queue.current else { return false }
+        // The last track may still be loading, and must not start now.
+        loadTask?.cancel()
+        recoveringItemID = nil
+        isLoading = true
+        isPlaying = autoPlay
+        if autoPlay { userPaused = false }
+        let load = loadCount
+        Task { [weak self] in
+            await task.value
+            // Not when the user started something else during the wait.
+            guard let self, self.queue.current?.id == last.id, self.loadCount == load else { return }
+            self.isLoading = false
+            let plays = autoPlay && !self.userPaused
+            if let next = self.queue.nextIndex(automatic: false), next != self.queue.currentIndex {
+                self.queue.setCurrent(next)
+                self.loadCurrent(at: 0, autoPlay: plays)
+            } else if !self.continueWithAutoplay(autoPlay: plays) {
+                self.stopAtEnd()
+            }
+        }
+        return true
+    }
+
     /// Called when the queue has run out. Waits for Autoplay's tracks and
     /// plays the first one. False when Autoplay has nothing to add.
     private func continueWithAutoplay(autoPlay: Bool) -> Bool {
+        if continueWithRest(autoPlay: autoPlay) { return true }
         startAutoplayIfNeeded()
         guard let task = autoplayTask, let seed = autoplaySeedID, seed == queue.current?.id else { return false }
         isLoading = true
@@ -1255,40 +1373,56 @@ final class MusaPlayer {
 
     // MARK: - Saving the queue
 
-    private static var queueFile: URL {
+    nonisolated private static var queueFile: URL {
         URL.applicationSupportDirectory
             .appending(path: "Musa", directoryHint: .isDirectory)
             .appending(path: "queue.json")
     }
 
-    private static let positionKey = "player.position"
-    private static let positionEntryKey = "player.positionEntry"
+    @ObservationIgnored private var savedPosition = SavedPosition()
+
+    /// Writes run one after another, off the main thread.
+    private static let queueWrites = DispatchQueue(label: "io.github.tobiazi.musa.queue", qos: .utility)
+    /// True while the queue is set from its file, which holds it already.
+    @ObservationIgnored private var isRestoringQueue = false
 
     /// Writes the queue a moment after it changes, so a burst of changes
     /// writes once.
     private func scheduleQueueSave() {
+        guard !isRestoringQueue else { return }
         queueSaveTask?.cancel()
         queueSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))
             guard let self, !Task.isCancelled else { return }
-            guard let data = try? JSONEncoder().encode(self.queue) else { return }
-            let file = Self.queueFile
-            await Task.detached(priority: .utility) {
-                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-                try? data.write(to: file, options: .atomic)
-            }.value
+            self.writeQueue()
+        }
+    }
+
+    /// Writes a change that still waits, before iOS stops Musa in the
+    /// background.
+    func saveQueueNow() {
+        if queueSaveTask != nil { writeQueue() }
+    }
+
+    private func writeQueue() {
+        queueSaveTask?.cancel()
+        queueSaveTask = nil
+        let snapshot = queue
+        let file = Self.queueFile
+        Self.queueWrites.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
         }
     }
 
     /// Keeps the position in the current track, for the next launch.
     func savePosition() {
-        let defaults = UserDefaults.standard
         guard let entry = queue.current else {
-            defaults.removeObject(forKey: Self.positionEntryKey)
+            savedPosition.clear()
             return
         }
-        defaults.set(session == nil ? resumePosition : currentPosition(), forKey: Self.positionKey)
-        defaults.set(entry.id.uuidString, forKey: Self.positionEntryKey)
+        savedPosition.save(session == nil ? resumePosition : currentPosition(), entry: entry.id)
         sendCheckpoint()
     }
 
@@ -1317,16 +1451,31 @@ final class MusaPlayer {
         )))
     }
 
+    /// The saved queue, read while the rest of the launch goes on.
+    private static var earlyQueue: EarlyLoad<PlayQueue>?
+
+    /// Starts reading the saved queue. MusaApp calls it first of all, and
+    /// the player waits for the result when it's made.
+    static func startLoadingQueue() {
+        earlyQueue = EarlyLoad { MusaPlayer.readQueue() }
+    }
+
+    nonisolated private static func readQueue() -> PlayQueue? {
+        guard let data = try? Data(contentsOf: queueFile) else { return nil }
+        return try? JSONDecoder().decode(PlayQueue.self, from: data)
+    }
+
     /// Puts back the queue of the last launch, paused where it was.
     private func restoreQueue() {
-        guard let data = try? Data(contentsOf: Self.queueFile),
-              let saved = try? JSONDecoder().decode(PlayQueue.self, from: data),
-              let entry = saved.current
-        else { return }
+        // Without an early one, as after the first unlock, it's read here.
+        let found = Self.earlyQueue?.wait() ?? Self.readQueue()
+        Self.earlyQueue = nil
+        guard let saved = found, let entry = saved.current else { return }
+        isRestoringQueue = true
         queue = saved
-        let defaults = UserDefaults.standard
-        let position = defaults.string(forKey: Self.positionEntryKey) == entry.id.uuidString
-            ? defaults.double(forKey: Self.positionKey) : 0
+        isRestoringQueue = false
+        savedPosition.moveOld()
+        let position = savedPosition.seconds(in: entry.id)
         // Within the last seconds, the track starts again from the beginning.
         let start = position < entry.track.duration - 5 ? max(position, 0) : 0
         duration = entry.track.duration
@@ -1387,6 +1536,7 @@ final class MusaPlayer {
         observations.removeAll()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         prepared.removeAll()
+        streams.removeAll()
         player = AVQueuePlayer()
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .advance

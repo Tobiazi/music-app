@@ -29,6 +29,7 @@ struct MusaApp: App {
     init() {
         // Before any request, so a recorded session or the replay test sees them all.
         NetworkTap.install()
+        MusaPlayer.startLoadingQueue()
         AppLog.note(.app, "Musa started")
         DiskCache.configureImageCache()
         let auth = TidalAuth()
@@ -125,6 +126,7 @@ struct MusaApp: App {
                 recorder.flush()
                 logUploader.send()
             } else if phase == .background {
+                player.saveQueueNow()
                 player.savePosition()
                 logUploader.send()
             }

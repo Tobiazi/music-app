@@ -50,7 +50,8 @@ final class StorageTests: XCTestCase {
 
     /// Waits until the store has taken the events, which it reads in a task of its own.
     private func settle(until condition: () -> Bool) async throws {
-        for _ in 0..<100 where !condition() {
+        // Up to 5 s, as writes in the background can take long on a busy Mac.
+        for _ in 0..<500 where !condition() {
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -234,6 +235,157 @@ final class StorageTests: XCTestCase {
         hub.send(.started(start(track(other), at: now.addingTimeInterval(400))))
         try await settle { history.items.first?.track.id == other }
         XCTAssertEqual(history.items.filter { $0.track.id == id }.count, 1)
+    }
+
+    /// A history file of its own with one play, saved the way every version does.
+    private func savedHistory(_ id: String, at date: Date) throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        try JSONEncoder().encode([PlayedTrack(id: UUID(), track: track(id), context: .queue, playedAt: date)]).write(to: file)
+        return file
+    }
+
+    /// The play starts before the saved plays are read, and must wait for them.
+    func testAReplayRightAfterLaunchFindsTheSavedPlay() async throws {
+        let now = Date()
+        let file = try savedHistory("a", at: now.addingTimeInterval(-20))
+        defer { try? FileManager.default.removeItem(at: file) }
+        let hub = PlaybackEventHub()
+        let history = PlayHistory(events: hub, file: file)
+        XCTAssertFalse(history.isLoaded)
+        hub.send(.started(start(track("a"), at: now)))
+        hub.send(.started(start(track("b"), at: now.addingTimeInterval(200))))
+        try await settle { history.items.first?.track.id == "b" }
+        XCTAssertEqual(history.items.map(\.track.id), ["b", "a"])
+        XCTAssertTrue(history.isLoaded)
+    }
+
+    func testClearingWhileTheHistoryLoadsLeavesItEmpty() async throws {
+        let file = try savedHistory("a", at: Date())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let history = PlayHistory(events: PlaybackEventHub(), file: file)
+        history.clear()
+        try await settle { history.isLoaded }
+        XCTAssertTrue(history.isLoaded)
+        XCTAssertTrue(history.items.isEmpty)
+        func isEmptyOnDisk() -> Bool {
+            (try? JSONDecoder().decode([PlayedTrack].self, from: Data(contentsOf: file)))?.isEmpty == true
+        }
+        try await settle { isEmptyOnDisk() }
+        XCTAssertTrue(isEmptyOnDisk())
+    }
+
+    func testAnEmptyHistoryLoads() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        let history = PlayHistory(events: PlaybackEventHub(), file: file)
+        try await settle { history.isLoaded }
+        XCTAssertTrue(history.isLoaded)
+        XCTAssertTrue(history.items.isEmpty)
+    }
+
+    // MARK: - Reports to Tidal
+
+    private func logEntry(_ title: String) -> TidalPlayReporter.LogEntry {
+        TidalPlayReporter.LogEntry(id: UUID(), date: Date(timeIntervalSince1970: 1_800_000_000), trackTitle: title, artistName: "Artist", outcome: "Sent")
+    }
+
+    func testTheOldReportLogMovesToItsFile() throws {
+        let suite = "musa.test.\(UUID().uuidString)"
+        let old = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        defer {
+            old.removePersistentDomain(forName: suite)
+            try? FileManager.default.removeItem(at: file)
+        }
+        XCTAssertEqual(TidalPlayReporter.readLog(file, old: old)?.count, 0)
+        old.set(try JSONEncoder().encode([logEntry("a"), logEntry("b")]), forKey: "report.log")
+        XCTAssertEqual(TidalPlayReporter.readLog(file, old: old)?.map(\.trackTitle), ["a", "b"])
+        XCTAssertNil(old.data(forKey: "report.log"))
+        // From the file from now on.
+        XCTAssertEqual(TidalPlayReporter.readLog(file, old: old)?.map(\.trackTitle), ["a", "b"])
+    }
+
+    func testAReportMadeWhileTheLogLoadsComesFirst() async throws {
+        let settings = AppSettings()
+        let reported = settings.reportPlays
+        // Nothing is sent, but the log says so.
+        settings.reportPlays = false
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        try JSONEncoder().encode([logEntry("old")]).write(to: file)
+        defer {
+            settings.reportPlays = reported
+            try? FileManager.default.removeItem(at: file)
+        }
+        let hub = PlaybackEventHub()
+        let reporter = TidalPlayReporter(auth: TidalAuth(), settings: settings, events: hub, logFile: file)
+        let play = start(track("new"))
+        hub.send(.started(play))
+        hub.send(.ended(PlaybackEnd(
+            playID: play.playID, track: play.track, reason: .finished, endPosition: 200, listenedSeconds: 200, pausedSeconds: 0,
+            firstAudioAt: play.startedAt, endedAt: Date(), errorMessage: nil
+        )))
+        try await settle { reporter.log.count == 2 }
+        XCTAssertEqual(reporter.log.map(\.trackTitle), ["Title new", "old"])
+        func onDisk() -> [String] {
+            ((try? JSONDecoder().decode([TidalPlayReporter.LogEntry].self, from: Data(contentsOf: file))) ?? []).map(\.trackTitle)
+        }
+        try await settle { onDisk().count == 2 }
+        XCTAssertEqual(onDisk(), ["Title new", "old"])
+        reporter.clearLog()
+        try await settle { onDisk().isEmpty }
+        XCTAssertEqual(onDisk(), [])
+    }
+
+    /// Reports that waited when Musa was updated are still sent.
+    func testReportsSavedByAnOlderVersionStillWait() throws {
+        let key = "report.pending"
+        let defaults = UserDefaults.standard
+        let before = defaults.data(forKey: key)
+        defer { defaults.set(before, forKey: key) }
+        let saved = """
+        [{"id":"11111111-1111-1111-1111-111111111111","eventUUID":"22222222-2222-2222-2222-222222222222","createdAt":800000000.5,
+          "trackTitle":"Title","artistName":"Artist","userID":1,
+          "payload":{"playbackSessionId":"P","startTimestamp":1,"startAssetPosition":0,"isPostPaywall":true,"productType":"TRACK",
+                     "requestedProductId":"5","actualProductId":"5","actualAssetPresentation":"FULL","actualAudioMode":"STEREO",
+                     "actualQuality":"LOSSLESS","actions":[{"actionType":"PLAYBACK_STOP","assetPosition":3.5,"timestamp":2}],
+                     "endTimestamp":3,"endAssetPosition":180}}]
+        """
+        defaults.set(Data(saved.utf8), forKey: key)
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        let reporter = TidalPlayReporter(auth: TidalAuth(), settings: AppSettings(), events: PlaybackEventHub(), logFile: file)
+        XCTAssertEqual(reporter.pendingCount, 1)
+    }
+
+    // MARK: - The position in the current track
+
+    func testTheOldPositionMovesToItsOwnFile() throws {
+        let names = (0..<2).map { _ in "musa.test.\(UUID().uuidString)" }
+        let old = try XCTUnwrap(UserDefaults(suiteName: names[0]))
+        let new = try XCTUnwrap(UserDefaults(suiteName: names[1]))
+        defer {
+            old.removePersistentDomain(forName: names[0])
+            new.removePersistentDomain(forName: names[1])
+        }
+        let entry = UUID(), other = UUID()
+        old.set(61.5, forKey: "player.position")
+        old.set(entry.uuidString, forKey: "player.positionEntry")
+        var saved = SavedPosition(defaults: new)
+        XCTAssertEqual(saved.seconds(in: entry), 0)
+        saved.moveOld(from: old)
+        XCTAssertEqual(saved.seconds(in: entry), 61.5)
+        XCTAssertEqual(saved.seconds(in: other), 0)
+        XCTAssertNil(old.string(forKey: "player.positionEntry"))
+
+        saved.save(12, entry: other)
+        saved.save(17, entry: other)
+        XCTAssertEqual(SavedPosition(defaults: new).seconds(in: other), 17)
+        XCTAssertEqual(saved.seconds(in: entry), 0)
+        // An old value that turns up later, as after going back a version,
+        // doesn't replace the new one.
+        old.set(entry.uuidString, forKey: "player.positionEntry")
+        saved.moveOld(from: old)
+        XCTAssertEqual(saved.seconds(in: other), 17)
+        saved.clear()
+        XCTAssertEqual(saved.seconds(in: other), 0)
     }
 
     // MARK: - Recent albums and playlists

@@ -39,20 +39,36 @@ final class TidalPlayReporter {
     }
     @ObservationIgnored private var listenTask: Task<Void, Never>?
 
-    private static let logKey = "report.log"
+    @ObservationIgnored private let logFile: URL
+    @ObservationIgnored private var logTask: Task<Void, Never>?
+    /// False while the entries of earlier launches are being read.
+    @ObservationIgnored private var isLogLoaded = false
+    /// Set when the log is cleared before the saved entries are in.
+    @ObservationIgnored private var dropsSavedLog = false
+    /// Set when there was something to save before the saved entries were in.
+    @ObservationIgnored private var savesLogOnceLoaded = false
+
+    /// Where 0.14.3 and earlier kept the log.
+    nonisolated private static let oldLogKey = "report.log"
     private static let pendingKey = "report.pending"
     private static let maxLogEntries = 60
     private static let legacyURL = URL(string: "https://et.tidal.com/api/events")!
     private static let eventProducerURL = URL(string: "https://ec.tidal.com/api/event-batch")!
 
-    init(auth: TidalAuth, settings: AppSettings, events: PlaybackEventHub) {
+    /// The log isn't in the settings' file, which iOS writes whole at each
+    /// change. The waiting reports are: what is written there survives Musa
+    /// being closed right after.
+    nonisolated static var savedLogFile: URL {
+        URL.applicationSupportDirectory
+            .appending(path: "Musa", directoryHint: .isDirectory)
+            .appending(path: "report-log.json")
+    }
+
+    init(auth: TidalAuth, settings: AppSettings, events: PlaybackEventHub, logFile: URL = TidalPlayReporter.savedLogFile) {
         self.auth = auth
         self.settings = settings
+        self.logFile = logFile
         let defaults = UserDefaults.standard
-        if let data = defaults.data(forKey: Self.logKey),
-           let stored = try? JSONDecoder().decode([LogEntry].self, from: data) {
-            log = stored
-        }
         if let data = defaults.data(forKey: Self.pendingKey) {
             if let stored = try? JSONDecoder().decode([PendingReport].self, from: data) {
                 pending = stored
@@ -64,6 +80,7 @@ final class TidalPlayReporter {
                 AppLog.error(.tidal, "The waiting play reports couldn't be read and were set aside")
             }
         }
+        logTask = Task { [weak self] in await self?.loadLog() }
         let stream = events.stream()
         listenTask = Task { [weak self] in
             for await event in stream {
@@ -74,7 +91,39 @@ final class TidalPlayReporter {
 
     func clearLog() {
         log = []
+        if !isLogLoaded { dropsSavedLog = true }
         saveLog()
+    }
+
+    /// Puts the entries of earlier launches under the ones of this launch.
+    private func loadLog() async {
+        guard !isLogLoaded else { return }
+        let file = logFile
+        let saved = await Task.detached(priority: .utility) { Self.readLog(file, old: .standard) }.value
+        guard !isLogLoaded else { return }
+        guard let saved else {
+            LockedFile.whenUnlocked { [weak self] in
+                Task { await self?.loadLog() }
+            }
+            return
+        }
+        if !dropsSavedLog, !saved.isEmpty { log = Array((log + saved).prefix(Self.maxLogEntries)) }
+        isLogLoaded = true
+        if savesLogOnceLoaded { saveLog() }
+    }
+
+    /// The saved log. The first time, it's moved from the defaults to its
+    /// file. Nil when the file can't be opened before the first unlock.
+    nonisolated static func readLog(_ file: URL, old: UserDefaults) -> [LogEntry]? {
+        if LockedFile.isLocked(file) { return nil }
+        if let data = try? Data(contentsOf: file) {
+            old.removeObject(forKey: oldLogKey)
+            return (try? JSONDecoder().decode([LogEntry].self, from: data)) ?? []
+        }
+        guard let data = old.data(forKey: oldLogKey) else { return [] }
+        try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if (try? data.write(to: file, options: .atomic)) != nil { old.removeObject(forKey: oldLogKey) }
+        return (try? JSONDecoder().decode([LogEntry].self, from: data)) ?? []
     }
 
     // MARK: - Building play logs from player events
@@ -164,6 +213,8 @@ final class TidalPlayReporter {
 
     /// Sends the next reports. True when they left the queue and more wait.
     private func sendBatch() async -> Bool {
+        // The results go into entries that may still be loading.
+        await logTask?.value
         // Plays from before logging in to another account can't be sent
         // with this account's login.
         if let user = auth.session?.userId {
@@ -367,9 +418,21 @@ final class TidalPlayReporter {
         if save { saveLog() }
     }
 
+    /// Writes run one after another, off the main thread.
+    private static let logWrites = DispatchQueue(label: "io.github.tobiazi.musa.report-log", qos: .utility)
+
     private func saveLog() {
-        if let data = try? JSONEncoder().encode(log) {
-            UserDefaults.standard.set(data, forKey: Self.logKey)
+        // A write now would replace entries that haven't been read.
+        guard isLogLoaded else {
+            savesLogOnceLoaded = true
+            return
+        }
+        let snapshot = log
+        let file = logFile
+        Self.logWrites.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? data.write(to: file, options: .atomic)
         }
     }
 

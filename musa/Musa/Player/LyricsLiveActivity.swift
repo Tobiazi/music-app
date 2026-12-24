@@ -6,7 +6,15 @@ import UIKit
 @MainActor
 final class LyricsLiveActivity {
     private var activity: Activity<LyricsActivityAttributes>?
-    private var state: LyricsActivityAttributes.ContentState?
+    /// The last state shown. Empty when the next one must be sent anyway.
+    private var state: LyricsActivityAttributes.ContentState? {
+        didSet { if state == nil { lastInput = nil } }
+    }
+    /// The last state before a cover was fitted into it. The same one again
+    /// needs no work, and measuring a state means encoding it.
+    private var lastInput: LyricsActivityAttributes.ContentState?
+    /// Whether iOS allows Live Activities, asked at most once a second.
+    private var allowed = (value: false, askedAt: Date.distantPast)
     private var coverTrackID: String?
     /// The cover in falling sizes, base64, for the largest that fits.
     private var covers: [String] = []
@@ -63,17 +71,28 @@ final class LyricsLiveActivity {
         var showsProgress: Bool
     }
 
+    private func isAllowed() -> Bool {
+        let now = Date()
+        // A clock set back asks again too.
+        if abs(now.timeIntervalSince(allowed.askedAt)) >= 1 {
+            allowed = (ActivityAuthorizationInfo().areActivitiesEnabled, now)
+        }
+        return allowed.value
+    }
+
     func update(
         enabled: Bool, track: Track?, line: String?, next: String?, isPlaying: Bool,
         transition: LyricTransition = .fade, timing: Timing? = nil
     ) {
-        guard enabled, let track, ActivityAuthorizationInfo().areActivitiesEnabled else {
+        guard enabled, let track, isAllowed() else {
             end()
             return
         }
         if coverTrackID != track.id {
             coverTrackID = track.id
             covers = []
+            // Another track with the same title and artist has its own cover.
+            lastInput = nil
             // A smaller cover was needed for another track's state.
             smallestFirst = 0
             loadCover(for: track)
@@ -97,13 +116,15 @@ final class LyricsLiveActivity {
                 newState.songEnd = Self.steady(now.addingTimeInterval(timing.duration - timing.elapsed), state?.songEnd)
             }
         }
-        newState = Self.fitted(newState, covers: Array(covers.dropFirst(smallestFirst)))
         let isOpen = UIApplication.shared.applicationState == .active
         let isOld = startedAt.map { Date().timeIntervalSince($0) > 7 * 3600 } ?? false
         let isShowing = activity.map(Self.isLive) ?? false
         // A card that ended, was swiped away or is close to 8 hours old is
         // replaced while Musa is open, also when nothing else changed.
         let needsCard = isOpen && Date() >= retryStartAt && (!isShowing || isOld)
+        if newState == lastInput, !needsCard { return }
+        lastInput = newState
+        newState = Self.fitted(newState, covers: Array(covers.dropFirst(smallestFirst)))
         guard newState != state || needsCard else { return }
         state = newState
         if loggedSizeFor != track.id, !covers.isEmpty {
