@@ -29,11 +29,13 @@ struct ArtworkView: View {
     /// A fixed side length. Nil fills the available width as a square.
     var size: CGFloat?
     var circle = false
+    /// A smaller copy of the cover, shown until the cover is there.
+    var standIn: URL? = nil
 
     @Environment(\.coverCorners) private var corners
 
     var body: some View {
-        let image = RemoteImage(url: url) {
+        let image = RemoteImage(url: url, standIn: standIn) {
             Rectangle()
                 .fill(.quaternary)
                 .overlay {

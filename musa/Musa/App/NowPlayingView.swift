@@ -31,6 +31,7 @@ struct NowPlayingView: View {
                 colorURL: player.current?.track.coverURL(width: 160)
             )
         }
+        .background { NextCovers() }
         .environment(\.colorScheme, .dark)
         // The main view's own messages are behind this sheet.
         .overlay(alignment: .top) { ToastView() }
@@ -70,7 +71,8 @@ struct NowPlayingView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 8)
             } else {
-                ArtworkView(url: track.coverURL(width: 1080))
+                // The player and the background have loaded the smaller one.
+                ArtworkView(url: track.coverURL(width: 1080), standIn: track.coverURL(width: 640))
                     .shadow(color: .black.opacity(0.45), radius: 24, y: 12)
                     .scaleEffect(player.isPlaying ? 1 : 0.9)
                     .animation(.spring(response: 0.45, dampingFraction: 0.75), value: player.isPlaying)
@@ -207,6 +209,28 @@ struct NowPlayingView: View {
         case .queue: "Playing from queue"
         case .radio: "Autoplay"
         }
+    }
+}
+
+/// Loads the next track's covers while Now Playing is open, so a skip shows
+/// them at once. In a view of its own, since it reads the queue: the page
+/// would redraw for each change of it.
+private struct NextCovers: View {
+    @Environment(MusaPlayer.self) private var player
+    @Environment(NetworkMonitor.self) private var network
+
+    var body: some View {
+        let next = player.queue.upNext.first?.track
+        Color.clear
+            .task(id: next?.id) {
+                guard let next, !network.isConstrained else { return }
+                // Not for the tracks that quick skips pass.
+                try? await Task.sleep(for: .seconds(1))
+                for width in [640, 1080] {
+                    guard !Task.isCancelled else { return }
+                    if let url = next.coverURL(width: width) { _ = await ImageStore.shared.image(for: url, inLine: true) }
+                }
+            }
     }
 }
 

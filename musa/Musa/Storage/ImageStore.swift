@@ -94,17 +94,24 @@ final class ImageStore {
 /// again as soon as the network comes back.
 struct RemoteImage<Placeholder: View>: View {
     let url: URL?
+    /// A smaller copy of the same cover, shown until the cover is there.
+    let standIn: URL?
     @ViewBuilder let placeholder: Placeholder
 
     /// Optional, so the view also works where the monitor isn't in the
     /// environment, such as a context menu preview.
     @Environment(NetworkMonitor.self) private var network: NetworkMonitor?
     @State private var image: UIImage?
+    /// The URL whose cover `image` is. Not set for a stand-in.
+    @State private var shownURL: URL?
 
-    init(url: URL?, @ViewBuilder placeholder: () -> Placeholder) {
+    init(url: URL?, standIn: URL? = nil, @ViewBuilder placeholder: () -> Placeholder) {
         self.url = url
+        self.standIn = standIn
         self.placeholder = placeholder()
-        _image = State(initialValue: url.flatMap { ImageStore.shared.cached($0) })
+        let hit = url.flatMap { ImageStore.shared.cached($0) }
+        _image = State(initialValue: hit ?? standIn.flatMap { ImageStore.shared.cached($0) })
+        _shownURL = State(initialValue: hit == nil ? nil : url)
     }
 
     var body: some View {
@@ -118,19 +125,49 @@ struct RemoteImage<Placeholder: View>: View {
         .task(id: LoadKey(url: url, isOnline: network?.kind != .offline)) {
             guard let url else {
                 image = nil
+                shownURL = nil
                 return
             }
             if let hit = ImageStore.shared.cached(url) {
                 image = hit
+                shownURL = url
                 return
+            }
+            // Loaded beside the cover, and only shown before it. Not over the
+            // cover itself, which may still show after it left the memory.
+            var early: Task<Void, Never>?
+            if let standIn, shownURL != url {
+                if let hit = ImageStore.shared.cached(standIn) {
+                    image = hit
+                    shownURL = nil
+                } else {
+                    early = Task {
+                        let found = await ImageStore.shared.image(for: standIn, inLine: true)
+                        guard let found, !Task.isCancelled else { return }
+                        image = found
+                        shownURL = nil
+                    }
+                }
             }
             let loaded = await ImageStore.shared.image(for: url, inLine: true)
             // The view may have moved on to another cover meanwhile.
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled else {
+                early?.cancel()
+                return
+            }
             if let loaded {
+                early?.cancel()
                 image = loaded
-            } else if image != nil, ImageStore.shared.cached(url) == nil {
+                shownURL = url
+                return
+            }
+            // Without the cover, its stand-in stays.
+            await early?.value
+            guard !Task.isCancelled else { return }
+            if let standIn, ImageStore.shared.cached(standIn) != nil { return }
+            if image != nil, ImageStore.shared.cached(url) == nil {
                 image = nil
+                shownURL = nil
             }
         }
     }
