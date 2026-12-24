@@ -74,6 +74,7 @@ final class MusaPlayer {
     @ObservationIgnored private let downloads: DownloadStore
     @ObservationIgnored private var player = AVQueuePlayer()
     @ObservationIgnored private var prepared: [ObjectIdentifier: PreparedItem] = [:]
+    @ObservationIgnored private let streams = StreamCache<StreamKey, StreamInfo>(limit: 20) { $0.age < MusaPlayer.maxPreparedAge }
     @ObservationIgnored private var session: PlaySession?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     /// Goes up with every load, so a wait for Autoplay can tell that the
@@ -503,6 +504,7 @@ final class MusaPlayer {
         prefetchEntryID = nil
         prefetchRetry = nil
         restID = nil
+        streams.removeAll()
         player.pause()
         player.removeAllItems()
         prepared.removeAll()
@@ -743,16 +745,19 @@ final class MusaPlayer {
                 loudness: downloads.tracks[track.id]?.loudness ?? Loudness()
             )
         }
-        let token = try await auth.validAccessToken()
         let quality = settings.quality(cellular: network.usesCellularQuality)
-        do {
-            return try await TidalAPI.stream(id: track.id, quality: quality, token: token)
-        } catch TidalError.http(401, _) {
-            // Tidal can revoke a token before it expires. Tried once more
-            // with a new one.
-            auth.invalidate(token: token)
-            let fresh = try await auth.validAccessToken()
-            return try await TidalAPI.stream(id: track.id, quality: quality, token: fresh)
+        let key = StreamKey(trackID: track.id, quality: quality, network: network.kind)
+        return try await streams.stream(for: key) { [auth] in
+            let token = try await auth.validAccessToken()
+            do {
+                return try await TidalAPI.stream(id: track.id, quality: quality, token: token)
+            } catch TidalError.http(401, _) {
+                // Tidal can revoke a token before it expires. Tried once more
+                // with a new one.
+                auth.invalidate(token: token)
+                let fresh = try await auth.validAccessToken()
+                return try await TidalAPI.stream(id: track.id, quality: quality, token: fresh)
+            }
         }
     }
 
@@ -1208,6 +1213,8 @@ final class MusaPlayer {
         guard id != recoveringItemID else { return }
         AppLog.error(.playback, "The player stopped a track: \(message ?? "no reason given")")
         guard let failed = prepared[id] else { return }
+        // Or the address that failed would be used again.
+        streams.removeAll { $0.trackID == failed.entry.track.id }
         if session?.itemID == id {
             // Expired stream URLs are the usual cause, so fetch a new stream once.
             let now = Date()
@@ -1518,6 +1525,7 @@ final class MusaPlayer {
         observations.removeAll()
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         prepared.removeAll()
+        streams.removeAll()
         player = AVQueuePlayer()
         player.automaticallyWaitsToMinimizeStalling = true
         player.actionAtItemEnd = .advance
