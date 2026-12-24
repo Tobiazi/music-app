@@ -42,15 +42,10 @@ struct LogsView: View {
         show(entries ?? [])
     }
 
-    /// The same as `AppLog.text`, with the lines written off the main thread.
+    /// `AppLog.text`, made off the main thread.
     static func text(of entries: [AppLog.Entry]) async -> String {
-        // The first line has the number of entries at its end.
-        let empty = AppLog.text([])
-        let header = String(empty.dropLast("0 entries".count)) + "\(entries.count) entries"
-        let lines = await Task.detached(priority: .userInitiated) {
-            entries.map { "\n" + $0.line }.joined()
-        }.value
-        return header + lines
+        let phone = AppLog.phone
+        return await Task.detached(priority: .userInitiated) { AppLog.text(entries, phone: phone) }.value
     }
 
     var body: some View {
