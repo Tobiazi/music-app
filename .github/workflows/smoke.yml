@@ -1,0 +1,101 @@
+name: Musa smoke test
+
+# Walks through the released version and the new one with a made-up account
+# and keeps the screenshots. Then opens the new version on the old one's files.
+on:
+  push:
+    branches: ["perf-smoke*"]
+
+permissions:
+  contents: read
+
+
+jobs:
+  smoke:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: new
+          fetch-depth: 0
+
+      - name: Take the released version
+        run: |
+          git -C new worktree add -q ../old "$OLD_COMMIT"
+          for V in old new; do cp new/musa/smoke/SmokeTests.swift $V/musa/MusaUITests/; done
+        env:
+          OLD_COMMIT: f1a0e1b
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Start the fake servers
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          python3 new/musa/smoke/make_session.py "$RUNNER_TEMP/session.jsonl.gz"
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet flask==3.1.3
+          cd new/musa-stats
+          "$RUNNER_TEMP/venv/bin/python" scripts/sample_data.py --db "$RUNNER_TEMP/stats.db"
+          MUSA_DB="$RUNNER_TEMP/stats.db" MUSA_TOKEN=replay-token MUSA_SESSIONS="$RUNNER_TEMP/sessions" \
+            nohup "$RUNNER_TEMP/venv/bin/python" server.py > "$RUNNER_TEMP/out/musa_stats.log" 2>&1 &
+          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:5007/health
+
+      - name: Boot a simulator
+        run: python3 new/musa/uitest/simulator.py "iPhone 16,iPhone 15,iPhone 14" >> "$GITHUB_ENV"
+
+      - name: Build both
+        run: |
+          for V in old new; do
+            (cd $V/musa && xcodegen generate -q && xcodebuild build-for-testing \
+              -project Musa.xcodeproj -scheme Musa -configuration Debug \
+              -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+              CODE_SIGNING_ALLOWED=NO -quiet 2>&1 | grep -E "error:|BUILD" || true)
+          done
+
+      - name: Walk
+        env:
+          TEST_RUNNER_MUSA_FAKE_TIDAL: http://127.0.0.1:8765
+          TEST_RUNNER_MUSA_STATS_ADDRESS: http://127.0.0.1:8765/__stats
+          TEST_RUNNER_MUSA_STATS_TOKEN: replay-token
+          TEST_RUNNER_MUSA_USER_ID: "1"
+          TEST_RUNNER_MUSA_COUNTRY: FI
+        run: |
+          tidal() {
+            nohup python3 new/musa/uitest/fake_tidal.py "$RUNNER_TEMP/session.jsonl.gz" --port 8765 \
+              --stats-fallback http://127.0.0.1:5007 --log "$RUNNER_TEMP/out/requests-$1.jsonl" > "$RUNNER_TEMP/out/tidal-$1.log" 2>&1 &
+            TIDAL=$!
+            curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8765/__musa/health
+          }
+          walk() {
+            echo "RUN $1 $2"
+            (cd $1/musa && xcodebuild test-without-building -project Musa.xcodeproj -scheme Musa \
+              -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+              -only-testing:MusaUITests/SmokeTests/$2 -resultBundlePath "$RUNNER_TEMP/$1-$2.xcresult" 2>&1 \
+              | tee "$RUNNER_TEMP/out/$1-$2.log" | grep -E "SMOKE|Test Case|crash" || true)
+            python3 new/musa/uitest/export_shots.py "$RUNNER_TEMP/$1-$2.xcresult" "$RUNNER_TEMP/out/$1-$2" || true
+          }
+          tidal old
+          walk old testWalk
+          kill $TIDAL; sleep 1
+          walk new testUpgradedWithoutTidal
+          xcrun simctl uninstall "$SIM_UDID" io.github.tobiazi.musa
+          tidal new
+          walk new testWalk
+          ls ~/Library/Logs/DiagnosticReports/ 2>/dev/null | grep -i musa && \
+            cp ~/Library/Logs/DiagnosticReports/*Musa* "$RUNNER_TEMP/out/" || true
+
+      # Only made-up data is in it.
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with:
+          name: smoke
+          path: ${{ runner.temp }}/out
+          retention-days: 7
