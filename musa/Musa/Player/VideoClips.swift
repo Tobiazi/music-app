@@ -118,12 +118,20 @@ enum VideoClips {
             // last one shows from its beginning.
             firstTime = start
         }
-        var data = Data()
-        for url in picked {
-            let (bytes, response) = try await URLSession.uncached.data(from: url)
-            guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { throw Failure.badStream("segment download failed") }
-            data.append(bytes)
+        // Downloaded side by side, and then put in their order.
+        var downloaded = [Data](repeating: Data(), count: picked.count)
+        try await withThrowingTaskGroup(of: (Int, Data).self) { group in
+            for (index, url) in picked.enumerated() {
+                group.addTask {
+                    let (bytes, response) = try await URLSession.uncached.data(from: url)
+                    guard (response as? HTTPURLResponse)?.statusCode ?? 200 < 400 else { throw Failure.badStream("segment download failed") }
+                    return (index, bytes)
+                }
+            }
+            for try await (index, bytes) in group { downloaded[index] = bytes }
         }
+        var data = Data()
+        for bytes in downloaded { data.append(bytes) }
         let remuxed = destination.deletingLastPathComponent()
             .appendingPathComponent(destination.deletingPathExtension().lastPathComponent + "-source.mp4")
         defer { try? FileManager.default.removeItem(at: remuxed) }
