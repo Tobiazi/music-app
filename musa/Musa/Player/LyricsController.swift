@@ -227,7 +227,7 @@ final class LyricsController {
     /// Gives the lock screen the next song's lyrics, so their clips can be
     /// made while Musa is open. Looks them up first if needed.
     private func prepareUpcoming() {
-        guard let next = player.queue.upNext.first?.track else {
+        guard let next = player.queue.nextEntry?.track else {
             lockArt.prepareUpcoming(nil, track: nil)
             return
         }

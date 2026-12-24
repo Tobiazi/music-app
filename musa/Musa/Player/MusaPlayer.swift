@@ -12,8 +12,19 @@ final class MusaPlayer {
     // MARK: - State for the UI
 
     private(set) var queue = PlayQueue() {
-        didSet { scheduleQueueSave() }
+        // Don't name oldValue here. It would copy every entry at each change.
+        didSet {
+            if current != queue.current { current = queue.current }
+            if shuffle != queue.shuffle { shuffle = queue.shuffle }
+            if repeatMode != queue.repeatMode { repeatMode = queue.repeatMode }
+            scheduleQueueSave()
+        }
     }
+    /// These three copy a part of the queue, so a view that shows them isn't
+    /// drawn again for every change of the queue.
+    private(set) var current: QueueEntry?
+    private(set) var shuffle = false
+    private(set) var repeatMode: RepeatMode = .off
     /// The stream of the current track. Nil while it loads.
     private(set) var stream: StreamInfo?
     /// True while playback is wanted, including loading and buffering.
@@ -27,9 +38,6 @@ final class MusaPlayer {
     }
     private(set) var outputRoute = OutputRoute.current
 
-    var current: QueueEntry? { queue.current }
-    var shuffle: Bool { queue.shuffle }
-    var repeatMode: RepeatMode { queue.repeatMode }
 
     /// When the sleep timer pauses playback. Nil when no timed sleep is set.
     private(set) var sleepTimerEnd: Date?
@@ -125,7 +133,14 @@ final class MusaPlayer {
     /// Replaces the queue with `tracks` and plays from `startAt`. With
     /// `shuffle` and a nil `startAt`, playback starts from a random track.
     func play(_ tracks: [Track], context: PlayContext, startAt: Int? = 0, shuffle: Bool = false) {
-        let playable = playableNow(tracks)
+        var playable: [Track] = []
+        // Counted by position, so a track that is in the list twice starts
+        // at the copy that was picked.
+        var playableBeforeStart = 0
+        for (index, track) in tracks.enumerated() where isPlayableNow(track) {
+            if let startAt, index < startAt { playableBeforeStart += 1 }
+            playable.append(track)
+        }
         guard !playable.isEmpty else {
             if network.kind == .offline { errorMessage = "You're offline, and none of these tracks are downloaded." }
             return
@@ -133,15 +148,13 @@ final class MusaPlayer {
         var start = startAt
         if let startAt, tracks.indices.contains(startAt) {
             // Play on a whole list starts from the first track that can play.
-            guard startAt == 0 || !playableNow([tracks[startAt]]).isEmpty else {
+            guard startAt == 0 || isPlayableNow(tracks[startAt]) else {
                 errorMessage = network.kind == .offline
                     ? "You're offline, and \(tracks[startAt].title) isn't downloaded."
                     : "\(tracks[startAt].title) can't be streamed."
                 return
             }
-            // Counted by position, so a track that is in the list twice
-            // starts at the copy that was picked.
-            start = playableNow(Array(tracks[..<startAt])).count
+            start = playableBeforeStart
         }
         autoplayTask?.cancel()
         autoplayTask = nil
@@ -186,10 +199,10 @@ final class MusaPlayer {
     }
 
     /// Streamable tracks, and without a connection only the downloaded ones.
-    private func playableNow(_ tracks: [Track]) -> [Track] {
-        let streamable = tracks.filter(\.isStreamable)
-        guard network.kind == .offline else { return streamable }
-        return streamable.filter { downloads.fileURL(for: $0.id) != nil }
+    private func playableNow(_ tracks: [Track]) -> [Track] { tracks.filter { isPlayableNow($0) } }
+
+    private func isPlayableNow(_ track: Track) -> Bool {
+        track.isStreamable && (network.kind != .offline || downloads.fileURL(for: track.id) != nil)
     }
 
     // MARK: - Controls

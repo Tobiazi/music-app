@@ -49,6 +49,12 @@ struct PlayQueue: Codable {
         return Array(entries[(currentIndex + 1)...])
     }
 
+    /// The first entry of `upNext`, without a copy of the rest.
+    var nextEntry: QueueEntry? {
+        let next = (currentIndex ?? -1) + 1
+        return entries.indices.contains(next) ? entries[next] : nil
+    }
+
     // MARK: - Replacing
 
     /// Starts a new queue from a context. With `shuffle`, the start track plays
@@ -225,6 +231,8 @@ struct PlayQueue: Codable {
     mutating func setCurrent(_ index: Int) {
         guard entries.indices.contains(index) else { return }
         currentIndex = index
+        // A write here can copy every entry, and most need none.
+        guard entries[index].isUserQueued else { return }
         // A played user-queued track becomes part of the history.
         entries[index].isUserQueued = false
         if let unshuffledIndex = unshuffled.firstIndex(where: { $0.id == entries[index].id }) {
