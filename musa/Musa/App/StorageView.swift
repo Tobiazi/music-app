@@ -92,18 +92,32 @@ struct StorageView: View {
     }
 
     private func measure() async {
-        covers = Int64(URLCache.shared.currentDiskUsage)
-        trackLists = DiskCache.size(of: DiskCache.pagesFolder)
-        let attributes = try? FileManager.default.attributesOfItem(atPath: PlayRecorder.fileURL.path)
-        waitingPlays = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-        clips = Int64(await LockArtStore.shared.usage().bytes)
+        // Off the main thread: it asks for the size of each saved file.
+        let found = await Task.detached(priority: .userInitiated) { () -> (covers: Int64, trackLists: Int64, plays: Int64) in
+            let attributes = try? FileManager.default.attributesOfItem(atPath: PlayRecorder.fileURL.path)
+            return (
+                Int64(URLCache.shared.currentDiskUsage),
+                DiskCache.size(of: DiskCache.pagesFolder),
+                (attributes?[.size] as? NSNumber)?.int64Value ?? 0
+            )
+        }.value
+        let clipBytes = Int64(await LockArtStore.shared.usage().bytes)
+        covers = found.covers
+        trackLists = found.trackLists
+        waitingPlays = found.plays
+        clips = clipBytes
     }
 
     private func clear() {
-        URLCache.shared.removeAllCachedResponses()
-        DiskCache.clearPages()
         updates.forgetSaved()
-        Task { await measure() }
+        Task {
+            await Task.detached(priority: .userInitiated) {
+                URLCache.shared.removeAllCachedResponses()
+                DiskCache.clearPages()
+            }.value
+            // Only now, or it would show the sizes from before.
+            await measure()
+        }
     }
 
     private func format(_ bytes: Int64) -> String {
