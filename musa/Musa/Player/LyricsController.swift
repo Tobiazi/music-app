@@ -79,6 +79,11 @@ final class LyricsController {
             self.retryAt = nil
             trackChanged(to: current)
         }
+        // Not while paused, or every launch would make a request.
+        if player.isPlaying, Date() >= nextLookupAt {
+            nextLookupAt = Date().addingTimeInterval(Self.upcomingInterval)
+            lookUpUpcoming()
+        }
 
         guard let lyrics, lyrics.isSynced else {
             if currentIndex != nil { currentIndex = nil }
@@ -95,8 +100,10 @@ final class LyricsController {
         if settings.lockScreenLyrics == .artwork, LockScreenArt.isSupported {
             player.setLockScreenLine(nil)
             lockArt.showTimeline(timeline(for: lyrics), elapsed: now, isPlaying: player.isPlaying)
-            upcomingTicks += 1
-            if upcomingTicks % 25 == 1 { prepareUpcoming() }
+            if Date() >= nextUpcomingAt {
+                nextUpcomingAt = Date().addingTimeInterval(Self.upcomingInterval)
+                prepareUpcoming()
+            }
         }
 
         guard let index else {
@@ -221,7 +228,13 @@ final class LyricsController {
     @ObservationIgnored private var failedLookups = 0
     @ObservationIgnored private var retryAt: Date?
 
-    @ObservationIgnored private var upcomingTicks = 0
+    /// Seconds between looks at the next song in the queue.
+    private static let upcomingInterval = 5.0
+    /// When the next song is given to the lock screen, and when its lyrics
+    /// are looked up. The lookup runs in every mode, so the lyrics are there
+    /// when the song starts.
+    @ObservationIgnored private var nextUpcomingAt = Date.distantPast
+    @ObservationIgnored private var nextLookupAt = Date.distantPast
     @ObservationIgnored private var upcomingLookup: String?
 
     /// Gives the lock screen the next song's lyrics, so their clips can be
@@ -238,7 +251,13 @@ final class LyricsController {
             )
             return
         }
-        guard !missing.contains(next.id), upcomingLookup != next.id else { return }
+        lookUpUpcoming()
+    }
+
+    /// Finds the next song's lyrics, once per song.
+    private func lookUpUpcoming() {
+        guard let next = player.queue.nextEntry?.track, cache[next.id] == nil,
+              !missing.contains(next.id), upcomingLookup != next.id else { return }
         // A downloaded track's lyrics are on the phone, also offline.
         // One without synced lyrics is asked about again.
         let saved = LyricsDisk.load(next.id)
@@ -253,6 +272,8 @@ final class LyricsController {
                 let found = try await self.catalog.lyrics(trackID: next.id)
                 if let found, found.isSynced || found.text?.isEmpty == false {
                     self.cache[next.id] = found
+                    // Only downloaded tracks have a file.
+                    if saved != nil { LyricsDisk.save(found, for: next.id) }
                 } else if saved?.text?.isEmpty != false {
                     self.missing.insert(next.id)
                 }

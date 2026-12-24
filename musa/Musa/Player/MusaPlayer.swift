@@ -698,6 +698,7 @@ final class MusaPlayer {
                 self.prefetchRetry = nil
                 if self.player.canInsert(item.item, after: currentItem) {
                     self.player.insert(item.item, after: currentItem)
+                    UpcomingCovers.load(for: target.track)
                 } else {
                     self.prepared[ObjectIdentifier(item.item)] = nil
                 }

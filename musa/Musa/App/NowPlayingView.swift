@@ -32,6 +32,15 @@ struct NowPlayingView: View {
             )
         }
         .environment(\.colorScheme, .dark)
+        // The next track's big cover, so a skip shows it at once. Not for
+        // tracks that are skipped quickly.
+        .task(id: player.current?.id) {
+            try? await Task.sleep(for: .seconds(3))
+            // Read here and not in the body, which would then be made again
+            // at every change of the queue.
+            guard !Task.isCancelled, let url = player.queue.nextEntry?.track.coverURL(width: 1080) else { return }
+            _ = await ImageStore.shared.image(for: url)
+        }
         // The main view's own messages are behind this sheet.
         .overlay(alignment: .top) { ToastView() }
         .sheet(isPresented: $showsQueue) {
