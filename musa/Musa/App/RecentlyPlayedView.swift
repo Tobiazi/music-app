@@ -39,7 +39,7 @@ struct RecentlyPlayedView: View {
                 }
             }
 
-            if history.items.isEmpty {
+            if history.isLoaded, history.items.isEmpty {
                 ContentUnavailableView(
                     "Nothing played yet",
                     systemImage: "clock.arrow.circlepath",

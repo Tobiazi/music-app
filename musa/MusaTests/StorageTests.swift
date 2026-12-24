@@ -236,6 +236,51 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(history.items.filter { $0.track.id == id }.count, 1)
     }
 
+    /// A history file of its own with one play, saved the way every version does.
+    private func savedHistory(_ id: String, at date: Date) throws -> URL {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        try JSONEncoder().encode([PlayedTrack(id: UUID(), track: track(id), context: .queue, playedAt: date)]).write(to: file)
+        return file
+    }
+
+    /// The play starts before the saved plays are read, and must wait for them.
+    func testAReplayRightAfterLaunchFindsTheSavedPlay() async throws {
+        let now = Date()
+        let file = try savedHistory("a", at: now.addingTimeInterval(-20))
+        defer { try? FileManager.default.removeItem(at: file) }
+        let hub = PlaybackEventHub()
+        let history = PlayHistory(events: hub, file: file)
+        XCTAssertFalse(history.isLoaded)
+        hub.send(.started(start(track("a"), at: now)))
+        hub.send(.started(start(track("b"), at: now.addingTimeInterval(200))))
+        try await settle { history.items.first?.track.id == "b" }
+        XCTAssertEqual(history.items.map(\.track.id), ["b", "a"])
+        XCTAssertTrue(history.isLoaded)
+    }
+
+    func testClearingWhileTheHistoryLoadsLeavesItEmpty() async throws {
+        let file = try savedHistory("a", at: Date())
+        defer { try? FileManager.default.removeItem(at: file) }
+        let history = PlayHistory(events: PlaybackEventHub(), file: file)
+        history.clear()
+        try await settle { history.isLoaded }
+        XCTAssertTrue(history.isLoaded)
+        XCTAssertTrue(history.items.isEmpty)
+        func isEmptyOnDisk() -> Bool {
+            (try? JSONDecoder().decode([PlayedTrack].self, from: Data(contentsOf: file)))?.isEmpty == true
+        }
+        try await settle { isEmptyOnDisk() }
+        XCTAssertTrue(isEmptyOnDisk())
+    }
+
+    func testAnEmptyHistoryLoads() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).json")
+        let history = PlayHistory(events: PlaybackEventHub(), file: file)
+        try await settle { history.isLoaded }
+        XCTAssertTrue(history.isLoaded)
+        XCTAssertTrue(history.items.isEmpty)
+    }
+
     // MARK: - Recent albums and playlists
 
     func testRecentsKeepOneOfEachAndItsCover() async throws {
