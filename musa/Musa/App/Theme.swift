@@ -313,17 +313,24 @@ final class ArtworkColors {
         saveTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1))
             guard !Task.isCancelled, let self else { return }
-            var saved: [String: [Double]] = [:]
-            for url in self.order {
-                guard let color = self.colors[url] else { continue }
-                var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
-                color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
-                saved[url.absoluteString] = [Double(red), Double(green), Double(blue)]
-            }
-            let colors = Saved(colors: saved, order: self.order.map(\.absoluteString)), key = Self.cacheKey
-            // Writing the file off the main thread.
-            Task.detached(priority: .utility) { DiskCache.save(colors, key: key) }
+            // Copied here, and the rest is done off the main thread.
+            let colors = self.colors, order = self.order
+            Self.saves.async { Self.save(colors, order: order) }
         }
+    }
+
+    /// Runs one after another, so an older list never lands after a newer one.
+    private static let saves = DispatchQueue(label: "io.github.tobiazi.musa.artwork-colours", qos: .utility)
+
+    nonisolated private static func save(_ colors: [URL: UIColor], order: [URL]) {
+        var saved: [String: [Double]] = [:]
+        for url in order {
+            guard let color = colors[url] else { continue }
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            saved[url.absoluteString] = [Double(red), Double(green), Double(blue)]
+        }
+        DiskCache.save(Saved(colors: saved, order: order.map(\.absoluteString)), key: cacheKey)
     }
 
     nonisolated static func averageColor(of image: UIImage) -> UIColor? {

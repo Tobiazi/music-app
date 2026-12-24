@@ -92,9 +92,10 @@ struct StorageView: View {
     }
 
     private func measure() async {
+        let playsPath = PlayRecorder.fileURL.path
         // Off the main thread: it asks for the size of each saved file.
         let found = await Task.detached(priority: .userInitiated) { () -> (covers: Int64, trackLists: Int64, plays: Int64) in
-            let attributes = try? FileManager.default.attributesOfItem(atPath: PlayRecorder.fileURL.path)
+            let attributes = try? FileManager.default.attributesOfItem(atPath: playsPath)
             return (
                 Int64(URLCache.shared.currentDiskUsage),
                 DiskCache.size(of: DiskCache.pagesFolder),

@@ -48,6 +48,36 @@ final class LaunchTests: XCTestCase {
         XCTAssertNil(ArtworkColors(early: ArtworkColors.startLoading()).color(for: url))
     }
 
+    /// A new colour is saved with the ones from before, in the order they came.
+    func testCoverColorsAreSaved() async throws {
+        let id = UUID().uuidString
+        let old = "https://covers.invalid/\(id)/old.jpg"
+        let new = try XCTUnwrap(URL(string: "https://covers.invalid/\(id)/new.jpg"))
+        DiskCache.save(SavedColors(colors: [old: [0.25, 0.5, 0.75]], order: [old]), key: colorsKey)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8), format: format).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        // A cover saved with a download, so no request is made.
+        let file = ImageStore.localFile(for: new)
+        try picture.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let colors = ArtworkColors()
+        await colors.load(new)
+        var saved: SavedColors?
+        for _ in 0..<100 {
+            saved = DiskCache.load(SavedColors.self, key: colorsKey)
+            if saved?.order?.count == 2 { break }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertEqual(saved?.order, [old, new.absoluteString])
+        XCTAssertEqual(saved?.colors[old], [0.25, 0.5, 0.75])
+        XCTAssertGreaterThan(saved?.colors[new.absoluteString]?.first ?? 0, 0.9)
+        XCTAssertNotNil(colors.color(for: new))
+    }
+
     // MARK: - Logs page
 
     func testTheSharedLogTextIsTheSameAsTheCopiedOne() async {
