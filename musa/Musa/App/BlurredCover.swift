@@ -38,18 +38,19 @@ struct BlurredCover {
             UIGraphicsPushContext(context)
             cover.draw(in: CGRect(x: 1, y: 1, width: width, height: height))
             UIGraphicsPopContext()
-            let blurred = CoverBlur.blurred(
-                (0..<columns * rows).map { index in
-                    SIMD4(
-                        Float(buffer[index * 4]), Float(buffer[index * 4 + 1]),
-                        Float(buffer[index * 4 + 2]), Float(buffer[index * 4 + 3])
-                    )
-                },
-                width: columns, height: rows,
-                sigmaX: Float(radius * CGFloat(width) / full.width), sigmaY: Float(radius * CGFloat(height) / full.height)
-            )
+            // In small steps, since the compiler gives up on one long expression.
+            var pixels = [SIMD4<Float>](repeating: .zero, count: columns * rows)
+            for index in pixels.indices {
+                for channel in 0..<4 { pixels[index][channel] = Float(buffer[index * 4 + channel]) }
+            }
+            let sigmaX = Float(radius * CGFloat(width) / full.width)
+            let sigmaY = Float(radius * CGFloat(height) / full.height)
+            let blurred: [SIMD4<Float>] = CoverBlur.blurred(pixels, width: columns, height: rows, sigmaX: sigmaX, sigmaY: sigmaY)
             for (index, pixel) in blurred.enumerated() {
-                for channel in 0..<4 { buffer[index * 4 + channel] = UInt8(min(max(pixel[channel], 0), 255).rounded()) }
+                for channel in 0..<4 {
+                    let value: Float = min(max(pixel[channel], 0), 255)
+                    buffer[index * 4 + channel] = UInt8(value.rounded())
+                }
             }
             return context.makeImage()
         }
