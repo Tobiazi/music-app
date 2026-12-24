@@ -751,6 +751,19 @@ final class LockScreenArt {
 
     nonisolated static func timelinePrefix(_ timeline: LyricTimeline) -> String { "tl-\(timeline.key)" }
 
+    /// Seconds a round of new parts took lately to make, with Musa open and
+    /// in the background, where it's one part and slower. Kept from song to
+    /// song, so each one starts with the part that's needed first.
+    private var makeTime: [Bool: Double] = [:]
+
+    /// The parts in the order they're made: from where the song will be
+    /// once the first is done, so after a seek, or when making is slower
+    /// than the song, each part made is still to come. Then the rest.
+    nonisolated static func order(position: Double, makeTime: Double, count: Int) -> [Int] {
+        let now = min(max(Int((position + 4 + makeTime) / LyricTimeline.chunkSeconds), 0), count - 1)
+        return Array(now..<count) + Array(0..<now)
+    }
+
     /// Makes all the timeline's clips, also with the phone locked, from
     /// where the song will be when they're done, so they're there before
     /// they're needed. Clips made earlier are found at once. Then the next
@@ -769,19 +782,13 @@ final class LockScreenArt {
             let started = Date()
             var done: Set<Int> = []
             var pause = 3.0
-            // Seconds a round of parts took lately to make, open and in
-            // the background, where it's one part and slower.
-            var makeTime: [Bool: Double] = [true: 10, false: 25]
             while true {
                 guard let self, !Task.isCancelled, self.timeline?.key == timeline.key else { return }
                 if await self.waitToMake() { continue }
                 let active = UIApplication.shared.applicationState == .active
-                // From where the song will be once these are made, so after a
-                // seek, or when making is slower than the song, each part
-                // made is still to come. Then the rest.
-                let ahead = self.player.livePosition + 4 + makeTime[active, default: 10]
-                let now = min(max(Int(ahead / LyricTimeline.chunkSeconds), 0), count - 1)
-                let order = Array(now..<count) + Array(0..<now)
+                // A first guess that is too low costs one part, and then the
+                // measured time counts.
+                let order = Self.order(position: self.player.livePosition, makeTime: self.makeTime[active] ?? (active ? 3 : 5), count: count)
                 // Three at a time while Musa is open, below its own work so
                 // it stays smooth. In the background one, as iOS stops an app
                 // that keeps the processor busy for long, and the music too.
@@ -795,20 +802,24 @@ final class LockScreenArt {
                 let roundStarted = Date()
                 self.status.making = "Lyric clips of this song, \(min(done.count, count)) of \(count)"
                 var failed = false
-                await withTaskGroup(of: (String, Bool).self) { group in
+                // Whether the round made a part, rather than finding them all.
+                var madeNew = false
+                await withTaskGroup(of: (String, Bool, Bool).self) { group in
                     for chunk in batch {
                         let id = Self.chunkID(timeline, chunk, hasLook: hasLook, options: options)
                         group.addTask {
+                            let isNew = await !LockArtStore.shared.has(id)
                             let url = await LockArtStore.shared.clip(id: id, requested: false, priority: priority) { target in
                                 try await LyricTimeline.makeClip(timeline, chunk: chunk, look: look, title: title, artist: artist,
                                                                  size: options.size, at: target)
                             }
-                            return (id, url != nil)
+                            return (id, url != nil, isNew)
                         }
                     }
-                    for await (id, made) in group {
+                    for await (id, made, isNew) in group {
                         guard self.timeline?.key == timeline.key else { continue }
                         if made {
+                            if isNew { madeNew = true }
                             self.readyChunks.insert(id)
                             self.status.partsMade = self.readyChunks.count
                         } else if let chunk = batch.first(where: { Self.chunkID(timeline, $0, hasLook: hasLook, options: options) == id }) {
@@ -826,10 +837,11 @@ final class LockScreenArt {
                     pause = 3
                     // Not parts found made, nor a round that went on after
                     // Musa was opened or closed.
-                    let took = Date().timeIntervalSince(roundStarted)
-                    if took > 1, (UIApplication.shared.applicationState == .active) == active {
-                        makeTime[active] = (makeTime[active, default: took] + took) / 2
+                    if madeNew, (UIApplication.shared.applicationState == .active) == active {
+                        let took = min(Date().timeIntervalSince(roundStarted), 25)
+                        self.makeTime[active] = self.makeTime[active].map { ($0 + took) / 2 } ?? took
                     }
+
                 }
             }
             self?.status.making = nil

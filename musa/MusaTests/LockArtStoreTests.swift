@@ -224,7 +224,24 @@ final class LockArtStoreTests: XCTestCase {
         XCTAssertGreaterThan(CPUBudget.used(), 0)
     }
 
+    // MARK: - The order of parts
+
+    func testPartsAreMadeFromWhereTheSongWillBe() {
+        func order(_ position: Double, _ makeTime: Double, _ count: Int = 14) -> [Int] {
+            LockScreenArt.order(position: position, makeTime: makeTime, count: count)
+        }
+        XCTAssertEqual(order(0, 5).first, 0, "quick making starts with the first part")
+        XCTAssertEqual(order(0, 25).first, 1)
+        XCTAssertEqual(order(100, 3).first, 7)
+        XCTAssertEqual(order(400, 3).first, 13, "past the end the last part comes first")
+        XCTAssertEqual(order(0, 5, 1), [0])
+        for position in [0.0, 14, 100, 400] {
+            XCTAssertEqual(order(position, 3).sorted(), Array(0..<14), "every part once")
+        }
+    }
+
     // MARK: - Ids and crops
+
 
     func testPartIdsStartWithThePinnedPrefix() {
         let line = LyricTimeline(trackID: "1", lines: [.init(start: 1, text: "A")], style: .neon, duration: 40)
