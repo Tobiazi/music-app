@@ -1,0 +1,64 @@
+name: Musa benchmarks
+
+# Times the work Musa repeats most, in Release builds in the Simulator. Two
+# versions are built on the same Mac and take turns, since GitHub's Macs
+# differ by half from run to run. Push the new version to a branch whose name
+# starts with perf-. The old one is the branch in OLD_REF, with the same
+# PerfTests.swift. Nothing here fails on a slow time.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["perf-compare*"]
+
+permissions:
+  contents: read
+
+env:
+  OLD_REF: perf-baseline
+
+jobs:
+  bench:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: new
+
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.OLD_REF }}
+          path: old
+
+      - name: Select newest stable Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | grep -viE 'beta|rc|release_candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Boot a simulator
+        run: python3 new/musa/uitest/simulator.py "iPhone 16,iPhone 15,iPhone 14" >> "$GITHUB_ENV"
+
+      - name: Build both
+        run: |
+          for V in old new; do
+            (cd $V/musa && xcodegen generate -q && xcodebuild build-for-testing \
+              -project Musa.xcodeproj -scheme Musa -configuration Release ENABLE_TESTABILITY=YES \
+              -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+              CODE_SIGNING_ALLOWED=NO -quiet 2>&1 | grep -E "error:|BUILD" || true)
+          done
+
+      - name: Measure in turns
+        run: |
+          sleep 30
+          for V in old new new old; do
+            echo "TURN $V"
+            (cd $V/musa && xcodebuild test-without-building \
+              -project Musa.xcodeproj -scheme Musa -configuration Release \
+              -destination "id=$SIM_UDID" -derivedDataPath build/derived \
+              -only-testing:MusaTests/PerfTests 2>&1 | tee "$RUNNER_TEMP/bench.log" | grep -E "BENCH|error:|failed" || true)
+            grep -q "\*\* TEST EXECUTE SUCCEEDED \*\*" "$RUNNER_TEMP/bench.log" || { tail -40 "$RUNNER_TEMP/bench.log"; exit 1; }
+          done
