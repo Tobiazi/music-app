@@ -137,6 +137,8 @@ struct MusaApp: App {
             sessionRecorder.phaseChanged(to: phase)
             AppLog.note(.app, phase == .active ? "Opened" : phase == .background ? "In the background" : "Inactive")
             if phase == .active {
+                // One that ran out is replaced now and not at the first tap.
+                if auth.isLoggedIn { Task { _ = try? await auth.validAccessToken() } }
                 reporter.flush()
                 recorder.flush()
                 logUploader.send()

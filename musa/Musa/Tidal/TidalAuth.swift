@@ -56,10 +56,22 @@ final class TidalAuth {
     private static let sessionsURL = URL(string: "https://api.tidal.com/v1/sessions")!
 
     private var refreshTask: Task<String, Error>?
+    /// Asks for the account's country after a refresh.
+    @ObservationIgnored private var countryTask: Task<Void, Never>?
 
-    init() {
+    /// Answers a request in Tidal's place, for tests.
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    @ObservationIgnored private let transport: Transport?
+
+    /// Tests give a login and the answers. Musa takes the login from the Keychain.
+    init(session given: TidalSession? = nil, transport: Transport? = nil) {
+        self.transport = transport
         TidalAPI.tokenRefused = { [weak self] token in
             Task { @MainActor in self?.invalidate(token: token) }
+        }
+        if let given {
+            session = given
+            return
         }
         if let session = TestMode.session {
             self.session = session
@@ -92,7 +104,7 @@ final class TidalAuth {
     var isLoggedIn: Bool { session != nil }
 
     func startLogin() async throws -> DeviceAuthorization {
-        let (data, status) = try await Self.postForm(Self.deviceURL, [
+        let (data, status) = try await postForm(Self.deviceURL, [
             "client_id": TidalClient.id,
             "scope": TidalClient.scope,
         ])
@@ -109,7 +121,7 @@ final class TidalAuth {
             try await Task.sleep(for: .seconds(interval))
             let answer: (Data, Int)
             do {
-                answer = try await Self.postForm(Self.tokenURL, [
+                answer = try await postForm(Self.tokenURL, [
                     "client_id": TidalClient.id,
                     "client_secret": TidalClient.secret,
                     "device_code": auth.deviceCode,
@@ -125,7 +137,7 @@ final class TidalAuth {
             let (data, status) = answer
             if status == 200 {
                 let token = try JSONDecoder().decode(TokenResponse.self, from: data)
-                try await store(token, previousRefreshToken: nil)
+                try await store(token)
                 pollMessage = nil
                 return
             }
@@ -142,6 +154,8 @@ final class TidalAuth {
     func logout() {
         refreshTask?.cancel()
         refreshTask = nil
+        countryTask?.cancel()
+        countryTask = nil
         session = nil
         Keychain.delete(account: Self.keychainAccount)
     }
@@ -165,7 +179,7 @@ final class TidalAuth {
     }
 
     private func refresh(using refreshToken: String) async throws -> String {
-        let (data, status) = try await Self.postForm(Self.tokenURL, [
+        let (data, status) = try await postForm(Self.tokenURL, [
             "client_id": TidalClient.id,
             "client_secret": TidalClient.secret,
             "refresh_token": refreshToken,
@@ -183,34 +197,56 @@ final class TidalAuth {
             throw TidalError.http(status, String(decoding: data, as: UTF8.self))
         }
         let token = try JSONDecoder().decode(TokenResponse.self, from: data)
-        try await store(token, previousRefreshToken: refreshToken)
+        // A refresh that ends after logging out, or after logging in again,
+        // mustn't bring the old session back.
+        guard var renewed = session, renewed.refreshToken == refreshToken, !Task.isCancelled else { throw TidalError.notLoggedIn }
+        renewed.accessToken = token.accessToken
+        renewed.refreshToken = token.refreshToken ?? refreshToken
+        renewed.expiresAt = Date().addingTimeInterval(token.expiresIn)
+        session = renewed
+        // At once: Tidal may not accept the old refresh token any more.
+        Keychain.save(try JSONEncoder().encode(renewed), account: Self.keychainAccount)
+        updateCountry(token.accessToken, refreshToken: renewed.refreshToken)
         return token.accessToken
     }
 
-    private func store(_ token: TokenResponse, previousRefreshToken: String?) async throws {
-        guard let refreshToken = token.refreshToken ?? previousRefreshToken else {
+    /// Asks for the account's country without holding up the request that
+    /// needed the token. Without an answer the known one stays.
+    private func updateCountry(_ accessToken: String, refreshToken: String) {
+        countryTask?.cancel()
+        countryTask = Task {
+            guard let info = try? await sessionInfo(accessToken), !Task.isCancelled,
+                  // The session may have a newer token by now, so only the
+                  // country changes.
+                  var current = session, current.refreshToken == refreshToken, current.countryCode != info.countryCode
+            else { return }
+            current.countryCode = info.countryCode
+            session = current
+            if let data = try? JSONEncoder().encode(current) { Keychain.save(data, account: Self.keychainAccount) }
+        }
+    }
+
+    /// The user id and country, from the same endpoint tidalapi uses.
+    private func sessionInfo(_ accessToken: String) async throws -> SessionInfo {
+        var request = URLRequest(url: Self.sessionsURL, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        let data: Data, response: URLResponse
+        if let transport {
+            (data, response) = try await transport(request)
+        } else {
+            (data, response) = try await URLSession.uncached.loggedData(for: request)
+        }
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
+        return try JSONDecoder().decode(SessionInfo.self, from: data)
+    }
+
+    /// Stores a new login.
+    private func store(_ token: TokenResponse) async throws {
+        guard let refreshToken = token.refreshToken else {
             throw TidalError.unexpected("Tidal returned no refresh token.")
         }
-        // The user id and country come from the same endpoint tidalapi uses.
-        var request = URLRequest(url: Self.sessionsURL, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("Bearer \(token.accessToken)", forHTTPHeaderField: "Authorization")
-        let info: SessionInfo
-        do {
-            let (data, response) = try await URLSession.uncached.loggedData(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            guard status == 200 else { throw TidalError.http(status, String(decoding: data, as: UTF8.self)) }
-            info = try JSONDecoder().decode(SessionInfo.self, from: data)
-        } catch {
-            // A refresh keeps its new token: the account is the same one.
-            guard previousRefreshToken != nil, let session else { throw error }
-            info = SessionInfo(userId: session.userId, countryCode: session.countryCode)
-        }
-        // A refresh that ends after logging out, or after logging in again,
-        // mustn't bring the old session back.
-        if let previousRefreshToken, session?.refreshToken != previousRefreshToken || Task.isCancelled {
-            throw TidalError.notLoggedIn
-        }
-
+        let info = try await sessionInfo(token.accessToken)
         let newSession = TidalSession(
             accessToken: token.accessToken,
             refreshToken: refreshToken,
@@ -219,12 +255,12 @@ final class TidalAuth {
             countryCode: info.countryCode
         )
         // Before the session, so no page shows the account before this one.
-        if previousRefreshToken == nil { AccountData.loggedIn(info.userId) }
+        AccountData.loggedIn(info.userId)
         session = newSession
         Keychain.save(try JSONEncoder().encode(newSession), account: Self.keychainAccount)
     }
 
-    private static func postForm(_ url: URL, _ fields: [String: String]) async throws -> (Data, Int) {
+    private func postForm(_ url: URL, _ fields: [String: String]) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -234,7 +270,12 @@ final class TidalAuth {
             .map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
             .joined(separator: "&")
             .data(using: .utf8)
-        let (data, response) = try await URLSession.uncached.data(for: request)
+        let data: Data, response: URLResponse
+        if let transport {
+            (data, response) = try await transport(request)
+        } else {
+            (data, response) = try await URLSession.uncached.data(for: request)
+        }
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
     }
 }
