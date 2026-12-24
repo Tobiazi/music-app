@@ -7,6 +7,8 @@ struct LibraryView: View {
     @State private var playlists = PagedLoader<Playlist> { catalog, cursor in
         try await catalog.collectionPlaylists(cursor: cursor)
     }
+    /// The login this page belongs to.
+    @State private var account = DiskCache.account
 
     private static let cacheKey = "library-playlists"
 
@@ -62,7 +64,8 @@ struct LibraryView: View {
         .rootTitle("Library")
         .task {
             guard playlists.items.isEmpty || playlists.isFromCache else { return }
-            if let cached = DiskCache.load([Playlist].self, key: Self.cacheKey) {
+            if playlists.items.isEmpty, let cached = await DiskCache.loadLater([Playlist].self, key: Self.cacheKey),
+               !playlists.isComplete {
                 playlists.show(cached: cached)
             }
             await reload()
@@ -95,7 +98,7 @@ struct LibraryView: View {
     private func reload() async {
         await playlists.reload(catalog)
         if !playlists.isFromCache, !playlists.items.isEmpty {
-            DiskCache.save(playlists.items, key: Self.cacheKey)
+            DiskCache.saveLater(playlists.items, key: Self.cacheKey, account: account)
         }
     }
 
@@ -121,41 +124,36 @@ struct LibraryView: View {
     }
 }
 
-/// A collection list: sorted by Tidal, searched on the phone, saved for
-/// offline use. Each list keeps its sort order in UserDefaults.
-@MainActor
-private func collectionLoader<Item, Sort: CollectionSort>(
-    _ sort: Sort,
-    fetch: @escaping (TidalCatalog, String?, Sort) async throws -> Page<Item>
-) -> PagedLoader<Item> {
-    PagedLoader { catalog, cursor in try await fetch(catalog, cursor, sort) }
-}
-
+/// The saved albums: sorted by Tidal, searched on the phone, kept there for
+/// offline use. The sort order is kept in UserDefaults.
 struct FavoriteAlbumsView: View {
     @Environment(TidalCatalog.self) private var catalog
     @Environment(LibraryState.self) private var library
     @AppStorage("library.sort.albums") private var sortValue = AlbumSort.recent.rawValue
-    @State private var loader: PagedLoader<Album>
+    @State private var list: SavedLoader<Album>
     @State private var query = ""
 
     private static let sortKey = "library.sort.albums"
 
     init() {
         let sort = UserDefaults.standard.string(forKey: Self.sortKey).flatMap(AlbumSort.init) ?? .recent
-        _loader = State(initialValue: Self.makeLoader(sort))
+        _list = State(initialValue: Self.makeList(sort))
     }
 
-    private static func makeLoader(_ sort: AlbumSort) -> PagedLoader<Album> {
-        collectionLoader(sort) { catalog, cursor, sort in try await catalog.favoriteAlbums(cursor: cursor, sort: sort) }
+    private static func makeList(_ sort: AlbumSort) -> SavedLoader<Album> {
+        SavedLoader(key: "library-albums-\(sort.rawValue)", id: \.id) { catalog, cursor in
+            try await catalog.favoriteAlbums(cursor: cursor, sort: sort)
+        }
     }
 
     private var sort: AlbumSort { AlbumSort(rawValue: sortValue) ?? .recent }
-    private var cacheKey: String { "library-albums-\(sort.rawValue)" }
+    private var loader: PagedLoader<Album> { list.loader }
 
     var body: some View {
         // An album removed on its page leaves the list at once.
+        let search = ListQuery(query)
         let shown = loader.items.enumerated().filter { entry in
-            entry.element.matches(query) && (!library.knowsSavedAlbums || library.isSaved(albumID: entry.element.id))
+            search.matches(entry.element) && (!library.knowsSavedAlbums || library.isSaved(albumID: entry.element.id))
         }
         MusaList {
             ForEach(shown, id: \.element.id) { index, album in
@@ -189,7 +187,7 @@ struct FavoriteAlbumsView: View {
         }
         .task { await load() }
         .onChange(of: sortValue) { _, _ in
-            loader = Self.makeLoader(sort)
+            list = Self.makeList(sort)
             loader.wantsAll = !query.isEmpty
             Task { await load() }
         }
@@ -198,65 +196,72 @@ struct FavoriteAlbumsView: View {
             if !isEmpty { Task { await loader.loadAll(catalog) } }
         }
         .onChange(of: library.additions[.album]) { _, _ in
-            Task { await loader.reload(catalog) }
+            let list = self.list
+            Task {
+                await list.loader.reload(catalog)
+                list.save()
+            }
+        }
+        .onChange(of: loader.isComplete) { _, complete in
+            if complete { list.save() }
         }
         .refreshable {
             // Also finds items saved in another Tidal app since launch.
+            let list = self.list
             async let lists: Void = library.refresh(waitingFor: [.albums])
-            await loader.reload(catalog)
+            await list.loader.reload(catalog)
             await lists
-            save()
+            list.save()
         }
     }
 
     private func load() async {
-        guard loader.items.isEmpty || loader.isFromCache else { return }
-        if loader.items.isEmpty, let cached = DiskCache.load([Album].self, key: cacheKey) {
-            loader.show(cached: cached)
-        }
-        await loader.reload(catalog)
-        save()
-    }
-
-    private func save() {
-        if !loader.isFromCache, !loader.items.isEmpty { DiskCache.save(loader.items, key: cacheKey) }
+        let list = self.list
+        guard list.loader.items.isEmpty || list.loader.isFromCache else { return }
+        await list.showSaved()
+        await list.loader.reload(catalog)
+        list.save()
     }
 }
 
+/// The followed artists, like the albums.
 struct FavoriteArtistsView: View {
     @Environment(TidalCatalog.self) private var catalog
     @Environment(LibraryState.self) private var library
     @AppStorage("library.sort.artists") private var sortValue = ArtistSort.recent.rawValue
-    @State private var loader: PagedLoader<Artist>
+    @State private var list: SavedLoader<Artist>
     @State private var query = ""
 
     private static let sortKey = "library.sort.artists"
 
     init() {
         let sort = UserDefaults.standard.string(forKey: Self.sortKey).flatMap(ArtistSort.init) ?? .recent
-        _loader = State(initialValue: Self.makeLoader(sort))
+        _list = State(initialValue: Self.makeList(sort))
     }
 
-    private static func makeLoader(_ sort: ArtistSort) -> PagedLoader<Artist> {
-        collectionLoader(sort) { catalog, cursor, sort in try await catalog.favoriteArtists(cursor: cursor, sort: sort) }
+    private static func makeList(_ sort: ArtistSort) -> SavedLoader<Artist> {
+        SavedLoader(key: "library-artists-\(sort.rawValue)", id: \.id) { catalog, cursor in
+            try await catalog.favoriteArtists(cursor: cursor, sort: sort)
+        }
     }
 
     private var sort: ArtistSort { ArtistSort(rawValue: sortValue) ?? .recent }
-    private var cacheKey: String { "library-artists-\(sort.rawValue)" }
+    private var loader: PagedLoader<Artist> { list.loader }
 
     var body: some View {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let search = ListQuery(query)
+        let isSearching = !search.isEmpty
         // An artist unfollowed on its page leaves the list at once.
         let shown = loader.items.enumerated().filter { entry in
-            (trimmed.isEmpty || entry.element.name.finds(trimmed))
+            search.matches(name: entry.element.name)
                 && (!library.knowsFollowedArtists || library.isFollowing(entry.element.id))
         }
         MusaList {
             ForEach(shown, id: \.element.id) { index, artist in
                 NavigationLink(value: Route.artist(artist.ref)) { ArtistRow(artist: artist) }
-                    .onAppear { if trimmed.isEmpty { loader.loadMoreIfNeeded(at: index, catalog) } }
+                    .onAppear { if !isSearching { loader.loadMoreIfNeeded(at: index, catalog) } }
             }
-            if !trimmed.isEmpty, shown.isEmpty, !loader.isLoading {
+            if isSearching, shown.isEmpty, !loader.isLoading {
                 Text("No artists match \"\(query)\".").foregroundStyle(.secondary)
             }
             // A later page that failed shows too, or the list just ends early.
@@ -283,38 +288,41 @@ struct FavoriteArtistsView: View {
         }
         .task { await load() }
         .onChange(of: sortValue) { _, _ in
-            loader = Self.makeLoader(sort)
-            loader.wantsAll = !trimmed.isEmpty
+            list = Self.makeList(sort)
+            loader.wantsAll = isSearching
             Task { await load() }
         }
-        .onChange(of: trimmed.isEmpty, initial: true) { _, isEmpty in
-            loader.wantsAll = !isEmpty
-            if !isEmpty { Task { await loader.loadAll(catalog) } }
+        .onChange(of: isSearching, initial: true) { _, searching in
+            loader.wantsAll = searching
+            if searching { Task { await loader.loadAll(catalog) } }
         }
         // A newly followed artist shows after a reload.
         .onChange(of: library.additions[.follow]) { _, _ in
-            Task { await loader.reload(catalog) }
+            let list = self.list
+            Task {
+                await list.loader.reload(catalog)
+                list.save()
+            }
+        }
+        .onChange(of: loader.isComplete) { _, complete in
+            if complete { list.save() }
         }
         .refreshable {
             // Also finds items saved in another Tidal app since launch.
+            let list = self.list
             async let lists: Void = library.refresh(waitingFor: [.followed])
-            await loader.reload(catalog)
+            await list.loader.reload(catalog)
             await lists
-            save()
+            list.save()
         }
     }
 
     private func load() async {
-        guard loader.items.isEmpty || loader.isFromCache else { return }
-        if loader.items.isEmpty, let cached = DiskCache.load([Artist].self, key: cacheKey) {
-            loader.show(cached: cached)
-        }
-        await loader.reload(catalog)
-        save()
-    }
-
-    private func save() {
-        if !loader.isFromCache, !loader.items.isEmpty { DiskCache.save(loader.items, key: cacheKey) }
+        let list = self.list
+        guard list.loader.items.isEmpty || list.loader.isFromCache else { return }
+        await list.showSaved()
+        await list.loader.reload(catalog)
+        list.save()
     }
 }
 
@@ -326,6 +334,8 @@ struct PlaylistsView: View {
     @AppStorage("library.sort.playlists") private var sortValue = PlaylistSort.recent.rawValue
     @State private var loader: PagedLoader<Playlist>
     @State private var ownIDs: Set<String>?
+    /// The login this page belongs to.
+    @State private var account = DiskCache.account
     @State private var query = ""
     @State private var showsNewPlaylist = false
 
@@ -337,20 +347,22 @@ struct PlaylistsView: View {
     }
 
     private static func makeLoader(_ sort: PlaylistSort) -> PagedLoader<Playlist> {
-        collectionLoader(sort) { catalog, cursor, sort in try await catalog.collectionPlaylists(cursor: cursor, sort: sort) }
+        PagedLoader { catalog, cursor in try await catalog.collectionPlaylists(cursor: cursor, sort: sort) }
     }
 
     private var sort: PlaylistSort { PlaylistSort(rawValue: sortValue) ?? .recent }
     private var cacheKey: String { "library-playlists-\(sort.rawValue)" }
 
     var body: some View {
-        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        let search = ListQuery(query)
+        // A playlist made just now isn't in `ownIDs` yet.
+        let ownIDs = Set(library.ownPlaylists.map(\.id)).union(self.ownIDs ?? [])
         let visible = loader.items.filter { playlist in
-            (trimmed.isEmpty || playlist.name.finds(trimmed))
+            search.matches(name: playlist.name)
                 && (!library.knowsSavedPlaylists || library.isSaved(playlistID: playlist.id))
         }
-        let own = visible.filter { isOwn($0.id) }
-        let saved = visible.filter { !isOwn($0.id) }
+        let own = visible.filter { ownIDs.contains($0.id) }
+        let saved = visible.filter { !ownIDs.contains($0.id) }
         MusaList {
             if !own.isEmpty {
                 Section("Your playlists") {
@@ -360,13 +372,13 @@ struct PlaylistsView: View {
                 }
             }
             if !saved.isEmpty {
-                Section(ownIDs == nil && library.ownPlaylists.isEmpty ? "Playlists" : "Saved playlists") {
+                Section(knowsOwn ? "Saved playlists" : "Playlists") {
                     ForEach(saved) { playlist in
                         NavigationLink(value: Route.playlist(playlist)) { PlaylistRow(playlist: playlist) }
                     }
                 }
             }
-            if !trimmed.isEmpty, visible.isEmpty, !loader.isLoading {
+            if !search.isEmpty, visible.isEmpty, !loader.isLoading {
                 Text("No playlists match \"\(query)\".").foregroundStyle(.secondary)
             }
             LoadStateRow(isLoading: loader.isLoading, error: loader.error) {
@@ -418,20 +430,27 @@ struct PlaylistsView: View {
         }
     }
 
-    private func isOwn(_ id: String) -> Bool {
-        // A playlist made just now isn't in `ownIDs` yet.
-        library.isOwn(id) || ownIDs?.contains(id) == true
+    /// False until the user's own playlists are known, so the list isn't
+    /// called "Saved" while it holds them all.
+    private var knowsOwn: Bool {
+        ownIDs != nil || library.knowsOwnPlaylists || !library.ownPlaylists.isEmpty
     }
 
     private func load(force: Bool = false) async {
-        if loader.items.isEmpty, let cached = DiskCache.load([Playlist].self, key: cacheKey) {
+        // A new sort order makes another loader with its own saved list.
+        let loader = self.loader, key = cacheKey
+        // The library may have loaded the same list already.
+        let idsTask: Task<Void, Never>? = library.knowsOwnPlaylists ? nil : Task {
+            if let found = try? await catalog.ownPlaylistIDs() { ownIDs = found }
+        }
+        if loader.items.isEmpty, !loader.isComplete,
+           let cached = await DiskCache.loadLater([Playlist].self, key: key), !loader.isComplete {
             loader.show(cached: cached)
         }
         if force || loader.isFromCache || loader.items.isEmpty { await loader.reload(catalog) }
-        let idsTask = Task { try? await catalog.ownPlaylistIDs() }
         await loader.loadAll(catalog)
-        if let found = await idsTask.value { ownIDs = found }
-        if !loader.isFromCache, !loader.items.isEmpty { DiskCache.save(loader.items, key: cacheKey) }
+        await idsTask?.value
+        if !loader.isFromCache, !loader.items.isEmpty { DiskCache.saveLater(loader.items, key: key, account: account) }
     }
 }
 

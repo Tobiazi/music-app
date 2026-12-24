@@ -26,66 +26,6 @@ struct SavePill: View {
 
 // MARK: - Searching and sorting lists
 
-/// "1 track" or "12 tracks".
-func trackCount(_ count: Int) -> String { "\(count) \(count == 1 ? "track" : "tracks")" }
-
-extension String {
-    /// Contains the text, ignoring case, accents and the kind of apostrophe.
-    func finds(_ query: String) -> Bool {
-        replacingOccurrences(of: "\u{2019}", with: "'")
-            .localizedStandardContains(query.replacingOccurrences(of: "\u{2019}", with: "'"))
-    }
-}
-
-extension Track {
-    /// True when the title, an artist or the album contains the text.
-    func matches(_ query: String) -> Bool {
-        let query = query.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else { return true }
-        return displayTitle.finds(query) || artistNames.finds(query) || (album?.title.finds(query) ?? false)
-    }
-}
-
-extension Album {
-    func matches(_ query: String) -> Bool {
-        let query = query.trimmingCharacters(in: .whitespaces)
-        return query.isEmpty || title.finds(query) || artistNames.finds(query)
-    }
-
-    /// "Album", "Single" or "EP".
-    var typeName: String? { albumType.map { $0 == "EP" ? $0 : $0.capitalized } }
-}
-
-/// The order of a playlist's tracks on its page. Sorting happens on the
-/// phone, since Tidal sorts only the user's collections.
-enum TrackOrder: String, CaseIterable, Identifiable {
-    case original, title, artist, album, duration
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .original: "Playlist order"
-        case .title: "Title"
-        case .artist: "Artist"
-        case .album: "Album"
-        case .duration: "Length"
-        }
-    }
-
-    /// Sorts rows that keep their place in the original list.
-    func sorted(_ rows: [(index: Int, track: Track)]) -> [(index: Int, track: Track)] {
-        func text(_ value: String) -> String { value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
-        switch self {
-        case .original: return rows
-        case .title: return rows.sorted { text($0.track.displayTitle) < text($1.track.displayTitle) }
-        case .artist: return rows.sorted { text($0.track.artistNames) < text($1.track.artistNames) }
-        case .album: return rows.sorted { text($0.track.album?.title ?? "") < text($1.track.album?.title ?? "") }
-        case .duration: return rows.sorted { $0.track.duration < $1.track.duration }
-        }
-    }
-}
-
 /// A search field and a sort menu, above the tracks of a detail page.
 struct ListFilterBar<SortItems: View>: View {
     @Binding var query: String
@@ -224,8 +164,12 @@ final class TrackSelection {
     /// Picks every row of the page or its search, or none of them when all
     /// are picked. Rows picked in an earlier search stay.
     func selectAll() {
-        let clears = hasAll
-        for row in allRows() { selected[row.index] = clears ? nil : row.track }
+        let rows = allRows()
+        let clears = !rows.isEmpty && rows.allSatisfy { selected[$0.index] != nil }
+        // Changed once, so the page redraws once.
+        var picked = selected
+        for row in rows { picked[row.index] = clears ? nil : row.track }
+        selected = picked
     }
 
     func end() {

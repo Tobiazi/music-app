@@ -162,4 +162,166 @@ final class SavedListTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(source.requests.count, 2, "Try again is the user's")
     }
+
+    // MARK: - The copy on the phone
+
+    private let key = "test-\(UUID().uuidString)"
+
+    override func tearDown() async throws {
+        DiskCache.remove(key: key)
+    }
+
+    private func artists(_ numbers: some Sequence<Int>) -> [Artist] {
+        numbers.map { Artist(id: "\($0)", name: "Artist \($0)", picture: nil) }
+    }
+
+    private func list(_ source: Pages<Artist>) -> SavedLoader<Artist> {
+        SavedLoader(key: key, id: \.id) { _, cursor in try await source.answer(cursor) }
+    }
+
+    private func ids(_ loader: PagedLoader<Artist>) -> [Int] { loader.items.compactMap { Int($0.id) } }
+
+    /// Saved by 0.14.3 as the items alone.
+    func testAListFromBeforeThisVersionStillOpens() async {
+        DiskCache.save(artists(1...50), key: key)
+        let source = Pages(artists(1...50))
+        source.failsNext = true
+        let list = list(source)
+        await list.showSaved()
+        XCTAssertEqual(ids(list.loader), Array(1...50))
+        XCTAssertTrue(list.loader.isFromCache)
+        await list.loader.reload(catalog)
+        list.save()
+        XCTAssertEqual(ids(list.loader), Array(1...50), "offline the whole list stays")
+        XCTAssertFalse(list.isWhole(known: []), "nobody knows whether the old copy was whole")
+    }
+
+    /// Each visit used to save only its first page.
+    func testAVisitDoesNotShortenTheSavedList() async {
+        DiskCache.save(artists(1...50), key: key)
+        let visit = list(Pages(artists([0] + Array(1...50))))
+        await visit.showSaved()
+        await visit.loader.reload(catalog)
+        visit.save()
+        // The next visit is offline.
+        let source = Pages(artists([]))
+        source.failsNext = true
+        let next = list(source)
+        await next.showSaved()
+        await next.loader.reload(catalog)
+        XCTAssertEqual(ids(next.loader), Array(0...50))
+    }
+
+    func testAListIsWholeOnlyWhenEveryKnownIDIsInIt() async {
+        let source = Pages(artists(1...50))
+        let first = list(source)
+        await first.loader.reload(catalog)
+        await first.loader.loadAll(catalog)
+        // Tidal counts 99 as liked but doesn't send it.
+        first.save(known: Set((1...50).map(String.init) + ["99"]))
+
+        let second = list(source)
+        await second.showSaved()
+        XCTAssertFalse(second.isWhole(known: []), "Tidal hasn't answered yet")
+        await second.loader.reload(catalog)
+        XCTAssertFalse(second.loader.isComplete)
+        XCTAssertTrue(second.isWhole(known: Set((1...50).map(String.init) + ["99"])))
+        XCTAssertTrue(second.isWhole(known: Set((2...50).map(String.init))), "one was unliked elsewhere")
+        XCTAssertFalse(second.isWhole(known: Set((1...51).map(String.init))), "one was liked elsewhere")
+    }
+
+    func testAListWholeLongAgoLoadsEveryPage() async {
+        DiskCache.save(SavedList(items: artists(1...50), absent: [], wholeAt: Date().addingTimeInterval(-25 * 3600)), key: key)
+        let list = list(Pages(artists(1...50)))
+        await list.showSaved()
+        await list.loader.reload(catalog)
+        XCTAssertFalse(list.isWhole(known: ["1"]))
+    }
+
+    /// The copy is read on another thread, so Tidal can be first.
+    func testTheCopyDoesNotReplaceWhatTidalSent() async {
+        DiskCache.save(artists(1...5), key: key)
+        let list = list(Pages(artists([])))
+        await list.loader.reload(catalog)
+        await list.showSaved()
+        XCTAssertTrue(list.loader.items.isEmpty, "the user removed everything")
+    }
+
+    func testAListOfTheAccountBeforeIsNotSaved() async {
+        let list = list(Pages(artists(1...5)))
+        await list.loader.reload(catalog)
+        DiskCache.startNewAccount()
+        list.save()
+        let saved = await DiskCache.loadLater(SavedList<Artist>.self, key: key)
+        XCTAssertNil(saved)
+    }
+
+    // MARK: - Rows
+
+    private static let words = [
+        "Love", "love", "LOVE", "\u{c9}lan", "elan", "Y\u{f6}", "yo", "Don\u{2019}t", "don't", "\u{c4}", "a", "\u{df}", "ss",
+        "\u{130}", "i", "\u{2026}", "\u{fb01}", "fi", "\u{6771}\u{4eac}", "", "\u{f8}", "o",
+    ]
+
+    private func awkwardTracks(_ count: Int) -> [Track] {
+        var random = SystemRandomNumberGenerator()
+        func words(_ most: Int) -> String {
+            (0..<Int.random(in: 0...most, using: &random)).map { _ in Self.words.randomElement(using: &random)! }.joined(separator: " ")
+        }
+        return (0..<count).map { number in
+            Track(
+                id: "\(number)", title: words(3), version: Bool.random() ? words(1) : nil,
+                artists: [ArtistRef(id: "a", name: words(1))],
+                album: Bool.random() ? AlbumRef(id: "b", title: words(2), cover: nil) : nil,
+                duration: Double(Int.random(in: 0...4)), isrc: nil, explicit: false, mediaTags: [],
+                isStreamable: true, trackNumber: nil, volumeNumber: nil
+            )
+        }
+    }
+
+    /// How the rows were searched and sorted before: sorted first, each text
+    /// folded again for each comparison.
+    private func rowsAsBefore(_ tracks: [Track], _ query: String, _ order: TrackOrder) -> [Int] {
+        func fold(_ value: String) -> String { value.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
+        func finds(_ value: String, _ query: String) -> Bool {
+            value.replacingOccurrences(of: "\u{2019}", with: "'")
+                .localizedStandardContains(query.replacingOccurrences(of: "\u{2019}", with: "'"))
+        }
+        let all = tracks.enumerated().map { (index: $0.offset, track: $0.element) }
+        let sorted = switch order {
+        case .original: all
+        case .title: all.sorted { fold($0.track.displayTitle) < fold($1.track.displayTitle) }
+        case .artist: all.sorted { fold($0.track.artistNames) < fold($1.track.artistNames) }
+        case .album: all.sorted { fold($0.track.album?.title ?? "") < fold($1.track.album?.title ?? "") }
+        case .duration: all.sorted { $0.track.duration < $1.track.duration }
+        }
+        let query = query.trimmingCharacters(in: .whitespaces)
+        return sorted.filter { row in
+            query.isEmpty || finds(row.track.displayTitle, query) || finds(row.track.artistNames, query)
+                || (row.track.album.map { finds($0.title, query) } ?? false)
+        }.map(\.index)
+    }
+
+    func testRowsComeAsTheyDidBefore() {
+        for _ in 0..<4 {
+            let tracks = awkwardTracks(40)
+            let cache = RowCache()
+            for query in Self.words + ["  love ", "\u{2019}", "t d", " "] {
+                for order in TrackOrder.allCases {
+                    XCTAssertEqual(cache.rows(of: tracks, query: query, order: order).map(\.index), rowsAsBefore(tracks, query, order), "\"\(query)\" by \(order)")
+                }
+            }
+        }
+    }
+
+    func testKeptRowsFollowTheListAndTheLikes() {
+        let tracks = awkwardTracks(5)
+        let cache = RowCache()
+        XCTAssertTrue(cache.rows(of: [], query: "").isEmpty)
+        XCTAssertEqual(cache.rows(of: tracks, query: "", liked: nil).map(\.index), [0, 1, 2, 3, 4])
+        XCTAssertEqual(cache.rows(of: tracks, query: "", liked: ["1", "3"]).map(\.index), [1, 3])
+        XCTAssertEqual(cache.rows(of: tracks, query: "", liked: []).map(\.index), [])
+        XCTAssertEqual(cache.rows(of: Array(tracks.dropFirst()), query: "", liked: ["1", "3"]).map(\.index), [0, 2])
+        XCTAssertEqual(cache.rows(of: Array(tracks.dropFirst()), query: "", liked: nil).map(\.track.id), ["1", "2", "3", "4"])
+    }
 }
