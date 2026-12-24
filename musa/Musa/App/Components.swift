@@ -399,21 +399,21 @@ struct TrackMenuItems: View {
         } label: {
             Label("Add to queue", systemImage: "text.line.last.and.arrowtriangle.forward")
         }
-        switch downloads.status(of: track.id) {
-        case .downloaded:
+        // First, so the menu doesn't follow each step of a download.
+        if downloads.isActive(track.id) {
+            Button {
+                downloads.remove(trackID: track.id)
+            } label: {
+                Label("Stop download", systemImage: "xmark.circle")
+            }
+        } else if case .downloaded = downloads.status(of: track.id) {
             Button(role: .destructive) {
                 downloads.remove(trackID: track.id)
                 navigation.showToast("Removed the download")
             } label: {
                 Label("Remove download", systemImage: "trash")
             }
-        case .queued, .downloading:
-            Button {
-                downloads.remove(trackID: track.id)
-            } label: {
-                Label("Stop download", systemImage: "xmark.circle")
-            }
-        case .none, .failed:
+        } else {
             Button {
                 downloads.download([track])
                 navigation.showToast("Downloading \(track.title)")

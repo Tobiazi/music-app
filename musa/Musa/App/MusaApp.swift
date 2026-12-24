@@ -31,6 +31,8 @@ struct MusaApp: App {
         // Saved files are read on other threads from here on. Each store
         // below waits only for its own file.
         MusaPlayer.startLoadingQueue()
+        DownloadStore.startLoading()
+        let savedDetails = TrackDetailsStore.startLoading()
         let savedColors = ArtworkColors.startLoading()
         let savedUpdates = UpdatesStore.startLoading()
         let savedBrowse = BrowseStore.startLoading()
@@ -84,7 +86,7 @@ struct MusaApp: App {
         _statsConnection = State(initialValue: statsConnection)
         _sessionRecorder = State(initialValue: SessionRecorder(connection: statsConnection, auth: auth))
         _logUploader = State(initialValue: LogUploader(connection: statsConnection))
-        let trackDetails = TrackDetailsStore(catalog: catalog, downloads: downloads)
+        let trackDetails = TrackDetailsStore(catalog: catalog, downloads: downloads, early: savedDetails)
         _trackDetails = State(initialValue: trackDetails)
         _recorder = State(initialValue: PlayRecorder(events: player.events, settings: settings, connection: statsConnection, details: trackDetails))
         // A downloaded track keeps its details, so its offline plays have them.

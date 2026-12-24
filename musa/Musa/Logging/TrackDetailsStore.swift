@@ -25,20 +25,39 @@ final class TrackDetailsStore {
         return folder.appending(path: "track-details.json")
     }()
 
-    init(catalog: TidalCatalog, downloads: DownloadStore) {
+    /// The details file as it was found.
+    enum Saved {
+        case missing, locked, unreadable
+        case read([String: TrackDetails])
+    }
+
+    /// Reads the saved details on another thread while the rest of the launch goes on.
+    static func startLoading() -> EarlyLoad<Saved> { EarlyLoad { TrackDetailsStore.readSaved() } }
+
+    nonisolated private static func readSaved() -> Saved {
+        guard !LockedFile.isLocked(fileURL) else { return .locked }
+        guard let data = try? Data(contentsOf: fileURL) else { return .missing }
+        guard let stored = try? JSONDecoder().decode([String: TrackDetails].self, from: data) else { return .unreadable }
+        return .read(stored)
+    }
+
+    init(catalog: TidalCatalog, downloads: DownloadStore, early: EarlyLoad<Saved>? = nil) {
         self.catalog = catalog
         self.downloads = downloads
-        load()
+        apply(early?.wait() ?? Self.readSaved())
         if waitsForUnlock { LockedFile.whenUnlocked { [weak self] in self?.load() } }
     }
 
-    private func load() {
-        waitsForUnlock = LockedFile.isLocked(Self.fileURL)
-        guard !waitsForUnlock, let data = try? Data(contentsOf: Self.fileURL) else { return }
-        if let stored = try? JSONDecoder().decode([String: TrackDetails].self, from: data) {
-            details = stored.merging(details) { _, new in new }
-        } else {
-            PlayRecorder.setAside(Self.fileURL)
+    private func load() { apply(Self.readSaved()) }
+
+    /// Takes in what was saved. Details looked up since the launch stay.
+    private func apply(_ saved: Saved) {
+        waitsForUnlock = false
+        switch saved {
+        case .missing: break
+        case .locked: waitsForUnlock = true
+        case .unreadable: PlayRecorder.setAside(Self.fileURL)
+        case let .read(stored): details = stored.merging(details) { _, new in new }
         }
     }
 

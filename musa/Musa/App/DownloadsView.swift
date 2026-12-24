@@ -18,7 +18,7 @@ struct DownloadsView: View {
     var body: some View {
         let downloaded = downloads.downloadedTracks
         List {
-            if downloads.activeCount > 0 || !failedIDs.isEmpty {
+            if downloads.activeCount > 0 || downloads.failedCount > 0 {
                 Section("Downloading") {
                     if downloads.activeCount > 0 {
                         HStack(spacing: 10) {
@@ -32,9 +32,9 @@ struct DownloadsView: View {
                     if let reason = downloads.pausedReason {
                         Text(reason).font(.footnote).foregroundStyle(.secondary)
                     }
-                    if !failedIDs.isEmpty {
+                    if downloads.failedCount > 0 {
                         HStack {
-                            Label("\(failedIDs.count) failed", systemImage: "exclamationmark.circle")
+                            Label("\(downloads.failedCount) failed", systemImage: "exclamationmark.circle")
                                 .foregroundStyle(.orange)
                             Spacer()
                             Button("Try again") { downloads.retryFailed() }
@@ -135,14 +135,6 @@ struct DownloadsView: View {
             Text("The tracks stay in Tidal and can be downloaded again.")
         }
     }
-
-    private var failedIDs: [String] {
-        downloads.active.compactMap { entry -> String? in
-            if case .failed = entry.value { return entry.key }
-            return nil
-        }
-    }
-
 
     private func route(for collection: DownloadedCollection) -> Route {
         switch collection.kind {
