@@ -214,6 +214,9 @@ enum LyricArtwork {
         var spot: CGRect = .zero
         /// The gradient's drifting colours.
         var glows: [UIColor] = []
+        /// The part that differs between two lines, for styles that draw
+        /// the line into `back`.
+        var lineRect: CGRect = .zero
     }
 
     /// The part of the canvas where text and objects go.
@@ -273,6 +276,10 @@ enum LyricArtwork {
                     cover.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
                 }
             }
+            let top = center.y + radius + u * 0.06
+            let box = CGRect(x: safe.minX, y: top, width: safe.width, height: max(safe.maxY - top, u * 0.1))
+            // With room for accents and tails that reach out of the box.
+            prepared.lineRect = around(box, by: u * 0.1, in: canvas)
             prepared.back = image(size: size) { context in
                 let cg = context.cgContext
                 look.color.setFill()
@@ -287,8 +294,6 @@ enum LyricArtwork {
                     UIColor(white: 1, alpha: step % 4 == 0 ? 0.07 : 0.035).setStroke()
                     cg.strokeEllipse(in: circle(center, radius * (0.42 + CGFloat(step) * 0.036)))
                 }
-                let top = center.y + radius + u * 0.06
-                let box = CGRect(x: safe.minX, y: top, width: safe.width, height: max(safe.maxY - top, u * 0.1))
                 let line = fitted(content.current, width: box.width, maxHeight: box.height, largest: u * 0.085, smallest: u * 0.05, scale: textScale) { size in
                     attributes(UIFont.systemFont(ofSize: size, weight: .bold), color: look.ink, alignment: .center)
                 }
@@ -377,25 +382,7 @@ enum LyricArtwork {
             }
 
         case .record:
-            let label = prepared.spot
-            let half = label.width / 2
-            cg.saveGState()
-            cg.addEllipse(in: label)
-            cg.clip()
-            cg.translateBy(x: label.midX, y: label.midY)
-            cg.rotate(by: CGFloat(2 * Double.pi * phase(time, 3)))
-            if let cover = prepared.label ?? look.cover {
-                cover.draw(in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
-            } else {
-                adjusted(look.color, brightness: 1.8).setFill()
-                cg.fill(CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
-                UIColor(white: 1, alpha: 0.5).setFill()
-                cg.fill(CGRect(x: -half * 0.1, y: -half, width: half * 0.2, height: half))
-            }
-            cg.restoreGState()
-            // The spindle.
-            look.color.setFill()
-            cg.fillEllipse(in: circle(CGPoint(x: label.midX, y: label.midY), u * 0.018))
+            drawLabel(prepared, time: time, cg)
 
         case .neon:
             guard lines else { return }
@@ -412,6 +399,30 @@ enum LyricArtwork {
         if lines { prepared.front?.draw(in: prepared.frontRect) }
     }
 
+    /// The record's label, turned as far as it is at `time`.
+    private static func drawLabel(_ prepared: Prepared, time: Double, _ cg: CGContext) {
+        let look = prepared.scene.look
+        let label = prepared.spot
+        let half = label.width / 2
+        cg.saveGState()
+        cg.addEllipse(in: label)
+        cg.clip()
+        cg.translateBy(x: label.midX, y: label.midY)
+        cg.rotate(by: CGFloat(2 * Double.pi * phase(time, 3)))
+        if let cover = prepared.label ?? look.cover {
+            cover.draw(in: CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+        } else {
+            adjusted(look.color, brightness: 1.8).setFill()
+            cg.fill(CGRect(x: -half, y: -half, width: half * 2, height: half * 2))
+            UIColor(white: 1, alpha: 0.5).setFill()
+            cg.fill(CGRect(x: -half * 0.1, y: -half, width: half * 0.2, height: half))
+        }
+        cg.restoreGState()
+        // The spindle.
+        look.color.setFill()
+        cg.fillEllipse(in: circle(CGPoint(x: label.midX, y: label.midY), prepared.stage.unit * 0.018))
+    }
+
     // MARK: - Transitions
 
     /// Frames a second while one line gives way to the next.
@@ -419,7 +430,7 @@ enum LyricArtwork {
 
     /// Whether the style keeps its lines in `front`, over the moving parts,
     /// so they can move on their own. The other styles draw the line into
-    /// the picture, so the whole picture cross-fades instead.
+    /// the picture, so the part of the picture around it cross-fades instead.
     static func movesLinesAlone(_ style: LyricArtworkStyle) -> Bool {
         switch style {
         case .gradient, .neon: true
@@ -461,15 +472,18 @@ enum LyricArtwork {
         let p = eased(progress)
         let style = to.scene.content.style
         guard movesLinesAlone(style) else {
-            // The line is part of the picture: the new picture fades in.
-            drawFrame(from, time: time, cg)
-            guard p > 0 else { return }
-            cg.saveGState()
-            cg.setAlpha(p)
-            cg.beginTransparencyLayer(auxiliaryInfo: nil)
-            drawFrame(to, time: time, cg)
-            cg.endTransparencyLayer()
-            cg.restoreGState()
+            // The line is part of the picture. Only the part around it
+            // differs between the two, so only that fades. Fading the whole
+            // frame took 100 ms on the phone.
+            from.back?.draw(in: from.canvas)
+            if p > 0 {
+                cg.saveGState()
+                cg.clip(to: to.lineRect)
+                to.back?.draw(in: to.canvas, blendMode: .normal, alpha: p)
+                cg.restoreGState()
+            }
+            // The label turns the same under both lines.
+            drawLabel(to, time: time, cg)
             return
         }
 
