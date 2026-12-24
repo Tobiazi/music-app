@@ -8,7 +8,10 @@ final class CoverBlurTests: XCTestCase {
         func weights(_ sigma: Double) -> [Int: Double] {
             let reach = Int((sigma * 4).rounded(.up))
             var all: [Int: Double] = [:]
-            for offset in -reach...reach { all[offset] = exp(-Double(offset * offset) / (2 * sigma * sigma)) }
+            for offset in -reach...reach {
+                let distance = Double(offset * offset)
+                all[offset] = exp(-distance / (2 * sigma * sigma))
+            }
             let total = all.values.reduce(0, +)
             return all.mapValues { $0 / total }
         }
@@ -31,8 +34,13 @@ final class CoverBlurTests: XCTestCase {
 
     func testTheBlurFollowsTheFormula() {
         let width = 19, height = 14
-        let pixels = (0..<width * height).map { index in
-            SIMD4<Float>(Float(index * 7 % 256), Float(index * 31 % 256), Float(index % 3 * 100), 255)
+        // In small steps, since the compiler gives up on one long expression.
+        var pixels: [SIMD4<Float>] = []
+        for index in 0..<(width * height) {
+            let red = Float((index * 7) % 256)
+            let green = Float((index * 31) % 256)
+            let blue = Float((index % 3) * 100)
+            pixels.append(SIMD4<Float>(red, green, blue, 255))
         }
         for (sigmaX, sigmaY) in [(2.0, 2.0), (7.9, 7.7), (0.5, 3.0)] {
             let expected = plain(pixels, width: width, height: height, sigmaX: sigmaX, sigmaY: sigmaY)
