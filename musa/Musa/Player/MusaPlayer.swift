@@ -221,7 +221,7 @@ final class MusaPlayer {
 
     /// Adds the tracks of a list that loaded after one of its rows started
     /// playing. Nothing when `entryID` left the queue since.
-    func append(_ tracks: [Track], context: PlayContext, after entryID: UUID) {
+    private func append(_ tracks: [Track], context: PlayContext, after entryID: UUID) {
         guard queue.index(of: entryID) != nil else { return }
         let playable = playableNow(tracks)
         guard !playable.isEmpty else { return }

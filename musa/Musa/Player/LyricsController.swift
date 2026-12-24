@@ -37,7 +37,7 @@ final class LyricsController {
         self.settings = settings
         self.lockArt = lockArt
         self.liveActivity = liveActivity
-        offsets = (UserDefaults.standard.dictionary(forKey: Self.offsetsKey) as? [String: Double]) ?? [:]
+        offsets = Self.savedOffsets()
         loopTask = Task { [weak self] in
             while !Task.isCancelled {
                 let pause = self?.tick() ?? LyricsPause.longest
@@ -229,9 +229,9 @@ final class LyricsController {
         settings.lyricTransition == .cut ? 0 : settings.lyricTransitionSeconds / 2
     }
 
-    /// The offset set for a track, in seconds.
-    static func savedOffset(for trackID: String) -> Double {
-        (UserDefaults.standard.dictionary(forKey: offsetsKey) as? [String: Double])?[trackID] ?? 0
+    /// The offsets set for tracks, in seconds, by track ID.
+    static func savedOffsets() -> [String: Double] {
+        (UserDefaults.standard.dictionary(forKey: offsetsKey) as? [String: Double]) ?? [:]
     }
 
     /// Lookups of the playing track's lyrics that failed in a row, and

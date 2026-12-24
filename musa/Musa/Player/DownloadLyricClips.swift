@@ -90,6 +90,8 @@ final class DownloadLyricClips {
         // a file for each song.
         let trackIDs = tracks.map(\.id)
         let saved = await Task.detached(priority: .utility) { trackIDs.map { LyricsDisk.load($0) } }.value
+        // Once for all songs, since each read copies every offset.
+        var offsets = LyricsController.savedOffsets()
         for (index, track) in tracks.enumerated() {
             // Settings changed: the next round uses them.
             if runAgain { return }
@@ -99,12 +101,14 @@ final class DownloadLyricClips {
             } else {
                 status.downloadsMaking = "Getting lyrics, \(index + 1) of \(tracks.count)"
                 found = await lyrics(of: track)
+                // One may have been set while Tidal answered.
+                offsets = LyricsController.savedOffsets()
             }
             guard let synced = found else {
                 withoutLyrics += 1
                 continue
             }
-            let offset = LyricsController.savedOffset(for: track.id)
+            let offset = offsets[track.id] ?? 0
             jobs.append(Job(track: track, timelines: styles.map {
                 LyricsController.timeline(for: synced, trackID: track.id, offset: offset, duration: track.duration, style: $0, settings: settings)
             }))
