@@ -64,6 +64,15 @@ jobs:
           path: musa/build/Musa-*.ipa
           retention-days: 14
 
+      # Turn the addresses in a crash report into names. The published app
+      # doesn't have them.
+      - uses: actions/upload-artifact@v5
+        with:
+          name: Musa-${{ env.VERSION }}-${{ env.BUILD }}-symbols
+          path: musa/build/Musa-*-symbols.zip
+          if-no-files-found: error
+          retention-days: 90
+
       - name: Publish to musa-releases
         if: github.event_name == 'push' || inputs.publish
         env:
