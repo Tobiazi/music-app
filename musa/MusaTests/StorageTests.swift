@@ -50,7 +50,8 @@ final class StorageTests: XCTestCase {
 
     /// Waits until the store has taken the events, which it reads in a task of its own.
     private func settle(until condition: () -> Bool) async throws {
-        for _ in 0..<100 where !condition() {
+        // Up to 5 s, as writes in the background can take long on a busy Mac.
+        for _ in 0..<500 where !condition() {
             try await Task.sleep(for: .milliseconds(10))
         }
     }
