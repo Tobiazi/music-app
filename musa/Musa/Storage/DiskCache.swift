@@ -214,12 +214,17 @@ final class DecodedPages: @unchecked Sendable {
 struct CachedAlbum: Codable {
     let album: Album
     let tracks: [Track]
+    /// The two rows under the tracks. Nil in files from 0.14.3 and earlier.
+    var similar: [Album]?
+    var moreByArtist: [Album]?
 }
 
 struct CachedArtist: Codable {
     let artist: Artist
     let topTracks: [Track]
     var extras: ArtistExtras?
+    /// Every release, unsorted. Nil in files from 0.14.3 and earlier.
+    var releases: [Album]?
 }
 
 struct CachedPlaylist: Codable {
