@@ -6,7 +6,6 @@ import UIKit
 /// Live Activity, and the lyric clips made ahead.
 struct LockScreenSettingsView: View {
     @Environment(AppSettings.self) private var settings
-    @State private var status = LockArtStatus.shared
     /// The lyric text size while the slider is dragged. Saved when it's let go.
     @State private var draggedTextScale: Double?
     @State private var diagnostics = LockScreenDiagnostics.current
@@ -17,26 +16,7 @@ struct LockScreenSettingsView: View {
         let textScaleBinding = Binding(get: { textScale }, set: { draggedTextScale = $0 })
         MusaForm {
             Section {
-                if let title = status.trackTitle {
-                    LabeledContent("Track", value: title)
-                    LabeledContent("Lyrics", value: status.lyrics)
-                    LabeledContent("Showing", value: status.showing)
-                    if status.partsTotal > 0 {
-                        LabeledContent("Song made") {
-                            HStack(spacing: 8) {
-                                ProgressView(value: Double(status.partsMade), total: Double(max(status.partsTotal, 1)))
-                                    .frame(width: 70)
-                                Text("\(status.partsMade) of \(status.partsTotal) parts").monospacedDigit()
-                            }
-                        }
-                    }
-                    LabeledContent("Working on", value: status.making ?? "Nothing")
-                    if let load = status.loadSeconds {
-                        LabeledContent("A clip takes to start", value: String(format: "%.1f s", load))
-                    }
-                } else {
-                    Text("Nothing is playing.").foregroundStyle(.secondary)
-                }
+                NowPlayingRows()
                 ForEach(diagnostics.blockers, id: \.self) { blocker in
                     Label(blocker, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(.orange)
@@ -134,10 +114,7 @@ struct LockScreenSettingsView: View {
                         }
                     ))
                 }
-                LabeledContent("Done", value: status.downloads)
-                if let making = status.downloadsMaking {
-                    LabeledContent("Working on", value: making)
-                }
+                DownloadRows()
             } header: {
                 Text("Downloaded songs")
             } footer: {
@@ -181,6 +158,48 @@ struct LockScreenSettingsView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIAccessibility.videoAutoplayStatusDidChangeNotification)) { _ in
             diagnostics = LockScreenDiagnostics.current
+        }
+    }
+}
+
+/// What Musa does for the playing track. In a view of its own, as it
+/// changes with every part made, and the whole page would be worked out
+/// again each time.
+private struct NowPlayingRows: View {
+    @State private var status = LockArtStatus.shared
+
+    var body: some View {
+        if let title = status.trackTitle {
+            LabeledContent("Track", value: title)
+            LabeledContent("Lyrics", value: status.lyrics)
+            LabeledContent("Showing", value: status.showing)
+            if status.partsTotal > 0 {
+                LabeledContent("Song made") {
+                    HStack(spacing: 8) {
+                        ProgressView(value: Double(status.partsMade), total: Double(max(status.partsTotal, 1)))
+                            .frame(width: 70)
+                        Text("\(status.partsMade) of \(status.partsTotal) parts").monospacedDigit()
+                    }
+                }
+            }
+            LabeledContent("Working on", value: status.making ?? "Nothing")
+            if let load = status.loadSeconds {
+                LabeledContent("A clip takes to start", value: String(format: "%.1f s", load))
+            }
+        } else {
+            Text("Nothing is playing.").foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// How far the downloaded songs' clips are, on their own for the same reason.
+private struct DownloadRows: View {
+    @State private var status = LockArtStatus.shared
+
+    var body: some View {
+        LabeledContent("Done", value: status.downloads)
+        if let making = status.downloadsMaking {
+            LabeledContent("Working on", value: making)
         }
     }
 }
@@ -248,23 +267,32 @@ private struct LyricStylePicker: View {
         }
         let title = track?.displayTitle ?? "Title"
         let artist = track?.artistNames ?? "Artist"
-        for style in LyricArtworkStyle.allCases {
-            let image = await Task.detached(priority: .utility) { () -> UIImage in
+        // Side by side, each shown as soon as it's drawn.
+        await withTaskGroup(of: (LyricArtworkStyle, UIImage).self) { group in
+            for style in LyricArtworkStyle.allCases {
                 let content = LyricArtwork.Content(
                     previous: "The line before", current: "The line that's being sung right now",
                     next: "The next line", style: style, lineStart: 0.6, textScale: textScale
                 )
-                let full = LyricArtwork.preview(LyricArtwork.Scene(look: look, content: content, title: title, artist: artist))
-                let visible = LyricArtwork.stage(for: CGRect(origin: .zero, size: full.size), tall: true).visible
-                // Small copies, so full frames don't stay in memory.
-                let size = CGSize(width: 222, height: 480)
-                let scale = size.height / visible.height
-                return LyricArtwork.image(size: size) { _ in
-                    full.draw(in: CGRect(x: -visible.minX * scale, y: 0, width: full.size.width * scale, height: full.size.height * scale))
-                }
-            }.value
-            guard !Task.isCancelled else { return }
-            previews[style] = image
+                let scene = LyricArtwork.Scene(look: look, content: content, title: title, artist: artist)
+                group.addTask(priority: .utility) { (style, Self.preview(scene)) }
+            }
+            for await (style, image) in group {
+                guard !Task.isCancelled else { return }
+                previews[style] = image
+            }
+        }
+    }
+
+    /// The part of the frame a phone shows, as a small copy, so full frames
+    /// don't stay in memory.
+    nonisolated private static func preview(_ scene: LyricArtwork.Scene) -> UIImage {
+        let full = LyricArtwork.preview(scene)
+        let visible = LyricArtwork.stage(for: CGRect(origin: .zero, size: full.size), tall: true).visible
+        let size = CGSize(width: 222, height: 480)
+        let scale = size.height / visible.height
+        return LyricArtwork.image(size: size) { _ in
+            full.draw(in: CGRect(x: -visible.minX * scale, y: 0, width: full.size.width * scale, height: full.size.height * scale))
         }
     }
 }
