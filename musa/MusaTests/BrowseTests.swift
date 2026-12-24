@@ -178,6 +178,22 @@ final class BrowseTests: XCTestCase {
         }
     }
 
+    /// The next launch takes the number from there and doesn't read the file.
+    func testTheNumberOfLinesIsSavedWhenARecordingEnds() throws {
+        let key = "developer.session.lines"
+        try withRecording { log in
+            log.write("test")
+            log.write("test")
+            XCTAssertNil(UserDefaults.standard.object(forKey: key))
+            log.stop()
+            let lines = try XCTUnwrap(log.contents()).split(separator: 0x0A).count
+            XCTAssertGreaterThanOrEqual(lines, 3)
+            XCTAssertEqual(UserDefaults.standard.object(forKey: key) as? Int, lines)
+            log.discard()
+            XCTAssertNil(UserDefaults.standard.object(forKey: key))
+        }
+    }
+
     func testARecordingStopsAtTheSizeLimit() throws {
         try withRecording { log in
             let big = String(repeating: "a", count: SessionLog.maxBytes / 4)

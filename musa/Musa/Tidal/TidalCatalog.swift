@@ -24,18 +24,19 @@ final class TidalCatalog {
     /// Tracks, albums, artists and playlists mixed in one list, most relevant
     /// first. One request, for the list shown while typing.
     func searchTopHits(_ text: String) async throws -> [SearchHit] {
-        let document = try await get("searchResults", [
+        try await get("searchResults", [
             ("filter[query]", text),
             ("include", "topHits,topHits.artists,topHits.albums.coverArt,topHits.coverArt,topHits.profileArt"),
-        ])
-        guard let result = document.primary.first else { return [] }
-        return document.related(result, "topHits").compactMap { resource -> SearchHit? in
-            switch resource["type"] as? String {
-            case "tracks": document.track(resource).map(SearchHit.track)
-            case "albums": document.album(resource).map(SearchHit.album)
-            case "artists": document.artist(resource).map(SearchHit.artist)
-            case "playlists": document.playlist(resource).map(SearchHit.playlist)
-            default: nil
+        ]) { document in
+            guard let result = document.primary.first else { return [] }
+            return document.related(result, "topHits").compactMap { resource -> SearchHit? in
+                switch resource["type"] as? String {
+                case "tracks": document.track(resource).map(SearchHit.track)
+                case "albums": document.album(resource).map(SearchHit.album)
+                case "artists": document.artist(resource).map(SearchHit.artist)
+                case "playlists": document.playlist(resource).map(SearchHit.playlist)
+                default: nil
+                }
             }
         }
     }
@@ -45,50 +46,57 @@ final class TidalCatalog {
         async let tracksAndArtists = get("searchResults", [
             ("filter[query]", text),
             ("include", "tracks,tracks.artists,tracks.albums.coverArt,artists,artists.profileArt"),
-        ])
+        ]) { document -> SearchResults in
+            var results = SearchResults()
+            guard let result = document.primary.first else { return results }
+            results.tracks = document.related(result, "tracks").compactMap { document.track($0) }
+            results.artists = document.related(result, "artists").compactMap { document.artist($0) }
+            return results
+        }
         async let albumsAndPlaylists = get("searchResults", [
             ("filter[query]", text),
             ("include", "albums,albums.artists,albums.coverArt,playlists,playlists.coverArt"),
-        ])
-        let first = try await tracksAndArtists
+        ]) { document -> SearchResults in
+            var results = SearchResults()
+            guard let result = document.primary.first else { return results }
+            results.albums = document.related(result, "albums").compactMap { document.album($0) }
+            results.playlists = document.related(result, "playlists").compactMap { document.playlist($0) }
+            return results
+        }
+        var results = try await tracksAndArtists
         let second = try await albumsAndPlaylists
-
-        var results = SearchResults()
-        if let result = first.primary.first {
-            results.tracks = first.related(result, "tracks").compactMap { first.track($0) }
-            results.artists = first.related(result, "artists").compactMap { first.artist($0) }
-        }
-        if let result = second.primary.first {
-            results.albums = second.related(result, "albums").compactMap { second.album($0) }
-            results.playlists = second.related(result, "playlists").compactMap { second.playlist($0) }
-        }
+        results.albums = second.albums
+        results.playlists = second.playlists
         return results
     }
 
     // MARK: - Favorites
 
     func favoriteTracks(cursor: String?, sort: TrackSort = .recent) async throws -> Page<Track> {
-        let document = try await get("userCollectionTracks/me/relationships/items", [
+        try await get("userCollectionTracks/me/relationships/items", [
             ("include", Include.trackDetails), ("sort", sort.rawValue),
-        ], cursor: cursor)
-        let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
-        return Page(items: tracks, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
+            return Page(items: tracks, nextCursor: document.nextCursor)
+        }
     }
 
     func favoriteAlbums(cursor: String?, sort: AlbumSort = .recent) async throws -> Page<Album> {
-        let document = try await get("userCollectionAlbums/me/relationships/items", [
+        try await get("userCollectionAlbums/me/relationships/items", [
             ("include", "items,items.artists,items.coverArt"), ("sort", sort.rawValue),
-        ], cursor: cursor)
-        let albums = document.primaryResources(ofType: "albums").compactMap { document.album($0.resource) }
-        return Page(items: albums, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let albums = document.primaryResources(ofType: "albums").compactMap { document.album($0.resource) }
+            return Page(items: albums, nextCursor: document.nextCursor)
+        }
     }
 
     func favoriteArtists(cursor: String?, sort: ArtistSort = .recent) async throws -> Page<Artist> {
-        let document = try await get("userCollectionArtists/me/relationships/items", [
+        try await get("userCollectionArtists/me/relationships/items", [
             ("include", "items,items.profileArt"), ("sort", sort.rawValue),
-        ], cursor: cursor)
-        let artists = document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource) }
-        return Page(items: artists, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let artists = document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource) }
+            return Page(items: artists, nextCursor: document.nextCursor)
+        }
     }
 
     /// The read of the followed artists that is running, and its account.
@@ -108,9 +116,12 @@ final class TidalCatalog {
         var artists: [ArtistRef] = []
         var cursor: String?
         for _ in 0..<200 {
-            let document = try await get("userCollectionArtists/me/relationships/items", [("include", "items")], cursor: cursor)
-            artists += document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource)?.ref }
-            guard let next = document.nextCursor else { break }
+            let page: Page<ArtistRef> = try await get("userCollectionArtists/me/relationships/items", [("include", "items")], cursor: cursor) { document in
+                let refs = document.primaryResources(ofType: "artists").compactMap { document.artist($0.resource)?.ref }
+                return Page(items: refs, nextCursor: document.nextCursor)
+            }
+            artists += page.items
+            guard let next = page.nextCursor else { break }
             cursor = next
         }
         return artists
@@ -119,11 +130,12 @@ final class TidalCatalog {
     /// Playlists in the user's collection. Tidal lists the user's own
     /// playlists here too, next to the favorited ones.
     func collectionPlaylists(cursor: String?, sort: PlaylistSort = .recent) async throws -> Page<Playlist> {
-        let document = try await get("userCollectionPlaylists/me/relationships/items", [
+        try await get("userCollectionPlaylists/me/relationships/items", [
             ("include", "items,items.coverArt"), ("sort", sort.rawValue),
-        ], cursor: cursor)
-        let playlists = document.primaryResources(ofType: "playlists").compactMap { document.playlist($0.resource) }
-        return Page(items: playlists, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let playlists = document.primaryResources(ofType: "playlists").compactMap { document.playlist($0.resource) }
+            return Page(items: playlists, nextCursor: document.nextCursor)
+        }
     }
 
     /// Ids of the playlists the user owns, used to split own and favorited playlists.
@@ -131,11 +143,9 @@ final class TidalCatalog {
         var ids = Set<String>()
         var cursor: String?
         for _ in 0..<100 {
-            let document = try await get("playlists", [("filter[owners.id]", "me")], cursor: cursor)
-            for resource in document.primary {
-                if let id = resource["id"] as? String { ids.insert(id) }
-            }
-            guard let next = document.nextCursor else { break }
+            let page = try await get("playlists", [("filter[owners.id]", "me")], cursor: cursor, read: Self.ids(of:))
+            ids.formUnion(page.items)
+            guard let next = page.nextCursor else { break }
             cursor = next
         }
         return ids
@@ -151,19 +161,21 @@ final class TidalCatalog {
     }
 
     func mixes(_ kind: MixKind) async throws -> [Playlist] {
-        let document = try await get("\(kind.rawValue)/me", [("include", "items,items.coverArt")])
-        guard let root = document.primary.first else { return [] }
-        return document.related(root, "items").compactMap { document.playlist($0) }
+        try await get("\(kind.rawValue)/me", [("include", "items,items.coverArt")]) { document in
+            guard let root = document.primary.first else { return [] }
+            return document.related(root, "items").compactMap { document.playlist($0) }
+        }
     }
 
     // MARK: - Details
 
     func track(id: String) async throws -> Track {
-        let document = try await get("tracks/\(id)", [("include", "artists,albums,albums.coverArt")])
-        guard let resource = document.primary.first, let track = document.track(resource) else {
-            throw TidalError.unexpected("Unexpected track response.")
+        try await get("tracks/\(id)", [("include", "artists,albums,albums.coverArt")]) { document in
+            guard let resource = document.primary.first, let track = document.track(resource) else {
+                throw TidalError.unexpected("Unexpected track response.")
+            }
+            return track
         }
-        return track
     }
 
     /// Details of up to 20 tracks for musa-stats: genres, moods (tone tags),
@@ -174,89 +186,95 @@ final class TidalCatalog {
         let ids = Array(ids.prefix(20))
         guard !ids.isEmpty else { return [] }
         let query = ids.map { ("filter[id]", $0) } + [("include", "genres,albums,albums.genres")]
-        let document = try await get("tracks", query)
-        var found: [String: TrackDetails] = [:]
-        for (resource, _) in document.primaryResources(ofType: "tracks") {
-            guard let id = resource["id"] as? String else { continue }
-            let attributes = resource["attributes"] as? [String: Any] ?? [:]
-            let album = document.related(resource, "albums").first
-            // A track without genres of its own takes its album's.
-            var genres = Self.genreNames(document.related(resource, "genres"))
-            if genres.isEmpty, let album { genres = Self.genreNames(document.related(album, "genres")) }
-            let albumAttributes = album?["attributes"] as? [String: Any] ?? [:]
-            found[id] = TrackDetails(
-                id: id,
-                status: genres.isEmpty ? .noGenres : .complete,
-                genres: genres,
-                toneTags: attributes["toneTags"] as? [String] ?? [],
-                bpm: Self.number(attributes["bpm"]),
-                key: attributes["key"] as? String,
-                keyScale: attributes["keyScale"] as? String,
-                popularity: Self.number(attributes["popularity"]),
-                album: (album?["id"] as? String).map {
-                    TrackDetails.AlbumPart(id: $0, releaseDate: albumAttributes["releaseDate"] as? String)
-                }
-            )
+        return try await get("tracks", query) { document in
+            var found: [String: TrackDetails] = [:]
+            for (resource, _) in document.primaryResources(ofType: "tracks") {
+                guard let id = resource["id"] as? String else { continue }
+                let attributes = resource["attributes"] as? [String: Any] ?? [:]
+                let album = document.related(resource, "albums").first
+                // A track without genres of its own takes its album's.
+                var genres = Self.genreNames(document.related(resource, "genres"))
+                if genres.isEmpty, let album { genres = Self.genreNames(document.related(album, "genres")) }
+                let albumAttributes = album?["attributes"] as? [String: Any] ?? [:]
+                found[id] = TrackDetails(
+                    id: id,
+                    status: genres.isEmpty ? .noGenres : .complete,
+                    genres: genres,
+                    toneTags: attributes["toneTags"] as? [String] ?? [],
+                    bpm: Self.number(attributes["bpm"]),
+                    key: attributes["key"] as? String,
+                    keyScale: attributes["keyScale"] as? String,
+                    popularity: Self.number(attributes["popularity"]),
+                    album: (album?["id"] as? String).map {
+                        TrackDetails.AlbumPart(id: $0, releaseDate: albumAttributes["releaseDate"] as? String)
+                    }
+                )
+            }
+            return ids.map { found[$0] ?? TrackDetails(id: $0, status: .notFound) }
         }
-        return ids.map { found[$0] ?? TrackDetails(id: $0, status: .notFound) }
     }
 
-    private static func genreNames(_ resources: [[String: Any]]) -> [String] {
+    nonisolated private static func genreNames(_ resources: [[String: Any]]) -> [String] {
         resources.compactMap { ($0["attributes"] as? [String: Any])?["genreName"] as? String }
     }
 
     /// A JSON number, but not a JSON true or false, which also arrive as NSNumber.
-    private static func number(_ value: Any?) -> Double? {
+    nonisolated private static func number(_ value: Any?) -> Double? {
         guard let value = value as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID() else { return nil }
         return value.doubleValue
     }
 
     func album(id: String) async throws -> Album {
-        let document = try await get("albums/\(id)", [("include", "artists,coverArt")])
-        guard let resource = document.primary.first, let album = document.album(resource) else {
-            throw TidalError.unexpected("Unexpected album response.")
+        try await get("albums/\(id)", [("include", "artists,coverArt")]) { document in
+            guard let resource = document.primary.first, let album = document.album(resource) else {
+                throw TidalError.unexpected("Unexpected album response.")
+            }
+            return album
         }
-        return album
     }
 
     /// Albums that Tidal finds similar, for "You may also like".
     func similarAlbums(id: String) async throws -> [Album] {
-        let document = try await get("albums/\(id)", [
+        try await get("albums/\(id)", [
             ("include", "similarAlbums,similarAlbums.coverArt,similarAlbums.artists"),
-        ])
-        guard let root = document.primary.first else { return [] }
-        return document.related(root, "similarAlbums").compactMap { document.album($0) }
+        ]) { document in
+            guard let root = document.primary.first else { return [] }
+            return document.related(root, "similarAlbums").compactMap { document.album($0) }
+        }
     }
 
     func albumTracks(album: AlbumRef, cursor: String?) async throws -> Page<Track> {
-        let document = try await get("albums/\(album.id)/relationships/items", [
+        try await get("albums/\(album.id)/relationships/items", [
             ("include", "items,items.artists"),
-        ], cursor: cursor)
-        let tracks = document.primaryResources(ofType: "tracks").compactMap {
-            document.track($0.resource, meta: $0.meta, album: album)
+        ], cursor: cursor) { document in
+            let tracks = document.primaryResources(ofType: "tracks").compactMap {
+                document.track($0.resource, meta: $0.meta, album: album)
+            }
+            return Page(items: tracks, nextCursor: document.nextCursor)
         }
-        return Page(items: tracks, nextCursor: document.nextCursor)
     }
 
     func artist(id: String) async throws -> Artist {
-        let document = try await get("artists/\(id)", [("include", "profileArt")])
-        guard let resource = document.primary.first, let artist = document.artist(resource) else {
-            throw TidalError.unexpected("Unexpected artist response.")
+        try await get("artists/\(id)", [("include", "profileArt")]) { document in
+            guard let resource = document.primary.first, let artist = document.artist(resource) else {
+                throw TidalError.unexpected("Unexpected artist response.")
+            }
+            return artist
         }
-        return artist
     }
 
     /// The biography and similar artists, in one request.
     func artistExtras(id: String) async throws -> ArtistExtras {
-        let document = try await get("artists/\(id)", [
+        try await get("artists/\(id)", [
             ("include", "biography,similarArtists,similarArtists.profileArt"),
-        ])
-        guard let root = document.primary.first else { return ArtistExtras() }
-        let text = (document.related(root, "biography").first?["attributes"] as? [String: Any])?["text"] as? String
-        return ArtistExtras(
-            biography: text.map(Self.plainBiography).flatMap { $0.isEmpty ? nil : $0 },
-            similarArtists: document.related(root, "similarArtists").compactMap { document.artist($0) }
-        )
+        ]) { document in
+            guard let root = document.primary.first else { return ArtistExtras() }
+            let text = (document.related(root, "biography").first?["attributes"] as? [String: Any])?["text"] as? String
+            return ArtistExtras(
+                biography: text.map(Self.plainBiography).flatMap { $0.isEmpty ? nil : $0 },
+                similarArtists: document.related(root, "similarArtists").compactMap { document.artist($0) }
+            )
+        }
     }
 
     /// Tidal's biographies have <br/> line breaks and [wimpLink] tags around
@@ -278,18 +296,22 @@ final class TidalCatalog {
         var credits: [Credit] = []
         var cursor: String?
         for _ in 0..<50 {
-            let document = try await get("tracks/\(trackID)/relationships/credits", [
+            let page: Page<Credit> = try await get("tracks/\(trackID)/relationships/credits", [
                 ("include", "credits,credits.artist"),
-            ], cursor: cursor)
-            for (resource, _) in document.primaryResources(ofType: "credits") {
-                guard let id = resource["id"] as? String,
-                      let attributes = resource["attributes"] as? [String: Any],
-                      let name = attributes["name"] as? String
-                else { continue }
-                let artist = document.related(resource, "artist").first.flatMap { document.artist($0)?.ref }
-                credits.append(Credit(id: id, name: name, role: attributes["role"] as? String ?? "Other", artist: artist))
+            ], cursor: cursor) { document in
+                let credits = document.primaryResources(ofType: "credits").compactMap { entry -> Credit? in
+                    let resource = entry.resource
+                    guard let id = resource["id"] as? String,
+                          let attributes = resource["attributes"] as? [String: Any],
+                          let name = attributes["name"] as? String
+                    else { return nil }
+                    let artist = document.related(resource, "artist").first.flatMap { document.artist($0)?.ref }
+                    return Credit(id: id, name: name, role: attributes["role"] as? String ?? "Other", artist: artist)
+                }
+                return Page(items: credits, nextCursor: document.nextCursor)
             }
-            guard let next = document.nextCursor else { break }
+            credits += page.items
+            guard let next = page.nextCursor else { break }
             cursor = next
         }
         return credits
@@ -297,41 +319,45 @@ final class TidalCatalog {
 
     /// The artist's tracks, most popular first. FINGERPRINT folds duplicate releases into one.
     func artistTopTracks(id: String, cursor: String?) async throws -> Page<Track> {
-        let document = try await get("artists/\(id)/relationships/tracks", [
+        try await get("artists/\(id)/relationships/tracks", [
             ("collapseBy", "FINGERPRINT"),
             ("include", "tracks,tracks.artists,tracks.albums.coverArt"),
-        ], cursor: cursor)
-        let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
-        return Page(items: tracks, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
+            return Page(items: tracks, nextCursor: document.nextCursor)
+        }
     }
 
     func artistAlbums(id: String, cursor: String?) async throws -> Page<Album> {
-        let document = try await get("artists/\(id)/relationships/albums", [
+        try await get("artists/\(id)/relationships/albums", [
             ("include", "albums,albums.coverArt,albums.artists"),
-        ], cursor: cursor)
-        let albums = document.primaryResources(ofType: "albums").compactMap { document.album($0.resource) }
-        return Page(items: albums, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let albums = document.primaryResources(ofType: "albums").compactMap { document.album($0.resource) }
+            return Page(items: albums, nextCursor: document.nextCursor)
+        }
     }
 
     func playlist(id: String) async throws -> Playlist {
-        let document = try await get("playlists/\(id)", [("include", "coverArt")])
-        guard let resource = document.primary.first, let playlist = document.playlist(resource) else {
-            throw TidalError.unexpected("Unexpected playlist response.")
+        try await get("playlists/\(id)", [("include", "coverArt")]) { document in
+            guard let resource = document.primary.first, let playlist = document.playlist(resource) else {
+                throw TidalError.unexpected("Unexpected playlist response.")
+            }
+            return playlist
         }
-        return playlist
     }
 
     /// The radio mix that Tidal makes from a track or an artist. A mix is a
     /// playlist that Tidal fills, so it opens on the playlist page.
     func radio(for kind: RadioSource, id: String) async throws -> Playlist {
-        let document = try await get("\(kind.rawValue)/\(id)", [("include", "radio,radio.coverArt")])
-        guard let root = document.primary.first,
-              let resource = document.related(root, "radio").first,
-              let playlist = document.playlist(resource)
-        else {
-            throw TidalError.unexpected("Tidal has no radio for this \(kind == .track ? "track" : "artist").")
+        try await get("\(kind.rawValue)/\(id)", [("include", "radio,radio.coverArt")]) { document in
+            guard let root = document.primary.first,
+                  let resource = document.related(root, "radio").first,
+                  let playlist = document.playlist(resource)
+            else {
+                throw TidalError.unexpected("Tidal has no radio for this \(kind == .track ? "track" : "artist").")
+            }
+            return playlist
         }
-        return playlist
     }
 
     enum RadioSource: String {
@@ -341,22 +367,24 @@ final class TidalCatalog {
 
     /// Playlist tracks. Videos in the playlist are skipped.
     func playlistTracks(id: String, cursor: String?) async throws -> Page<Track> {
-        let document = try await get("playlists/\(id)/relationships/items", [
+        try await get("playlists/\(id)/relationships/items", [
             ("include", Include.trackDetails),
-        ], cursor: cursor)
-        let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
-        return Page(items: tracks, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let tracks = document.primaryResources(ofType: "tracks").compactMap { document.track($0.resource) }
+            return Page(items: tracks, nextCursor: document.nextCursor)
+        }
     }
 
     /// The same tracks, each with Tidal's id for its place in the playlist.
     func listedTracks(playlistID id: String, cursor: String?) async throws -> Page<ListedTrack> {
-        let document = try await get("playlists/\(id)/relationships/items", [
+        try await get("playlists/\(id)/relationships/items", [
             ("include", Include.trackDetails),
-        ], cursor: cursor)
-        let tracks: [ListedTrack] = document.primaryResources(ofType: "tracks").compactMap { entry in
-            document.track(entry.resource).map { ListedTrack(track: $0, itemID: entry.meta?["itemId"] as? String) }
+        ], cursor: cursor) { document in
+            let tracks: [ListedTrack] = document.primaryResources(ofType: "tracks").compactMap { entry in
+                document.track(entry.resource).map { ListedTrack(track: $0, itemID: entry.meta?["itemId"] as? String) }
+            }
+            return Page(items: tracks, nextCursor: document.nextCursor)
         }
-        return Page(items: tracks, nextCursor: document.nextCursor)
     }
 
     // MARK: - Account
@@ -364,20 +392,23 @@ final class TidalCatalog {
     /// The profile from v2 users/me and the subscription from v1. When only
     /// the subscription fails, the account comes back without it.
     func account() async throws -> TidalAccount {
-        let document = try await get("users/me", [])
-        let attributes = document.primary.first?["attributes"] as? [String: Any] ?? [:]
-        func text(_ key: String) -> String? {
-            (attributes[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        // Side by side: neither needs the other's answer.
+        async let plan = try? subscription()
+        var account = try await get("users/me", []) { document -> TidalAccount in
+            let attributes = document.primary.first?["attributes"] as? [String: Any] ?? [:]
+            func text(_ key: String) -> String? {
+                (attributes[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            }
+            return TidalAccount(
+                username: text("username"),
+                firstName: text("firstName"),
+                lastName: text("lastName"),
+                email: text("email"),
+                emailVerified: attributes["emailVerified"] as? Bool,
+                country: text("country")
+            )
         }
-        var account = TidalAccount(
-            username: text("username"),
-            firstName: text("firstName"),
-            lastName: text("lastName"),
-            email: text("email"),
-            emailVerified: attributes["emailVerified"] as? Bool,
-            country: text("country")
-        )
-        account.subscription = try? await subscription()
+        account.subscription = await plan
         return account
     }
 
@@ -415,36 +446,38 @@ final class TidalCatalog {
 
     /// The sections of one of Tidal's home pages, each with its first items.
     func browse(_ page: BrowsePage) async throws -> [BrowseModule] {
-        let document = try await get("dynamicPages", Self.pageClient + [
+        try await get("dynamicPages", Self.pageClient + [
             ("filter[pageType]", page.rawValue),
             ("filter[subject]", "users:me"),
             ("include", "modules,modules.items,modules.items.coverArt,modules.items.artists,modules.items.albums.coverArt,modules.items.profileArt"),
-        ])
-        guard let root = document.primary.first else { return [] }
-        return document.related(root, "modules").compactMap { module -> BrowseModule? in
-            guard let id = module["id"] as? String else { return nil }
-            let attributes = module["attributes"] as? [String: Any] ?? [:]
-            let items = document.related(module, "items").compactMap { document.browseItem($0) }
-            guard !items.isEmpty else { return nil }
-            let links = ((module["relationships"] as? [String: Any])?["items"] as? [String: Any])?["links"] as? [String: Any]
-            let next = (links?["meta"] as? [String: Any])?["nextCursor"] as? String
-            return BrowseModule(
-                id: id,
-                title: (attributes["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Picked for you",
-                layout: attributes["previewLayout"] as? String ?? "GRID",
-                items: items,
-                nextCursor: next
-            )
+        ]) { document in
+            guard let root = document.primary.first else { return [] }
+            return document.related(root, "modules").compactMap { module -> BrowseModule? in
+                guard let id = module["id"] as? String else { return nil }
+                let attributes = module["attributes"] as? [String: Any] ?? [:]
+                let items = document.related(module, "items").compactMap { document.browseItem($0) }
+                guard !items.isEmpty else { return nil }
+                let links = ((module["relationships"] as? [String: Any])?["items"] as? [String: Any])?["links"] as? [String: Any]
+                let next = (links?["meta"] as? [String: Any])?["nextCursor"] as? String
+                return BrowseModule(
+                    id: id,
+                    title: (attributes["title"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Picked for you",
+                    layout: attributes["previewLayout"] as? String ?? "GRID",
+                    items: items,
+                    nextCursor: next
+                )
+            }
         }
     }
 
     /// More items of a Browse section, for its own page.
     func browseItems(module id: String, cursor: String?) async throws -> Page<BrowseItem> {
-        let document = try await get("dynamicModules/\(id)/relationships/items", Self.pageClient + [
+        try await get("dynamicModules/\(id)/relationships/items", Self.pageClient + [
             ("include", "items,items.coverArt,items.artists,items.albums.coverArt,items.profileArt"),
-        ], cursor: cursor)
-        let items = document.primary.compactMap { document.resolve($0).flatMap(document.browseItem) }
-        return Page(items: items, nextCursor: document.nextCursor)
+        ], cursor: cursor) { document in
+            let items = document.primary.compactMap { document.resolve($0).flatMap(document.browseItem) }
+            return Page(items: items, nextCursor: document.nextCursor)
+        }
     }
 
     // MARK: - Collection
@@ -454,11 +487,9 @@ final class TidalCatalog {
         var ids = Set<String>()
         var cursor: String?
         for _ in 0..<1000 {
-            let document = try await get("\(collection)/me/relationships/items", [], cursor: cursor)
-            for resource in document.primary {
-                if let id = resource["id"] as? String { ids.insert(id) }
-            }
-            guard let next = document.nextCursor else { break }
+            let page = try await get("\(collection)/me/relationships/items", [], cursor: cursor, read: Self.ids(of:))
+            ids.formUnion(page.items)
+            guard let next = page.nextCursor else { break }
             cursor = next
         }
         return ids
@@ -530,9 +561,11 @@ final class TidalCatalog {
         var playlists: [Playlist] = []
         var cursor: String?
         for _ in 0..<100 {
-            let document = try await get("playlists", [("filter[owners.id]", "me"), ("include", "coverArt")], cursor: cursor)
-            playlists += document.primary.compactMap { document.playlist($0) }
-            guard let next = document.nextCursor else { break }
+            let page: Page<Playlist> = try await get("playlists", [("filter[owners.id]", "me"), ("include", "coverArt")], cursor: cursor) { document in
+                Page(items: document.primary.compactMap { document.playlist($0) }, nextCursor: document.nextCursor)
+            }
+            playlists += page.items
+            guard let next = page.nextCursor else { break }
             cursor = next
         }
         return playlists
@@ -590,14 +623,15 @@ final class TidalCatalog {
 
     /// Playlist tracks with the item ids that removing and moving need.
     func playlistItems(id: String, cursor: String?) async throws -> Page<PlaylistItem> {
-        let document = try await get("playlists/\(id)/relationships/items", [
+        try await get("playlists/\(id)/relationships/items", [
             ("include", Include.trackDetails),
-        ], cursor: cursor)
-        let items: [PlaylistItem] = document.primaryResources(ofType: "tracks").compactMap { entry in
-            guard let itemID = entry.meta?["itemId"] as? String, let track = document.track(entry.resource) else { return nil }
-            return PlaylistItem(itemID: itemID, track: track)
+        ], cursor: cursor) { document in
+            let items: [PlaylistItem] = document.primaryResources(ofType: "tracks").compactMap { entry in
+                guard let itemID = entry.meta?["itemId"] as? String, let track = document.track(entry.resource) else { return nil }
+                return PlaylistItem(itemID: itemID, track: track)
+            }
+            return Page(items: items, nextCursor: document.nextCursor)
         }
-        return Page(items: items, nextCursor: document.nextCursor)
     }
 
     func removeItems(_ items: [PlaylistItem], fromPlaylist id: String) async throws {
@@ -625,13 +659,14 @@ final class TidalCatalog {
 
     /// The track's lyrics, or nil when Tidal has none.
     func lyrics(trackID: String) async throws -> Lyrics? {
-        let document = try await get("tracks/\(trackID)", [("include", "lyrics")])
-        guard let track = document.primary.first,
-              let lyrics = document.related(track, "lyrics").first,
-              let attributes = lyrics["attributes"] as? [String: Any]
-        else { return nil }
-        let provider = (attributes["provider"] as? [String: Any])?["name"] as? String
-        return Lyrics(lrc: attributes["lrcText"] as? String, text: attributes["text"] as? String, provider: provider)
+        try await get("tracks/\(trackID)", [("include", "lyrics")]) { document -> Lyrics? in
+            guard let track = document.primary.first,
+                  let lyrics = document.related(track, "lyrics").first,
+                  let attributes = lyrics["attributes"] as? [String: Any]
+            else { return nil }
+            let provider = (attributes["provider"] as? [String: Any])?["name"] as? String
+            return Lyrics(lrc: attributes["lrcText"] as? String, text: attributes["text"] as? String, provider: provider)
+        }
     }
 
     // MARK: - Requests
@@ -641,35 +676,37 @@ final class TidalCatalog {
     /// The mp4 of an album's video cover, square, about 1080 pixels wide.
     /// Nil when the album has a still cover only.
     func albumVideoCover(albumID: String) async throws -> URL? {
-        let document = try await get("albums/\(albumID)", [("include", "coverArt")])
-        guard let album = document.primary.first.flatMap(document.resolve) else { return nil }
-        return document.videoArtwork(of: album, "coverArt")?.url(width: 1080)
+        try await get("albums/\(albumID)", [("include", "coverArt")]) { document -> URL? in
+            guard let album = document.primary.first.flatMap(document.resolve) else { return nil }
+            return document.videoArtwork(of: album, "coverArt")?.url(width: 1080)
+        }
     }
 
     /// The official music video of a track, found by searching for its
     /// artist and title. Audio-only and live versions are left out.
     func musicVideo(for track: Track) async throws -> MusicVideo? {
         let artist = track.artists.first?.name ?? ""
-        let document = try await get("searchResults", [
+        return try await get("searchResults", [
             ("filter[query]", "\(artist) \(track.title)"),
             ("include", "videos,videos.artists"),
-        ])
-        guard let result = document.primary.first.flatMap(document.resolve) else { return nil }
-        let wantedTitle = MusicVideo.normalized(track.title)
-        let artistIDs = Set(track.artists.map(\.id))
-        for video in document.related(result, "videos") {
-            guard let id = video["id"] as? String,
-                  let attributes = video["attributes"] as? JSONAPIDocument.Object,
-                  let title = attributes["title"] as? String
-            else { continue }
-            let version = (attributes["version"] as? String)?.lowercased() ?? ""
-            if ["audio", "visualizer", "visualiser", "live", "lyric"].contains(where: version.contains) { continue }
-            guard MusicVideo.normalized(title) == wantedTitle else { continue }
-            let videoArtists = Set(document.artistRefs(of: video).map(\.id))
-            guard !videoArtists.isDisjoint(with: artistIDs) else { continue }
-            return MusicVideo(id: id, title: title, duration: TidalAPI.parseISODuration(attributes["duration"] as? String))
+        ]) { document -> MusicVideo? in
+            guard let result = document.primary.first.flatMap(document.resolve) else { return nil }
+            let wantedTitle = MusicVideo.normalized(track.title)
+            let artistIDs = Set(track.artists.map(\.id))
+            for video in document.related(result, "videos") {
+                guard let id = video["id"] as? String,
+                      let attributes = video["attributes"] as? JSONAPIDocument.Object,
+                      let title = attributes["title"] as? String
+                else { continue }
+                let version = (attributes["version"] as? String)?.lowercased() ?? ""
+                if ["audio", "visualizer", "visualiser", "live", "lyric"].contains(where: version.contains) { continue }
+                guard MusicVideo.normalized(title) == wantedTitle else { continue }
+                let videoArtists = Set(document.artistRefs(of: video).map(\.id))
+                guard !videoArtists.isDisjoint(with: artistIDs) else { continue }
+                return MusicVideo(id: id, title: title, duration: TidalAPI.parseISODuration(attributes["duration"] as? String))
+            }
+            return nil
         }
-        return nil
     }
 
     /// The HLS playlist of a music video. Its variants list MPEG-TS segments.
@@ -686,23 +723,34 @@ final class TidalCatalog {
         return url
     }
 
-    private func get(_ path: String, _ query: [(String, String)], cursor: String? = nil) async throws -> JSONAPIDocument {
+    /// The ids of a page's resources, whatever their kind.
+    nonisolated private static func ids(of document: JSONAPIDocument) -> Page<String> {
+        Page(items: document.primary.compactMap { $0["id"] as? String }, nextCursor: document.nextCursor)
+    }
+
+    /// GETs a path and makes something of the answer with `read`, which runs
+    /// off the main thread: a page of tracks takes a few milliseconds to go
+    /// through. It must capture plain values only.
+    private func get<T>(
+        _ path: String, _ query: [(String, String)], cursor: String? = nil,
+        read: @escaping @Sendable (JSONAPIDocument) throws -> T
+    ) async throws -> T {
         let token = try await auth.validAccessToken()
         guard let session = auth.session else { throw TidalError.notLoggedIn }
         var fullQuery = [("countryCode", session.countryCode)] + query
         if let cursor { fullQuery.append(("page[cursor]", cursor)) }
-        let answer: [String: Any]
+        let answer: T
         do {
-            answer = try await TidalAPI.get(path, token: token, query: fullQuery)
+            answer = try await TidalAPI.get(path, token: token, query: fullQuery, read: read)
         } catch TidalError.http(401, _) {
             // Tidal refused the token before it expired: once more with a new one.
             auth.invalidate(token: token)
             let fresh = try await auth.validAccessToken()
             try check(session.userId)
-            answer = try await TidalAPI.get(path, token: fresh, query: fullQuery)
+            answer = try await TidalAPI.get(path, token: fresh, query: fullQuery, read: read)
         }
         try check(session.userId)
-        return JSONAPIDocument(answer)
+        return answer
     }
 
     /// Throws when the account that asked has logged out meanwhile. Its

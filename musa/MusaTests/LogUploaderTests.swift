@@ -60,4 +60,20 @@ final class LogUploaderTests: XCTestCase {
         XCTAssertNotEqual(batch.name, "applog-x")
         XCTAssertEqual(batch.entries.map(\.id), [1, 2, 3])
     }
+
+    /// The server unpacks it, and gets the text that Copy gives on the Logs page.
+    func testAPackedBatchHoldsTheTextOfItsEntries() async throws {
+        let all = entries(1...40)
+        let packed = try await Task.detached {
+            try LogUploader.pack(all, phone: "Musa 1.0 (1), iPhone, iOS 26.0", batchStart: 1, batchName: "applog-x", sentThrough: 10)
+        }.value
+        let batch = try XCTUnwrap(packed)
+        XCTAssertEqual(batch.name, "applog-x")
+        XCTAssertEqual(batch.start, 1)
+        XCTAssertEqual(batch.lastID, 40)
+        XCTAssertEqual(batch.count, 40)
+        let text = String(decoding: try (batch.body as NSData).decompressed(using: .zlib) as Data, as: UTF8.self)
+        XCTAssertEqual(text, "Musa 1.0 (1), iPhone, iOS 26.0, 40 entries\n" + all.map(\.line).joined(separator: "\n"))
+        XCTAssertNil(try LogUploader.pack(all, phone: "", batchStart: 1, batchName: "applog-x", sentThrough: 40))
+    }
 }

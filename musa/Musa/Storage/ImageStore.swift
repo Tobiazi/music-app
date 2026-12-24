@@ -91,7 +91,12 @@ final class ImageStore {
     /// Saves a cover next to the downloads, for offline use.
     nonisolated static func save(_ url: URL) async {
         let file = localFile(for: url)
-        guard !FileManager.default.fileExists(atPath: file.path) else { return }
+        guard !FileManager.default.fileExists(atPath: file.path) else {
+            // Dated now, so a sweep of unused covers that was asked for before
+            // this download leaves it. See DownloadStore.sweepCovers.
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+            return
+        }
         let request = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 30)
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               ((response as? HTTPURLResponse)?.statusCode ?? 200) < 300
@@ -99,9 +104,17 @@ final class ImageStore {
         try? data.write(to: file, options: .atomic)
     }
 
-    nonisolated static func removeSavedCovers() {
-        try? FileManager.default.removeItem(at: coversFolder)
+    /// The start of the names that `takeAwaySavedCovers` gives.
+    nonisolated static let removedCoversPrefix = "covers-removed-"
+
+    /// Moves the saved covers out of the way in one step, and gives the name of
+    /// the folder they're in now, for deleting it in the background.
+    nonisolated static func takeAwaySavedCovers() -> String? {
+        let name = removedCoversPrefix + UUID().uuidString
+        let moved = (try? FileManager.default.moveItem(at: coversFolder, to: DownloadStore.folder.appending(path: name))) != nil
+        if !moved { try? FileManager.default.removeItem(at: coversFolder) }
         try? FileManager.default.createDirectory(at: coversFolder, withIntermediateDirectories: true)
+        return moved ? name : nil
     }
 }
 

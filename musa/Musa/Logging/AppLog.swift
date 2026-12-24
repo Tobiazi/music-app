@@ -38,12 +38,7 @@ enum AppLog {
         }
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var stored: [Entry] = loadFile()
-    nonisolated(unsafe) private static var nextID = (stored.last?.id ?? 0) + 1
-    nonisolated(unsafe) private static var written = 0
-    private static let queue = DispatchQueue(label: "io.github.tobiazi.musa.app-log")
-    private static let keep = 2000
+    private static let file = LogFile(url: fileURL)
 
     static let fileURL: URL = {
         let folder = URL.applicationSupportDirectory.appending(path: "Musa", directoryHint: .isDirectory)
@@ -51,81 +46,182 @@ enum AppLog {
         return folder.appending(path: "log.jsonl")
     }()
 
-    static func note(_ category: Category, _ text: String) { add(category, text, isError: false) }
+    static func note(_ category: Category, _ text: String) { file.add(category, text, isError: false) }
 
-    static func error(_ category: Category, _ text: String) { add(category, text, isError: true) }
-
-    private static func add(_ category: Category, _ text: String, isError: Bool) {
-        lock.lock()
-        let entry = Entry(id: nextID, date: Date(), category: category, text: text, isError: isError)
-        nextID += 1
-        stored.append(entry)
-        if stored.count > keep + 500 { stored.removeFirst(stored.count - keep) }
-        written += 1
-        let rewrite = written > keep
-        if rewrite { written = 0 }
-        let snapshot = rewrite ? stored : []
-        // Queued while still locked, so writes reach the file in the order
-        // the entries were added.
-        defer { lock.unlock() }
-        queue.async {
-            if rewrite {
-                // Now and then the file starts over with only what's kept.
-                let lines = snapshot.compactMap { try? JSONEncoder().encode($0) }
-                var data = Data()
-                for line in lines { data.append(line); data.append(0x0A) }
-                try? data.write(to: fileURL, options: .atomic)
-            } else if var line = try? JSONEncoder().encode(entry) {
-                line.append(0x0A)
-                if let handle = try? FileHandle(forWritingTo: fileURL) {
-                    _ = try? handle.seekToEnd()
-                    try? handle.write(contentsOf: line)
-                    try? handle.close()
-                } else {
-                    try? line.write(to: fileURL)
-                }
-            }
-        }
-    }
+    static func error(_ category: Category, _ text: String) { file.add(category, text, isError: true) }
 
     /// Oldest first.
-    static var entries: [Entry] {
-        lock.lock()
-        defer { lock.unlock() }
-        return stored
-    }
+    static var entries: [Entry] { file.entries }
 
-    static func clear() {
-        lock.lock()
-        defer { lock.unlock() }
-        stored.removeAll()
-        queue.async { try? FileManager.default.removeItem(at: fileURL) }
+    /// The id of the newest entry, without waiting for the entries of the
+    /// launches before this one.
+    static var lastID: Int { file.lastID }
+
+    static func clear() { file.clear() }
+
+    /// Musa's version, the phone's model and its iOS version.
+    @MainActor
+    static var phone: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = info?["CFBundleVersion"] as? String ?? "?"
+        let device = UIDevice.current
+        return "Musa \(version) (\(build)), \(device.model), iOS \(device.systemVersion)"
     }
 
     /// The entries as text to paste, oldest first, under a line about the
     /// phone and Musa's version.
     @MainActor
-    static func text(_ entries: [Entry]) -> String {
-        let info = Bundle.main.infoDictionary
-        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
-        let build = info?["CFBundleVersion"] as? String ?? "?"
-        let device = UIDevice.current
-        let header = "Musa \(version) (\(build)), \(device.model), iOS \(device.systemVersion), \(entries.count) entries"
-        return ([header] + entries.map(\.line)).joined(separator: "\n")
+    static func text(_ entries: [Entry]) -> String { text(entries, phone: phone) }
+
+    /// The same from any thread. A long log takes a while.
+    static func text(_ entries: [Entry], phone: String) -> String {
+        (["\(phone), \(entries.count) entries"] + entries.map(\.line)).joined(separator: "\n")
+    }
+}
+
+/// The app log's entries, in memory and in a file with one JSON object per
+/// line. The file of the launches before this one is read in the background,
+/// so the first line of a launch doesn't wait for it.
+final class LogFile: @unchecked Sendable {
+    typealias Entry = AppLog.Entry
+
+    private enum Reading { case notStarted, running, done }
+
+    private let url: URL
+    private let keep: Int
+    /// Reads and writes run here one after another, the read of the old
+    /// entries first.
+    private let queue = DispatchQueue(label: "io.github.tobiazi.musa.app-log")
+
+    /// Held for everything below.
+    private let lock = NSLock()
+    /// Without the old entries until they are read.
+    private var stored: [Entry] = []
+    private var nextID = 1
+    private var reading = Reading.notStarted
+    private var clearedWhileReading = false
+    private var written = 0
+
+    init(url: URL, keep: Int = 2000) {
+        self.url = url
+        self.keep = keep
     }
 
-    private static func loadFile() -> [Entry] {
-        guard let data = try? Data(contentsOf: fileURL) else { return [] }
-        let decoder = JSONDecoder()
+    func add(_ category: AppLog.Category, _ text: String, isError: Bool) {
+        lock.lock()
+        // Queued while still locked, so writes reach the file in the order
+        // the entries were added.
+        defer { lock.unlock() }
+        startReading()
+        let entry = Entry(id: nextID, date: Date(), category: category, text: text, isError: isError)
+        nextID += 1
+        stored.append(entry)
+        if stored.count > keep + 500 { stored.removeFirst(stored.count - keep) }
+        written += 1
+        // Now and then the file starts over with only what's kept. Not before
+        // the old entries are in, or they would be lost.
+        let rewrite = written > keep && reading == .done
+        if rewrite { written = 0 }
+        let snapshot = rewrite ? stored : []
+        queue.async { [self] in
+            if rewrite {
+                write(snapshot.compactMap { try? JSONEncoder().encode($0) })
+            } else if var line = try? JSONEncoder().encode(entry) {
+                line.append(0x0A)
+                append(line)
+            }
+        }
+    }
+
+    /// Oldest first. Waits for the old entries when they aren't read yet.
+    var entries: [Entry] {
+        let isDone = lock.withLock {
+            startReading()
+            return reading == .done
+        }
+        // Without the lock, which the read takes at its end.
+        if !isDone { queue.sync {} }
+        return lock.withLock { stored }
+    }
+
+    /// The newest entry's id, or 0 when there has never been one.
+    var lastID: Int {
+        lock.withLock {
+            startReading()
+            return nextID - 1
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            startReading()
+            // The entries on their way from the file are dropped as well.
+            clearedWhileReading = reading == .running
+            stored.removeAll()
+            queue.async { [self] in try? FileManager.default.removeItem(at: url) }
+        }
+    }
+
+    /// Finds the next id and starts reading the old entries, once. Called with
+    /// the lock held.
+    private func startReading() {
+        guard reading == .notStarted else { return }
+        reading = .running
+        nextID = (lastIDInFile() ?? 0) + 1
+        queue.async { [self] in
+            let old = readFile()
+            lock.withLock {
+                if !clearedWhileReading { stored = Array((old + stored).suffix(keep + 500)) }
+                reading = .done
+            }
+        }
+    }
+
+    /// From the end of the file, which takes a moment however long it is. The
+    /// last line can be cut off, when Musa was stopped while it wrote.
+    private func lastIDInFile() -> Int? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let size = (try? handle.seekToEnd()) ?? 0
+        for length in [min(size, 64 * 1024), size] {
+            guard (try? handle.seek(toOffset: size - length)) != nil, let data = try? handle.readToEnd() else { return nil }
+            for line in data.split(separator: 0x0A).reversed() {
+                if let entry = try? JSONDecoder().decode(Entry.self, from: Data(line)) { return entry.id }
+            }
+        }
+        return nil
+    }
+
+    private func readFile() -> [Entry] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
         let lines = data.split(separator: 0x0A)
         // Only the kept lines are read. A file that grew over several
         // launches, each too short to start it over, is cut back now.
         let kept = lines.suffix(keep)
         if lines.count > keep {
-            var trimmed = Data()
-            for line in kept { trimmed.append(contentsOf: line); trimmed.append(0x0A) }
-            try? trimmed.write(to: fileURL, options: .atomic)
+            write(kept)
+        } else if let last = data.last, last != 0x0A {
+            // Cut off. The next entry gets a line of its own.
+            append(Data([0x0A]))
         }
+        let decoder = JSONDecoder()
         return kept.compactMap { try? decoder.decode(Entry.self, from: Data($0)) }
+    }
+
+    private func write(_ lines: some Sequence<Data>) {
+        var data = Data()
+        for line in lines { data.append(line); data.append(0x0A) }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private func append(_ data: Data) {
+        if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 }

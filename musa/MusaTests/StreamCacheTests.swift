@@ -88,4 +88,64 @@ final class StreamCacheTests: XCTestCase {
         let a = try await stream("a")
         XCTAssertEqual(a, "a5")
     }
+
+    func testAStreamTooOldForThisPlayIsFetchedAgain() async throws {
+        _ = try await stream("a")
+        now += 30
+        let old = now
+        let fetch: @MainActor () async throws -> Stream = { [self] in
+            fetches += 1
+            return Stream(name: "new", madeAt: now)
+        }
+        let kept = try await cache.stream(for: "a", fits: { $0.madeAt < old }, fetch: fetch)
+        XCTAssertEqual(kept.name, "a1")
+        let new = try await cache.stream(for: "a", fits: { $0.madeAt >= old }, fetch: fetch)
+        XCTAssertEqual(new.name, "new")
+        // The new one took its place.
+        let next = try await stream("a")
+        XCTAssertEqual(next, "new")
+    }
+
+    /// As with a preview, which is never kept.
+    func testAnAnswerThatIsNotFreshIsNotKept() async throws {
+        let cache = StreamCache<String, Stream>(limit: 3) { $0.name != "preview" }
+        for _ in 0..<2 {
+            let got = try await cache.stream(for: "a") { [self] in
+                fetches += 1
+                return Stream(name: "preview", madeAt: now)
+            }
+            XCTAssertEqual(got.name, "preview")
+        }
+        XCTAssertEqual(fetches, 2)
+    }
+
+    // MARK: - Which streams the player uses again
+
+    private func info(age: Double = 0, presentation: String = "FULL", url: String = "https://x.invalid/a.m3u8") throws -> StreamInfo {
+        StreamInfo(
+            trackID: "1", url: try XCTUnwrap(URL(string: url)), requestedQuality: .lossless, formats: ["FLAC"],
+            presentation: presentation, previewReason: nil, hasDRM: false, fetchedAt: Date(timeIntervalSinceNow: -age)
+        )
+    }
+
+    func testPreviewsAndFilesAreNotUsedAgain() throws {
+        XCTAssertTrue(try info().canPlayAgain)
+        XCTAssertFalse(try info(presentation: "PREVIEW").canPlayAgain)
+        XCTAssertFalse(try info(presentation: "unknown").canPlayAgain)
+        XCTAssertFalse(try info(url: "file:///1.mp4").canPlayAgain)
+    }
+
+    func testALongTrackNeedsAYoungStream() throws {
+        XCTAssertTrue(try info(age: 39 * 60).lasts(4 * 60))
+        XCTAssertFalse(try info(age: 39 * 60).lasts(25 * 60))
+        XCTAssertTrue(try info(age: 60).lasts(25 * 60))
+        XCTAssertFalse(try info().lasts(80 * 60))
+    }
+
+    func testAnotherLoginHasStreamsOfItsOwn() {
+        let one = StreamKey(userID: 1, trackID: "5", quality: .lossless, network: .wifi)
+        let two = StreamKey(userID: 2, trackID: "5", quality: .lossless, network: .wifi)
+        XCTAssertNotEqual(one, two)
+        XCTAssertNotEqual(one, StreamKey(userID: nil, trackID: "5", quality: .lossless, network: .wifi))
+    }
 }

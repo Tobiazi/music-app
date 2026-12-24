@@ -17,7 +17,9 @@ enum StatsError: LocalizedError {
 }
 
 /// How Musa reaches musa-stats: the home address first, then the Tailscale
-/// address. The address that answered last is tried first next time.
+/// address. The address that answered last is tried first next time. While
+/// that isn't known, and after a change of network, both are asked for a sign
+/// of life first, so a request doesn't wait for one that is out of reach.
 @MainActor
 @Observable
 final class StatsConnection {
@@ -50,13 +52,18 @@ final class StatsConnection {
 
     private(set) var activeBase: URL?
 
+    /// Sends the requests. Tests answer them themselves.
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+    @ObservationIgnored private let transport: Transport
+
     private enum Keys {
         static let home = "stats.homeAddress"
         static let remote = "stats.remoteAddress"
         static let token = "stats-token"
     }
 
-    init() {
+    init(transport: @escaping Transport = { try await URLSession.uncached.data(for: $0) }) {
+        self.transport = transport
         let defaults = UserDefaults.standard
         homeAddress = TestMode.statsAddress ?? defaults.string(forKey: Keys.home) ?? ""
         remoteAddress = TestMode.isOn ? "" : defaults.string(forKey: Keys.remote) ?? ""
@@ -97,6 +104,99 @@ final class StatsConnection {
         return list
     }
 
+    // MARK: - Finding the address
+
+    /// Goes up with every change of the network path.
+    @ObservationIgnored private var networkVersion = 0
+    /// The version on which `activeBase` was found.
+    @ObservationIgnored private var probedVersion = -1
+
+    /// The search that is running, which requests at the same time share.
+    private struct Probe {
+        let bases: [URL]
+        let version: Int
+        let task: Task<Error?, Never>
+    }
+
+    @ObservationIgnored private var probe: Probe?
+
+    /// The next request looks again which address answers. Until then the
+    /// Stats page keeps the address it has.
+    func networkChanged() { networkVersion += 1 }
+
+    /// Finds the address to send to when it isn't known. Gives an error when
+    /// neither answered, and nil when one did or the usual order should be tried.
+    private func findAddress() async -> Error? {
+        let bases = candidates, version = networkVersion
+        guard bases.count > 1, activeBase == nil || probedVersion != version else { return nil }
+        if let probe, probe.bases == bases, probe.version == version { return await probe.task.value }
+        let task = Task { await race(bases, version: version) }
+        probe = Probe(bases: bases, version: version, task: task)
+        let error = await task.value
+        if probe?.task == task { probe = nil }
+        return error
+    }
+
+    private enum Answer {
+        case ok
+        /// The server is there, but something is wrong with it.
+        case refused
+        case failed(Error)
+    }
+
+    /// Asks every address for `/health` and takes the first that answers. Only
+    /// that small question goes to more than one address: it needs no token
+    /// and changes nothing on the server.
+    private func race(_ bases: [URL], version: Int) async -> Error? {
+        let (answers, report) = AsyncStream.makeStream(of: (index: Int, answer: Answer).self)
+        var winner: URL?
+        for (index, base) in bases.enumerated() {
+            Task {
+                // The first address gets a head start.
+                if index > 0 { try? await Task.sleep(for: .milliseconds(250)) }
+                guard winner == nil else { return }
+                let answer = await health(base)
+                // Not after another change of network, or of the addresses.
+                if case .ok = answer, version == networkVersion {
+                    if winner == nil, candidates == bases {
+                        winner = base
+                        activeBase = base
+                        probedVersion = version
+                    } else if let winner, index == 0, base == URL(string: homeAddress), activeBase == winner {
+                        // Home answered late, and it still goes first.
+                        activeBase = base
+                    }
+                }
+                report.yield((index: index, answer: answer))
+            }
+        }
+        var left = bases.count
+        var lastError: Error?
+        var isReachable = false
+        for await (index, answer) in answers {
+            left -= 1
+            switch answer {
+            case .ok: return nil
+            case .refused: isReachable = true
+            case let .failed(error): if index == bases.count - 1 { lastError = error }
+            }
+            if left == 0 { break }
+        }
+        return isReachable ? nil : lastError
+    }
+
+    private func health(_ base: URL) async -> Answer {
+        let request = URLRequest(url: base.appendingPathComponent("health"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        do {
+            let (_, response) = try await transport(request)
+            return (response as? HTTPURLResponse)?.statusCode == 200 ? .ok : .refused
+        } catch {
+            return .failed(error)
+        }
+    }
+
+    // MARK: - Requests
+
     /// Sends a request to the first address that answers. An HTTP error from a
     /// reachable server is final; only unreachable addresses fall through,
     /// and reads that the server allows from the other address only.
@@ -109,9 +209,11 @@ final class StatsConnection {
         headers: [String: String] = [:],
         timeout: TimeInterval? = nil
     ) async throws -> Data {
-        let bases = candidates
-        guard !bases.isEmpty else { throw StatsError.notConfigured }
+        guard !candidates.isEmpty else { throw StatsError.notConfigured }
         if method != "GET", token.isEmpty { throw StatsError.noToken }
+        if let error = await findAddress() { throw error }
+        // Only now, since the search puts the address that answered first.
+        let bases = candidates
         var lastError: Error = StatsError.notConfigured
         for base in bases {
             guard var components = URLComponents(url: base.appendingPathComponent(path), resolvingAgainstBaseURL: false) else { continue }
@@ -133,7 +235,7 @@ final class StatsConnection {
             let data: Data
             let response: URLResponse
             do {
-                (data, response) = try await URLSession.uncached.data(for: request)
+                (data, response) = try await transport(request)
             } catch {
                 lastError = error
                 continue

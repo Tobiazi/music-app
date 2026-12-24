@@ -267,12 +267,7 @@ private struct CollectionDownloadStatus: View {
 
     /// False after "Stop all", and for tracks Tidal won't send whole.
     private func isRunning(_ collection: DownloadedCollection) -> Bool {
-        collection.trackIDs.contains {
-            switch downloads.status(of: $0) {
-            case .queued, .downloading: true
-            default: false
-            }
-        }
+        downloads.isAnyActive(collection.trackIDs)
     }
 }
 

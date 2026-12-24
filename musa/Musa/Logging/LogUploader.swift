@@ -17,6 +17,9 @@ final class LogUploader {
     }
 
     private(set) var isSending = false
+    /// Set while the next batch is made. Not observed: mostly there's nothing
+    /// to send, and Settings would show that for a moment.
+    @ObservationIgnored private var isPreparing = false
     private(set) var lastResult: String?
     private(set) var lastSent: Date?
 
@@ -31,7 +34,7 @@ final class LogUploader {
 
     /// Entries in one file at most. Less than the log keeps, so a batch is
     /// whole each time it's sent again.
-    static let batchSize = 1500
+    nonisolated static let batchSize = 1500
 
     private enum Keys {
         static let on = "appLog.upload"
@@ -61,7 +64,7 @@ final class LogUploader {
     /// What the next send holds: the batch's name and entries, starting a
     /// new batch when the last one is full, from another day, or partly
     /// gone from the log. Nil when the server has everything.
-    static func nextBatch(
+    nonisolated static func nextBatch(
         _ entries: [AppLog.Entry], batchStart: Int, batchName: String, sentThrough: Int, size: Int = batchSize
     ) -> (start: Int, name: String, entries: [AppLog.Entry])? {
         guard let last = entries.last else { return nil }
@@ -84,7 +87,7 @@ final class LogUploader {
         return (start, name, Array(shown.prefix(size)))
     }
 
-    private static func name(for date: Date) -> String {
+    nonisolated private static func name(for date: Date) -> String {
         let format = DateFormatter()
         format.locale = Locale(identifier: "en_US_POSIX")
         format.dateFormat = "yyyy-MM-dd_HHmmss"
@@ -94,39 +97,67 @@ final class LogUploader {
     /// Sends what's new. Waits five minutes after a failure, such as away
     /// from home, unless `force` is set.
     func send(force: Bool = false) {
-        guard isOn, !isSending, !connection.token.isEmpty else { return }
+        guard isOn, !isSending, !isPreparing, !connection.token.isEmpty else { return }
         if !force, let failedAt, Date().timeIntervalSince(failedAt) < 300 { return }
-        guard let batch = Self.nextBatch(AppLog.entries, batchStart: batchStart, batchName: batchName, sentThrough: sentThrough),
-              let last = batch.entries.last
-        else { return }
-        let body = Data(AppLog.text(batch.entries).utf8)
-        isSending = true
+        // The server has everything, as mostly when Musa opens or closes.
+        guard AppLog.lastID != sentThrough else { return }
+        isPreparing = true
+        let phone = AppLog.phone
+        let (batchStart, batchName, sentThrough) = (batchStart, batchName, sentThrough)
         Task {
-            defer { isSending = false }
+            defer { isPreparing = false }
             do {
-                let packed = try (body as NSData).compressed(using: .zlib) as Data
+                // Off the main thread: a full batch takes a while to write and pack.
+                let work = Task.detached(priority: .utility) {
+                    try Self.pack(AppLog.entries, phone: phone, batchStart: batchStart, batchName: batchName, sentThrough: sentThrough)
+                }
+                guard let batch = try await work.value else { return }
+                isSending = true
+                defer { isSending = false }
                 _ = try await connection.data(
                     "api/debug/sessions/\(batch.name)",
                     method: "POST",
-                    body: packed,
+                    body: batch.body,
                     contentType: "application/octet-stream",
                     headers: ["X-Musa-Compression": "deflate"],
                     timeout: 60
                 )
-                batchStart = batch.start
-                batchName = batch.name
-                sentThrough = last.id
+                self.batchStart = batch.start
+                self.batchName = batch.name
+                self.sentThrough = batch.lastID
                 let defaults = UserDefaults.standard
-                defaults.set(batchStart, forKey: Keys.batchStart)
-                defaults.set(batchName, forKey: Keys.batchName)
-                defaults.set(sentThrough, forKey: Keys.sentThrough)
+                defaults.set(batch.start, forKey: Keys.batchStart)
+                defaults.set(batch.name, forKey: Keys.batchName)
+                defaults.set(batch.lastID, forKey: Keys.sentThrough)
                 failedAt = nil
                 lastSent = Date()
-                lastResult = "Sent \(batch.entries.count) entries as \(batch.name)."
+                lastResult = "Sent \(batch.count) entries as \(batch.name)."
             } catch {
                 failedAt = Date()
                 lastResult = "Not sent: \(error.localizedDescription)"
             }
         }
+    }
+
+    /// A batch as it's sent.
+    struct PackedBatch: Sendable {
+        let start: Int
+        let name: String
+        let lastID: Int
+        let count: Int
+        /// The entries as text, compressed.
+        let body: Data
+    }
+
+    /// The next batch, ready to send. Nil when the server has everything.
+    nonisolated static func pack(
+        _ entries: [AppLog.Entry], phone: String, batchStart: Int, batchName: String, sentThrough: Int
+    ) throws -> PackedBatch? {
+        guard let batch = nextBatch(entries, batchStart: batchStart, batchName: batchName, sentThrough: sentThrough),
+              let last = batch.entries.last
+        else { return nil }
+        let text = Data(AppLog.text(batch.entries, phone: phone).utf8)
+        let body = try (text as NSData).compressed(using: .zlib) as Data
+        return PackedBatch(start: batch.start, name: batch.name, lastID: last.id, count: batch.entries.count, body: body)
     }
 }
