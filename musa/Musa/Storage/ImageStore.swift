@@ -71,7 +71,10 @@ final class ImageStore {
     /// when their task is cancelled. Everything else starts its load at once.
     func image(for url: URL, inLine: Bool = false) async -> UIImage? {
         if let hit = memory.object(forKey: url as NSURL) { return hit }
-        if inLine { return await line.valueInLine(for: url) }
+        // A cover saved with a download is there at once, also when the network hangs.
+        if inLine, !FileManager.default.fileExists(atPath: Self.localFile(for: url).path) {
+            return await line.valueInLine(for: url)
+        }
         return await line.valueNow(for: url)
     }
 

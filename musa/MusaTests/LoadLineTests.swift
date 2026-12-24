@@ -28,8 +28,8 @@ final class LoadLineTests: XCTestCase {
         }
     }
 
-    private func makeLine(_ gate: Gate, limit: Int, loaded: @escaping @MainActor (Int, String) -> Void = { _, _ in }) -> LoadLine<Int, String> {
-        LoadLine(limit: limit, load: { await gate.load($0) }, loaded: loaded)
+    private func makeLine(_ gate: Gate, limit: Int, patience: Duration = .seconds(60), loaded: @escaping @MainActor (Int, String) -> Void = { _, _ in }) -> LoadLine<Int, String> {
+        LoadLine(limit: limit, patience: patience, load: { await gate.load($0) }, loaded: loaded)
     }
 
     private func settle(until condition: () async -> Bool) async throws {
@@ -105,6 +105,21 @@ final class LoadLineTests: XCTestCase {
         await gate.open()
         let first = await row.value, second = await waits.value, third = await player.value
         XCTAssertEqual([first, second, third], ["1", "2", "2"])
+        XCTAssertTrue(line.isIdle)
+    }
+
+    /// As on a network that answers nothing: covers that are on the phone
+    /// still load.
+    func testLoadsThatHangGiveUpTheirPlace() async throws {
+        let gate = Gate()
+        let line = makeLine(gate, limit: 2, patience: .milliseconds(50))
+        let rows = (0..<3).map { key in Task { await line.valueInLine(for: key) } }
+        try await settle { await gate.started.count == 3 }
+        await gate.open()
+        for (key, row) in rows.enumerated() {
+            let value = await row.value
+            XCTAssertEqual(value, "\(key)")
+        }
         XCTAssertTrue(line.isIdle)
     }
 

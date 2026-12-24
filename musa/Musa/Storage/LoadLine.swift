@@ -19,20 +19,26 @@ final class LoadLine<Key: Hashable & Sendable, Value: Sendable> {
     /// The keys that wait for a free place, the next one last.
     private var line: [Key] = []
     private var running: Set<Key> = []
+    /// Those that take longer than `patience`. They don't hold a place, so
+    /// requests that hang don't keep the rest from loading.
+    private var slow: Set<Key> = []
     private var lastID = 0
 
     /// How many loads may run before the next in line has to wait.
     private let limit: Int
+    private let patience: Duration
     private let load: @Sendable (Key) async -> Value?
     /// Called with each value before those who wait for it get it.
     private let loaded: @MainActor (Key, Value) -> Void
 
     init(
         limit: Int,
+        patience: Duration = .seconds(1),
         load: @escaping @Sendable (Key) async -> Value?,
         loaded: @escaping @MainActor (Key, Value) -> Void
     ) {
         self.limit = limit
+        self.patience = patience
         self.load = load
         self.loaded = loaded
     }
@@ -85,7 +91,7 @@ final class LoadLine<Key: Hashable & Sendable, Value: Sendable> {
     }
 
     private func startNext() {
-        while running.count < limit, let key = line.popLast() { start(key) }
+        while running.count - slow.count < limit, let key = line.popLast() { start(key) }
     }
 
     private func start(_ key: Key) {
@@ -96,10 +102,17 @@ final class LoadLine<Key: Hashable & Sendable, Value: Sendable> {
             let value = await load(key)
             await self.finish(key, value)
         }
+        Task {
+            try? await Task.sleep(for: patience)
+            guard running.contains(key) else { return }
+            slow.insert(key)
+            startNext()
+        }
     }
 
     private func finish(_ key: Key, _ value: Value?) {
         running.remove(key)
+        slow.remove(key)
         if let value { loaded(key, value) }
         for waiter in waiters.removeValue(forKey: key) ?? [] { waiter.continuation.resume(returning: value) }
         startNext()

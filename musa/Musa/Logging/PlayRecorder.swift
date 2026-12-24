@@ -366,6 +366,8 @@ final class PlayRecorder {
                 let batch = Array(pending.prefix(500))
                 // Off the main thread: days away from home make a big batch.
                 let body = try await Task.detached(priority: .utility) { try JSONEncoder().encode(["plays": batch]) }.value
+                // A reset of the stats may have thrown the plays away meanwhile.
+                guard pending.first?.id == batch.first?.id else { continue }
                 let data: Data
                 do {
                     data = try await connection.data("api/plays", method: "POST", body: body)
