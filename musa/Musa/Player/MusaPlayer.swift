@@ -285,6 +285,12 @@ final class MusaPlayer {
     func next() {
         cancelCrossfade()
         errorMessage = nil
+        // Repeat all goes back to the first track only once the whole list is in the queue.
+        if restID != nil, queue.repeatMode == .all, queue.nextEntry == nil {
+            endSession(reason: .skippedNext)
+            player.pause()
+            if continueWithRest(autoPlay: true) { return }
+        }
         guard let index = queue.nextIndex(automatic: false) else {
             endSession(reason: .skippedNext)
             player.pause()

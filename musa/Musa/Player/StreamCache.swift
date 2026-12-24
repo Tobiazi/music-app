@@ -29,13 +29,16 @@ final class StreamCache<Key: Hashable, Stream> {
     private var streams: [Key: Stream] = [:]
     /// The oldest first.
     private var order: [Key] = []
-    private var running: [Key: (token: UUID, task: Task<Stream, Error>)] = [:]
+    private var running: [Key: (token: UUID, started: Date, task: Task<Stream, Error>)] = [:]
     private let limit: Int
+    /// How long callers join a running fetch, in seconds.
+    private let sharing: TimeInterval
     /// Also asked before a new stream is kept.
     private let isFresh: (Stream) -> Bool
 
-    init(limit: Int, isFresh: @escaping (Stream) -> Bool) {
+    init(limit: Int, sharing: TimeInterval = 5, isFresh: @escaping (Stream) -> Bool) {
         self.limit = limit
+        self.sharing = sharing
         self.isFresh = isFresh
     }
 
@@ -50,10 +53,14 @@ final class StreamCache<Key: Hashable, Stream> {
             remove(key)
         }
         // Not cancelled with its caller: another one may wait for it too.
-        if let running = running[key] { return try await running.task.value }
+        // An older one may hang on a connection that is gone, as after iOS
+        // suspended Musa, so a new tap makes its own request.
+        if let running = running[key], (0..<sharing).contains(Date().timeIntervalSince(running.started)) {
+            return try await running.task.value
+        }
         let token = UUID()
         let task = Task { try await fetch() }
-        running[key] = (token, task)
+        running[key] = (token, Date(), task)
         let result = await task.result
         // Removed or started again meanwhile: this answer isn't kept.
         if running[key]?.token == token {

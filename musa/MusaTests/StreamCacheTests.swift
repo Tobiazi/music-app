@@ -50,6 +50,27 @@ final class StreamCacheTests: XCTestCase {
         XCTAssertEqual(fetches, 1)
     }
 
+    /// The first request hangs, as on a connection that is gone. A new tap
+    /// doesn't wait for it, and its late answer doesn't replace the new one.
+    func testAFetchThatHangsIsNotJoined() async throws {
+        let cache = StreamCache<String, String>(limit: 3, sharing: 0) { _ in true }
+        var release: CheckedContinuation<Void, Never>?
+        let hanging = Task {
+            try await cache.stream(for: "a") {
+                await withCheckedContinuation { release = $0 }
+                return "old"
+            }
+        }
+        for _ in 0..<200 where release == nil { try await Task.sleep(for: .milliseconds(5)) }
+        let new = try await cache.stream(for: "a") { "new" }
+        XCTAssertEqual(new, "new")
+        try XCTUnwrap(release).resume()
+        let old = try await hanging.value
+        XCTAssertEqual(old, "old")
+        let kept = try await cache.stream(for: "a") { "third" }
+        XCTAssertEqual(kept, "new")
+    }
+
     func testAFailedFetchIsNotKept() async throws {
         do {
             _ = try await stream("a", fails: true)
