@@ -158,7 +158,10 @@ private struct MainView: View {
             }
         }
         // A new login starts on Home, wherever the last one was logged out.
-        .onAppear { navigation.tab = .home }
+        .onAppear {
+            navigation.tab = .home
+            LaunchTime.firstPageAppeared()
+        }
         .task { await library.refresh() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { Task { await library.refreshIfStale() } }

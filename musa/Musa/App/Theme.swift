@@ -234,7 +234,7 @@ final class ArtworkColors {
     /// newest are the ones kept.
     @ObservationIgnored private var order: [URL] = []
 
-    private static let cacheKey = "artwork-colours"
+    nonisolated private static let cacheKey = "artwork-colours"
     private static let limit = 1500
 
     /// Red, green and blue from 0 to 1, keyed by the cover URL.
@@ -244,15 +244,30 @@ final class ArtworkColors {
         var order: [String]?
     }
 
-    init() {
-        if let saved = DiskCache.load(Saved.self, key: Self.cacheKey) {
-            for key in saved.order ?? Array(saved.colors.keys) {
-                if let rgb = saved.colors[key], rgb.count == 3, let url = URL(string: key) {
-                    colors[url] = UIColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
-                    order.append(url)
-                }
-            }
+    /// One colour as it's read from the file.
+    struct SavedColor: Sendable {
+        let url: URL
+        let red, green, blue: Double
+    }
+
+    /// Reads the saved colours on another thread, for `init` a moment later.
+    static func startLoading() -> EarlyLoad<[SavedColor]> { EarlyLoad { ArtworkColors.readSaved() } }
+
+    /// The saved colours, oldest first.
+    nonisolated private static func readSaved() -> [SavedColor] {
+        guard let saved = DiskCache.load(Saved.self, key: cacheKey) else { return [] }
+        return (saved.order ?? Array(saved.colors.keys)).compactMap { key in
+            guard let rgb = saved.colors[key], rgb.count == 3, let url = URL(string: key) else { return nil }
+            return SavedColor(url: url, red: rgb[0], green: rgb[1], blue: rgb[2])
         }
+    }
+
+    init(early: EarlyLoad<[SavedColor]>? = nil) {
+        let saved = early?.wait() ?? Self.readSaved()
+        var found: [URL: UIColor] = [:]
+        for color in saved { found[color.url] = UIColor(red: color.red, green: color.green, blue: color.blue, alpha: 1) }
+        colors = found
+        order = saved.map(\.url)
     }
 
     func color(for url: URL?) -> UIColor? {

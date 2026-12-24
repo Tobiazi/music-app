@@ -21,18 +21,24 @@ final class UpdatesStore {
     /// Releases from the last 120 days are shown.
     private static let window: TimeInterval = 120 * 24 * 3600
     private static let maxAge: TimeInterval = 6 * 3600
-    private static let cacheKey = "updates"
+    nonisolated private static let cacheKey = "updates"
     private static let seenKey = "updates.seen"
 
-    private struct Saved: Codable {
+    struct Saved: Codable {
         let releases: [Album]
         let checked: Date
     }
 
-    init(catalog: TidalCatalog) {
+    /// Reads the saved list on another thread, for `init` a moment later.
+    static func startLoading() -> EarlyLoad<Saved> { EarlyLoad { UpdatesStore.readSaved() } }
+
+    nonisolated private static func readSaved() -> Saved? { DiskCache.load(Saved.self, key: cacheKey) }
+
+    init(catalog: TidalCatalog, early: EarlyLoad<Saved>? = nil) {
         self.catalog = catalog
         seenIDs = Set(UserDefaults.standard.stringArray(forKey: Self.seenKey) ?? [])
-        if let saved = DiskCache.load(Saved.self, key: Self.cacheKey) {
+        let saved: Saved? = if let early { early.wait() } else { Self.readSaved() }
+        if let saved {
             releases = saved.releases
             // A partial check was saved without a time, so it runs again.
             lastChecked = saved.checked == .distantPast ? nil : saved.checked
