@@ -411,8 +411,9 @@ private struct NowPlayingBackground: View {
         // so its scaled-to-fill size stays inside the screen.
         Color.black
             .overlay {
-                RemoteImage(url: url) { Color.clear }
-                .blur(radius: 70)
+                GeometryReader { proxy in
+                    BlurredCoverView(url: url, area: proxy.size)
+                }
                 .saturation(1.4)
                 .opacity(0.9)
             }
